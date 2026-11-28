@@ -1979,3 +1979,33 @@ No Langfuse score was added.
 **What is watched.** The first 20 to 30 answers where a note was applied (not all requests), on the maintainer's own questions, whose traces carry the text: every answer the judge flags and a sample of those it calls faithful are read for court attribution, legal correctness, the answer kind, and for a judge verdict that is wrong because the judge does not see the notes. Confirmed new legal errors and failures of quotation or citation are recorded.
 
 **Rollback.** Set `ANSWER_RULING_NOTES=0` (or remove the line) in the VM's `.env` and recreate the API container; the request to the model is then exactly what it was before (tested). The feature is switched off if a serious regression appears.
+
+### A regression slice from reviewed production answers (2026-11-29)
+
+`evals/golden.regressions.jsonl`: five scenarios in English and Swedish, each taken from an error a person confirmed in an answer on the live site or in the paired runs of the ruling notes. The schema is the golden set's own; nothing was added to it.
+
+| Item | The error it guards against |
+|---|---|
+| `reg-berry-salary-rule-971` | the ordinary work permit's 90 per cent salary rule applied to a permit for seasonal work |
+| `reg-put-foreign-income-972` | MIG 2024:16 answered with its conclusion reversed ("yes, it may be disregarded") |
+| `reg-seasonal-employer-finances-973` | MIG 2024:12: the lower court's reasoning given as the Migration Court of Appeal's, or "not settled" with no appellate holding |
+| `reg-seasonal-employer-conduct-974` | false doubt that 6 c kap. 6 § still applies after the amendment of 1 June 2026, which changed 2 § |
+| `reg-employer-group-finances-975` | MIG 2019:19: the lower court's view (only the named employer's accounts) given as the appeal court's |
+
+**Decisions (the maintainer's).** Every item expects `answered`: a justified caveat about the current law is not a failure to answer, and for MIG 2024:12 the historical holding must be stated even beside such a caveat. A case's own outcome may be mentioned and must not be turned into a guarantee (MIG 2019:19: other group arrangements; MIG 2024:16: counting the income does not grant permanent residence). Where a statute says "får vägras", an answer must not say refusal is mandatory.
+
+**Claims as metadata.** `evals/regressions.claims.json` holds, per scenario, the claims an answer must make, may make and must not make. A person reviewing an answer reads it; no scorer does, and no new scoring was built. The judge still compares an answer with the reference answer.
+
+**Checked against the corpus for `as_of` 2026-11-28.** 6 c kap. 2 § in its wording from 1 June 2026 (the transitional provisions of SFS 2026:295 keep the older wording only for 6 kap. 2 §, for extensions and appeals); 6 c kap. 6 § unchanged since 2018; 5 kap. 7 § as amended by SFS 2026:1221 (in force 13 July 2026) and 4 kap. 4 e § utlänningsförordningen from 11 June 2026, neither of which mentions where an income is taxed. The existing item `interp-put-income-801` does not conflict with MIG 2024:16: the section of RS/084/2021 it rests on applies the ruling itself, and "must be taxed" there excludes undeclared work, not income taxed abroad.
+
+**Not a CI gate.** The CI corpus snapshot (`eval-corpus-2026-11-23`) holds the three rulings in full but not the position papers, and no queries are recorded for the slice. First retrieval figures on the full corpus (release `5f8f3de`, 10 items): R@5 0.25, R@10 0.75, MRR 0.22. They are a baseline, not a target; nothing in retrieval was changed.
+
+### The judge-context test: archived (2026-11-29)
+
+The fixed-answer test of giving the judges the annotated ruling passages (32 answers, two judges, three repetitions) is closed for now; the maintainer chose production evidence over further tuning on one small set. What it showed, in totals:
+
+- On 15 natural answers labelled not faithful, the annotated condition took Flash-Lite from 5 caught (1 for the right reason) to 7 (all for the right reason), and left Gemini 3.8 Flash at 8.
+- It made Gemini 3.8 Flash reject 3 of 4 faithful natural answers: it read the note on a headnote as meaning the headnote cannot support "the court held".
+- Neither judge, in either condition, caught any of the 7 errors that are not about attribution (a false statement about the sources, an omitted ground, a transferred condition, a change of modality).
+
+Nothing was deployed from it: the production judge reads the sources' own text with its prompt unchanged. The answers, labels, verdicts and the open annotations are kept privately. It is taken up again only if what is seen in production calls for it.
