@@ -15,6 +15,7 @@ import pytest
 
 from permitnav import versions
 from permitnav.answering.answerer import (
+    Answer,
     AnswerConfig,
     Answerer,
     answer_ruling_notes,
@@ -602,3 +603,36 @@ def test_every_ruling_in_the_corpus_keeps_the_rules() -> None:
             assert text[appellate.start :].startswith(
                 "Kammarrätten i Stockholm, Migrationsöverdomstolen ("
             )
+
+
+@pytest.mark.db
+def test_a_trace_tells_the_setting_from_a_note_actually_shown(
+    conn: psycopg.Connection, ruling_hits: list[Hit], monkeypatch: pytest.MonkeyPatch, spans
+) -> None:
+    def traced(hits: list[Hit]) -> tuple[dict, Answer]:
+        spans.clear()
+        llm = ScriptedLLM(json.dumps({"kind": "answered", "answer": "Svar [S1]."}))
+        answer = Answerer(conn, Found(hits), llm, AnswerConfig(model="m", k=2)).answer(
+            QUESTION, as_of=AS_OF
+        )
+        (root,) = [s for s in spans.get_finished_spans() if s.name == "answer"]
+        return dict(root.attributes or {}), answer
+
+    no_ruling = [h for h in ruling_hits if h.authority != "ruling"]
+    assert no_ruling and len(no_ruling) < len(ruling_hits)
+
+    off, _ = traced(ruling_hits)
+    assert off["permitnav.ruling_notes_enabled"] is False and off["permitnav.ruling_notes"] == 0
+    assert off["permitnav.ruling_sources"] >= 1  # a ruling was there; the setting was off
+    monkeypatch.setenv("ANSWER_RULING_NOTES", "1")
+    on, answer = traced(ruling_hits)
+    assert on["permitnav.ruling_notes_enabled"] is True
+    assert on["permitnav.ruling_notes"] == sum(bool(s.shown) for s in answer.sources) >= 1
+    on_without, _ = traced(no_ruling)  # switched on, and nothing for a note to say
+    assert on_without["permitnav.ruling_notes_enabled"] is True
+    assert on_without["permitnav.ruling_notes"] == on_without["permitnav.ruling_sources"] == 0
+    monkeypatch.setenv("ANSWER_RULING_NOTES", "1")
+    spans.clear()
+    traced(ruling_hits)
+    for span in spans.get_finished_spans():  # no note's text on any step of the trace
+        assert rp.OPEN not in json.dumps({k: str(v) for k, v in (span.attributes or {}).items()})

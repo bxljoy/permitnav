@@ -93,6 +93,13 @@ def facts(answer: Answer, question: str, history: list[str]) -> dict[str, str]:
         "second_call": _yes_no(answer.earlier),
         "recovered": _yes_no(answer.recovered),
         "output": "invalid" if answer.kind == "failed" else "valid",
+        "ruling_notes": (
+            "applied"
+            if any(s.shown for s in answer.sources)
+            else "ruling_without_note"
+            if any(s.authority == "ruling" for s in answer.sources)
+            else "none"
+        ),
     }
     if answer.kind != "failed":  # there is an answer to say these of
         counted["citation_generated"] = "invalid" if answer.dropped_markers else "valid"

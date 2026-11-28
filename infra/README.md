@@ -119,6 +119,13 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     Gemini 3.8 Flash at low effort (more than the answer itself), counted towards the daily spend cap. It sends the question, answer and
     sources to the judge's provider: fine for your own questions, to be decided again before
     others use the site.
+  - `ANSWER_RULING_NOTES=1`: the answer model reads a ruling's passage with notes on which
+    part of the ruling it is (on since 2026-11-28). The judge still reads the sources' own
+    text. A trace's answer step says whether it was on (`permitnav.ruling_notes_enabled`) and
+    how many of its ruling sources (`permitnav.ruling_sources`) got notes
+    (`permitnav.ruling_notes`); the daily counts have `ruling_notes`
+    (`applied`/`ruling_without_note`/`none`). To switch it off: set it to `0` or remove the line,
+    then `sudo $C up -d`.
   - **A shadow judge, to try another judge before switching to it** (off unless set):
     `SHADOW_JUDGE_MODEL` (with `SHADOW_JUDGE_REASONING_EFFORT`, `SHADOW_JUDGE_LIMIT`, default
     100 answers, and `SHADOW_JUDGE_BUDGET_USD`, default 1). After the deployed judge has

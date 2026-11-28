@@ -48,6 +48,11 @@ MEASURES: dict[str, tuple[str, ...]] = {
     # 2026-11-28 (a judge that failed; now `judge: failed`).
     "faithful": ("yes", "no", "unread"),
     "rating": ("helpful", "not_helpful"),  # a person's click under an answer
+    # "applied": a ruling's passage was shown to the answer model with editorial notes on
+    # which part of the ruling it is. "ruling_without_note": a ruling was among the sources
+    # and none got a note (ANSWER_RULING_NOTES off, a passage that needs none, or parts not
+    # recognised). "none": no ruling among the sources.
+    "ruling_notes": ("applied", "ruling_without_note", "none"),
 }
 # Measures whose value is a version name (hex, or "unknown"): which deployment and which
 # judge the day's questions ran on, so a change in a rate can be set against a change of code.

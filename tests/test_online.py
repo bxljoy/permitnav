@@ -3,6 +3,7 @@ live judge, and that none of it carries text or can fail an answer."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 
@@ -66,10 +67,19 @@ def test_the_facts_counted_for_a_question() -> None:
         "second_call": "no",
         "recovered": "no",
         "output": "valid",
+        "ruling_notes": "none",
         "citation_generated": "valid",
         "citation_final": "valid",
         "language_match": "yes",
     }
+    noted = dataclasses.replace(SOURCE, shown="⟦a note⟧\n\nLAGTEXT")
+    with_note = dataclasses.replace(answer(), sources=[noted])
+    assert online.facts(with_note, QUESTION, [])["ruling_notes"] == "applied"
+    ruling = dataclasses.replace(SOURCE, authority="ruling")
+    without = online.facts(dataclasses.replace(answer(), sources=[ruling]), QUESTION, [])
+    assert without["ruling_notes"] == "ruling_without_note"
+    for value in ("applied", "ruling_without_note", "none"):
+        assert stats.known("ruling_notes", value)
     again = Completion(text="", model="m", input_tokens=1, output_tokens=1, cost_usd=0.0)
     harder = online.facts(
         answer(
@@ -89,6 +99,7 @@ def test_the_facts_counted_for_a_question() -> None:
         "second_call": "yes",
         "recovered": "yes",
         "output": "valid",
+        "ruling_notes": "none",
         "citation_generated": "invalid",  # the reply cited a source it was not given
         "citation_final": "valid",  # and the answer shown no longer does
         "language_match": "no",
