@@ -399,9 +399,17 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 for line in notes:
                     print(f"  note: {line}")
         if args.source in ("migrationsverket", "all"):
-            from permitnav.parsing.webpage import parse_page
+            from permitnav.corpus import reread
+            from permitnav.parsing.webpage import READING, parse_page
             from permitnav.sources.migrationsverket import saved_pages
 
+            try:
+                reread.require(conn, READING)
+            except reread.StaleReading as error:
+                # Storing pages read another way would log every corrected section as a
+                # change of the page itself.
+                print(f"migrationsverket: not ingested: {error}")
+                return 1
             totals = {"pages": 0, "units": 0, "new": 0, "unchanged": 0, "closed": 0, "failed": 0}
             for raw in saved_pages(_raw_dir()):
                 try:
@@ -1006,6 +1014,90 @@ def cmd_shadow(args: argparse.Namespace) -> int:
     else:
         print("\n".join(lines))
     return 0
+
+
+def cmd_reread_pages(args: argparse.Namespace) -> int:
+    """Read every stored web page again with the parser as it is now, each stored reading
+    from the HTML downloaded in its own period (corpus.reread), and index what was written.
+    One transaction: it all happens or none of it does. Nothing is fetched."""
+    from datetime import UTC, datetime
+
+    from permitnav import versions
+    from permitnav.corpus import reread
+    from permitnav.corpus.indexing import build_chunks, embed_chunks
+    from permitnav.parsing.webpage import READING, parse_page
+
+    class DryRun(Exception):
+        pass
+
+    report = reread.Report()
+    missing = unreadable = 0
+    at = datetime.now(UTC)
+    note = f"parser correction: page reading {READING}, release {versions.release()}"
+    with db.connect() as conn:
+        before = reread.page_reading(conn)
+        downloads: dict[str, list[tuple[int, datetime, str]]] = {}
+        for download_id, url, fetched_at, path in conn.execute(
+            "SELECT id, url, fetched_at, storage_path FROM download"
+            " WHERE source = 'migrationsverket' ORDER BY fetched_at, id"
+        ).fetchall():
+            downloads.setdefault(url, []).append((download_id, fetched_at, path))
+        try:
+            with conn.transaction():
+                for url, fetches in sorted(downloads.items()):
+                    readings: list[reread.Reading] = []
+                    for download_id, fetched_at, path in fetches:
+                        sections = None
+                        file = _stored_file(path)
+                        if file is None:
+                            missing += 1
+                        else:
+                            try:
+                                page = parse_page(file.read_text(encoding="utf-8"), url)
+                                sections = {u.unit_id: u.text for u in page.units}
+                            except ValueError:
+                                unreadable += 1
+                        readings.append((download_id, fetched_at, sections))
+                    reread.reread_page(conn, url, readings, at, note, report)
+                print(
+                    f"pages {report.pages}, downloads {sum(map(len, downloads.values()))}"
+                    f" ({missing} without their file, {unreadable} unreadable);"
+                    f" stored readings {report.looked_at}: corrected {report.corrected}"
+                    f" (written {report.written}), unchanged {report.unchanged},"
+                    f" no download from their period {report.no_source},"
+                    f" section not found {report.not_found}"
+                )
+                for unit in sorted(set(report.units))[: args.show]:
+                    print(f"  corrected: {unit}")
+                if args.dry_run:
+                    raise DryRun
+                if report.corrected:
+                    print(f"chunks: {build_chunks(conn, args.strategy):,} new")
+                    from permitnav.embedding.bge_m3 import BgeM3Embedder
+
+                    print(f"embedded: {embed_chunks(conn, BgeM3Embedder()):,} chunks")
+                reread.set_page_reading(conn, READING)
+        except DryRun:
+            print(f"dry run: nothing stored (page reading stays {before})")
+            return 0
+    print(f"page reading {before} -> {READING}")
+    return 0
+
+
+def _stored_file(path: str) -> Path | None:
+    """A download's saved file: where it was stored, or the same place under RAW_DIR (a
+    database moved between machines keeps the paths of the machine that fetched)."""
+    if not path:
+        return None
+    stored = Path(path)
+    if stored.is_file():
+        return stored
+    parts = stored.parts
+    if "raw" in parts:
+        moved = _raw_dir().joinpath(*parts[len(parts) - parts[::-1].index("raw") :])
+        if moved.is_file():
+            return moved
+    return None
 
 
 def cmd_ruling_parts(args: argparse.Namespace) -> int:
@@ -2255,6 +2347,14 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
+    rr = sub.add_parser(
+        "reread-pages",
+        help="after a parser correction: read stored web pages again from their own downloads",
+    )
+    rr.add_argument("--dry-run", action="store_true", help="report, store nothing")
+    rr.add_argument("--strategy", default="structure")
+    rr.add_argument("--show", type=int, default=20, help="corrected sections to list")
+    rr.set_defaults(run=cmd_reread_pages)
     gd = sub.add_parser(
         "golden-drift", help="golden items whose expected sources changed since their date"
     )

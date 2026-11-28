@@ -21,6 +21,10 @@ from bs4.element import NavigableString
 from permitnav.parsing.types import ParsedUnit
 
 SITE = "https://www.migrationsverket.se"
+# Raise it with any change here that gives a stored page another text: the stored sections
+# are then read again from their own downloads (corpus.reread) before any page is ingested.
+# 2 (2026-11-29): text in the order of the page; a table row as one line.
+READING = 2
 MAIN = ".mv-main-content"
 SKIP_SECTIONS = {"nyheter", "news"}  # news listings, not guidance
 # Elements that hold text of their own. A string belongs to its nearest such ancestor, so text
