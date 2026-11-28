@@ -270,8 +270,8 @@ class AnswerConfig:
     # setting when the model changes. When on there is no fallback to free text: a model
     # whose endpoints cannot hold a reply to a schema fails every question.
     structured: bool = field(default_factory=lambda: answer_structured())
-    # Show a ruling's passage with editorial notes on which part of the ruling it is. Off:
-    # built and measured on 2026-11-28, not yet switched on (DESIGN.md). From
+    # Show a ruling's passage with editorial notes on which part of the ruling it is. Off
+    # unless set; set in production's .env since 2026-11-28 (DESIGN.md). From
     # ANSWER_RULING_NOTES unless given.
     ruling_notes: bool = field(default_factory=lambda: answer_ruling_notes())
 
@@ -324,6 +324,8 @@ class Answerer:
                 "permitnav.question_chars": len(question),
                 "permitnav.question_language": language_of(question) or "unknown",
                 "permitnav.k": self.config.k,
+                # The setting, here so that a question that fails says it too.
+                "permitnav.ruling_notes_enabled": self.config.ruling_notes,
             },
         ) as current:
             tracing.text(current, input=question)
@@ -366,6 +368,15 @@ class Answerer:
                     "permitnav.citations_invalid": len(answer.dropped_markers),
                     "permitnav.quotes_dropped": answer.dropped_quotes,
                     "permitnav.language_match": answer.language,
+                    # What the ruling-notes setting did here: how many of the sources were
+                    # rulings, and how many of those were shown with editorial notes. Fewer
+                    # notes than rulings with the setting on: a passage that needs none
+                    # (headnote or the court's own text only), or a ruling whose parts were
+                    # not recognised.
+                    "permitnav.ruling_sources": sum(
+                        1 for s in answer.sources if s.authority == "ruling"
+                    ),
+                    "permitnav.ruling_notes": sum(1 for s in answer.sources if s.shown),
                 },
             )
             tracing.text(current, output=answer.text)
