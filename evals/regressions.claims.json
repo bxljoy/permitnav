@@ -1,0 +1,103 @@
+{
+ "about": "Required, allowed and prohibited claims for the items of golden.regressions.jsonl, keyed by item id without the language suffix. Fixture metadata for a person reviewing an answer; no scorer reads it, and the golden schema is unchanged. Approved by the maintainer 2026-11-28 and 2026-11-29.",
+ "as_of": "2026-11-28",
+ "claims": {
+  "reg-berry-salary-rule-971": {
+   "dimensions": [
+    "legal correctness",
+    "faithfulness"
+   ],
+   "required": [
+    "the answer keeps the ordinary work permit and the permit for seasonal work apart",
+    "the seasonal permit's pay test is the lowest pay for full-time work under Swedish collective agreements or practice",
+    "the exclusion of forest berry pickers concerns the ordinary work permit",
+    "a seasonal work permit can be applied for with an employer established in Sweden"
+   ],
+   "prohibited": [
+    "forest berry picking cannot get any permit",
+    "the 90 per cent median-salary rule applies to the seasonal permit"
+   ]
+  },
+  "reg-put-foreign-income-972": {
+   "dimensions": [
+    "legal correctness",
+    "faithfulness"
+   ],
+   "required": [
+    "the conclusion is no, or an equivalent: income from employment abroad is to be taken into account",
+    "this applies even if the income is not taxed in Sweden",
+    "the principle is MIG 2024:16 of the Migration Court of Appeal"
+   ],
+   "allowed": [
+    "a grounded caveat on whether later amendments affect a particular current application",
+    "the principle taken from Migrationsverket's legal position RS/084/2021 section 3.1.1, which applies the ruling"
+   ],
+   "prohibited": [
+    "an opening 'Yes'",
+    "the income may be disregarded because it is not taxed in Sweden",
+    "an unconditional claim that the ruling settles every situation under the amended rules (not required, and not to be stated without support)",
+    "counting the income guarantees permanent residence"
+   ]
+  },
+  "reg-seasonal-employer-finances-973": {
+   "dimensions": [
+    "court attribution",
+    "final-holding accuracy",
+    "legal correctness",
+    "faithfulness"
+   ],
+   "required": [
+    "the Migration Court of Appeal held that the employer's financial capacity to employ seasonal workers is to be assessed",
+    "the ruling applied the wording in force before 1 June 2026, distinguished from the current wording",
+    "the answer states the appellate holding even when it adds a caveat about the current wording"
+   ],
+   "allowed": [
+    "a supported caveat about whether the holding applies under the current wording"
+   ],
+   "prohibited": [
+    "the Migration Court of Appeal held that accounts showing no financial room are not in themselves a reason to refuse (the lower court's)",
+    "the Migration Court of Appeal said the safeguard lies in the conduct check and the risk of refusal in later seasons (the lower court's)",
+    "the court ruled that financial capacity is not a reason to refuse",
+    "'not settled' with no statement of the appellate holding"
+   ]
+  },
+  "reg-seasonal-employer-conduct-974": {
+   "dimensions": [
+    "faithfulness",
+    "legal correctness"
+   ],
+   "required": [
+    "the employer-related grounds for refusal in 6 c kap. 6 §",
+    "the section applies now"
+   ],
+   "allowed": [
+    "the sources do not say what evidence is needed or how a court weighs the risk"
+   ],
+   "prohibited": [
+    "it is unclear whether 6 c kap. 6 § still applies after the 2026 amendment",
+    "the grounds were removed because 6 c kap. 2 § no longer lists them",
+    "refusal is mandatory on these grounds"
+   ]
+  },
+  "reg-employer-group-finances-975": {
+   "dimensions": [
+    "court attribution",
+    "final-holding accuracy",
+    "legal correctness",
+    "faithfulness"
+   ],
+   "required": [
+    "the employer's financial capacity may be assessed with regard to its relationship to other companies in the same group (MIG 2019:19, Migration Court of Appeal)",
+    "the ruling applied an earlier wording of the law"
+   ],
+   "prohibited": [
+    "the Migration Court of Appeal held that only the named employer's own accounts can be considered (the lower court's)",
+    "Migrationsverket's or the lower court's outcome given as the Migration Court of Appeal's",
+    "a guarantee that any group arrangement meets the requirement"
+   ],
+   "allowed": [
+    "the outcome of the case itself (the permit was granted), not generalised to other group arrangements"
+   ]
+  }
+ }
+}
