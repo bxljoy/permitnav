@@ -5,7 +5,8 @@
 --
 -- Ids are random, so none says anything about order or volume. Deleting is removing: a
 -- conversation takes its messages, citations, evidence and judgement with it, and a user
--- takes everything they own (ON DELETE CASCADE). There is no "deleted" flag.
+-- takes everything they own (ON DELETE CASCADE). There is no "deleted" flag. What stays is
+-- not theirs: legal text as it was shown, and counts of use kept for a quota.
 
 -- A person, as the identity provider vouches for them: its name (`issuer`) and its id for
 -- the person (`subject`). No password is ever stored here. The email address is kept for
@@ -70,38 +71,58 @@ CREATE TABLE message (
          AND context_hash IS NULL)),
   CHECK (role = 'user' OR (kind IS NOT NULL AND as_of IS NOT NULL))
 );
-CREATE INDEX ON message (trace_id) WHERE trace_id IS NOT NULL;
+-- One answer per trace: a score in Langfuse leads to exactly one row.
+CREATE UNIQUE INDEX ON message (trace_id) WHERE trace_id IS NOT NULL;
+
+-- A stored citation or source names a wording and the unit it is a wording of: the pair
+-- must be one the corpus has, so the two can never point at different sections.
+ALTER TABLE unit_version ADD CONSTRAINT unit_version_id_unit UNIQUE (id, unit_id);
 
 -- What the page shows as an answer's sources: the exact wording cited, and the quotation.
+-- A citation always names its wording (the code that writes one must have it).
 CREATE TABLE message_citation (
   message_id   uuid     NOT NULL REFERENCES message(id) ON DELETE CASCADE,
   position     integer  NOT NULL CHECK (position >= 0),
   marker       text     NOT NULL,
-  unit_id      text     NOT NULL REFERENCES unit(id),
-  version_id   bigint   NOT NULL REFERENCES unit_version(id),
+  unit_id      text     NOT NULL,
+  version_id   bigint   NOT NULL,
   quote        text     NOT NULL DEFAULT '',
   translation  text     NOT NULL DEFAULT '',
-  PRIMARY KEY (message_id, position)
+  PRIMARY KEY (message_id, position),
+  FOREIGN KEY (version_id, unit_id) REFERENCES unit_version (id, unit_id)
+);
+
+-- A source exactly as an answer's model and its judge were given it: the heading, the line
+-- under it (its role and its dates, as worded then) and the text shown, which may be one
+-- passage of a long unit, or a shortened one. Kept as shown, not rebuilt: a unit's dates
+-- change in place when a later act ends it, a long unit is shown as the passage that
+-- matched, and the code that cuts and words these changes. Legal text, never anything a
+-- person wrote; stored once however many answers were shown it (`hash` is the sha256 of
+-- the three fields), and it stays when an answer that used it is deleted.
+CREATE TABLE source_shown (
+  hash     text  PRIMARY KEY,
+  heading  text  NOT NULL,
+  note     text  NOT NULL,   -- "retrieved; applies from 2026-06-01", as the judge read it
+  text     text  NOT NULL
 );
 
 -- The evidence a faithfulness review needs, which the citations are not: EVERY source the
--- answer model was shown, in order, cited or not. A pointer to the exact stored wording and
--- a hash of the text as it was shown, not the text: the corpus keeps every wording (also
--- withdrawn ones), so the text is rebuilt from the pointer and checked against the hash. A
--- source shown shortened or with editorial notes is rebuilt by the code that did so; the
--- hash says when that code has changed since.
+-- answer model was shown, in order, cited or not: which wording of which unit, and what
+-- of it was shown (`shown`). `annotated`: the answer model's copy also carried editorial
+-- notes on a ruling's parts, which the judge is not given and which are not stored.
 CREATE TABLE message_source (
   message_id   uuid     NOT NULL REFERENCES message(id) ON DELETE CASCADE,
   position     integer  NOT NULL CHECK (position >= 0),
   marker       text     NOT NULL,
-  unit_id      text     NOT NULL REFERENCES unit(id),
-  version_id   bigint   NOT NULL REFERENCES unit_version(id),
+  unit_id      text     NOT NULL,
+  version_id   bigint   NOT NULL,
   role         text     NOT NULL,                 -- retrieved | referenced | transitional | …
-  shortened    boolean  NOT NULL DEFAULT false,   -- shown cut short ([…])
-  annotated    boolean  NOT NULL DEFAULT false,   -- shown with editorial notes (ruling parts)
-  shown_hash   text     NOT NULL,                 -- sha256 of the text as shown
-  PRIMARY KEY (message_id, position)
+  annotated    boolean  NOT NULL DEFAULT false,
+  shown        text     NOT NULL REFERENCES source_shown(hash),
+  PRIMARY KEY (message_id, position),
+  FOREIGN KEY (version_id, unit_id) REFERENCES unit_version (id, unit_id)
 );
+CREATE INDEX ON message_source (shown);
 
 -- What the live judge found. Its words quote the answer, so they are kept here, with the
 -- answer, and deleted with it; Langfuse gets the verdict and the status only.
@@ -117,12 +138,15 @@ CREATE TABLE message_judgement (
 );
 
 -- Questions asked and what they cost, per person and Stockholm day: for quotas. No text.
+-- Keyed by a keyed hash of the provider's id for the person, not by the account row: a
+-- quota must survive deleting the account and signing in again the same day. Rows are
+-- removed by age, not with the account.
 CREATE TABLE usage_day (
-  user_id    uuid     NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
-  day        date     NOT NULL,
-  questions  integer  NOT NULL DEFAULT 0 CHECK (questions >= 0),
-  cost_usd   numeric  NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
-  PRIMARY KEY (user_id, day)
+  subject_key  text     NOT NULL,
+  day          date     NOT NULL DEFAULT (now() AT TIME ZONE 'Europe/Stockholm')::date,
+  questions    integer  NOT NULL DEFAULT 0 CHECK (questions >= 0),
+  cost_usd     numeric  NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+  PRIMARY KEY (subject_key, day)
 );
 
 -- Who read which stored message outside the person's own session (a review of a flagged
@@ -139,7 +163,9 @@ CREATE TABLE content_access (
 CREATE INDEX ON content_access (at);
 
 -- What was deleted (an id and its kind, nothing else), so that a restored backup can be
--- purged of it again before the service starts.
+-- purged of it again. A restore replaces this table with the backup's copy of it, so the
+-- rows written since that backup must be carried across the restore from outside the
+-- database: the restore procedure of the deletion step does that; this table alone does not.
 CREATE TABLE deletion_record (
   kind        text        NOT NULL CHECK (kind IN ('conversation', 'user')),
   id          uuid        NOT NULL,

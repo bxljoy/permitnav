@@ -20,6 +20,7 @@ TABLES = (
     "message_citation",
     "message_source",
     "message_judgement",
+    "source_shown",
     "usage_day",
     "content_access",
     "deletion_record",
@@ -41,7 +42,9 @@ def person(conn: psycopg.Connection, subject: str = "sub-1") -> uuid.UUID:
     )
 
 
-def answered(conn: psycopg.Connection, user: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+def answered(
+    conn: psycopg.Connection, user: uuid.UUID, trace: str = "trace-1"
+) -> tuple[uuid.UUID, uuid.UUID]:
     """A conversation with a question and an answer that has a citation, the evidence of two
     sources (one of them not cited) and a judgement. Returns (conversation, answer)."""
     ingest(conn, FIXTURE, 20)
@@ -60,19 +63,26 @@ def answered(conn: psycopg.Connection, user: uuid.UUID) -> tuple[uuid.UUID, uuid
         conn,
         "INSERT INTO message (conversation_id, position, role, text, kind, as_of, trace_id,"
         " context_hash) VALUES (%s, 1, 'assistant', 'A [S1].', 'answered', '2026-11-29',"
-        " 'trace-1', 'hash') RETURNING id",
+        " %s, 'hash') RETURNING id",
         conversation,
+        trace,
     )
     conn.execute(
         "INSERT INTO message_citation (message_id, position, marker, unit_id, version_id, quote)"
         " VALUES (%s, 0, 'S1', %s, %s, 'citat')",
         (answer, unit, version),
     )
+    conn.execute(
+        "INSERT INTO source_shown (hash, heading, note, text) VALUES"
+        " ('h1', '6 kap. 2 §', 'retrieved; applies from 2026-06-01', 'LAGTEXT'),"
+        " ('h2', '6 kap. 3 §', 'retrieved; applies from 2022-06-01', 'MER LAGTEXT')"
+        " ON CONFLICT DO NOTHING"
+    )
     for position, (marker, u, v) in enumerate((("S1", unit, version), ("S2", other_unit, other))):
         conn.execute(
             "INSERT INTO message_source (message_id, position, marker, unit_id, version_id, role,"
-            " shown_hash) VALUES (%s, %s, %s, %s, %s, 'retrieved', 'h')",
-            (answer, position, marker, u, v),
+            " shown) VALUES (%s, %s, %s, %s, %s, 'retrieved', %s)",
+            (answer, position, marker, u, v, f"h{position + 1}"),
         )
     conn.execute(
         "INSERT INTO message_judgement (message_id, judge_version, status, faithful, unsupported,"
@@ -101,27 +111,43 @@ def test_deleting_a_conversation_takes_everything_said_in_it(conn: psycopg.Conne
         assert after[table] == 0, table
     assert after["message_judgement"] == 0  # the judge's words quote the answer: gone with it
     assert after["app_user"] == 1  # the person stays
-    assert one(conn, "SELECT count(*) FROM unit_version") == versions  # and so does the law
+    assert one(conn, "SELECT count(*) FROM unit_version") == versions  # and so does the law,
+    assert after["source_shown"] == 2  # also as it was shown: legal text, nobody's own
 
 
 def test_deleting_a_person_takes_everything_they_own_and_nothing_of_anyone_else(
     conn: psycopg.Connection,
 ) -> None:
     first, second = person(conn, "sub-1"), person(conn, "sub-2")
-    answered(conn, first)
-    kept = one(conn, "INSERT INTO conversation (user_id) VALUES (%s) RETURNING id", second)
-    conn.execute(
-        "INSERT INTO user_session (id_hash, user_id, expires_at) VALUES ('h', %s, now())", (first,)
-    )
-    conn.execute("INSERT INTO usage_day (user_id, day, questions) VALUES (%s, now(), 3)", (first,))
+    answered(conn, first, "trace-1")
+    answered(conn, second, "trace-2")
+    for user, session in ((first, "s1"), (second, "s2")):
+        conn.execute(
+            "INSERT INTO user_session (id_hash, user_id, expires_at) VALUES (%s, %s, now())",
+            (session, user),
+        )
+    conn.execute("INSERT INTO usage_day (subject_key, questions) VALUES ('k1', 3), ('k2', 1)")
+    own = ("conversation", "message", "message_citation", "message_source", "message_judgement")
+    both = counts(conn)
 
     conn.execute("DELETE FROM app_user WHERE id = %s", (first,))
 
     after = counts(conn)
-    assert (after["app_user"], after["conversation"]) == (1, 1)
-    assert one(conn, "SELECT id FROM conversation") == kept
-    for table in ("user_session", "usage_day", "message", "message_source", "message_judgement"):
-        assert after[table] == 0, table
+    for table in (*own, "user_session", "app_user"):  # exactly the first person's half
+        assert after[table] * 2 == both[table], table
+    assert one(conn, "SELECT user_id FROM conversation") == second
+    assert one(conn, "SELECT id_hash FROM user_session") == "s2"
+    assert one(conn, "SELECT trace_id FROM message WHERE role = 'assistant'") == "trace-2"
+    # A day's use is not theirs to take along: deleting the account must not reset a quota.
+    assert after["usage_day"] == 2
+
+
+def test_a_days_use_is_counted_on_the_stockholm_day(conn: psycopg.Connection) -> None:
+    conn.execute("SET LOCAL TIME ZONE 'Pacific/Kiritimati'")  # a day ahead of most of the world
+    conn.execute("INSERT INTO usage_day (subject_key) VALUES ('k')")
+    assert one(conn, "SELECT day FROM usage_day") == one(
+        conn, "SELECT (now() AT TIME ZONE 'Europe/Stockholm')::date"
+    )
 
 
 def test_the_record_of_a_reading_outlives_what_was_read(conn: psycopg.Connection) -> None:
@@ -157,9 +183,21 @@ def test_the_record_of_a_reading_outlives_what_was_read(conn: psycopg.Connection
         # one message per place in a conversation
         "INSERT INTO message (conversation_id, position, role, text)"
         " VALUES ('{c}', 0, 'user', 'Q')",
-        # a source shown is a wording the corpus really has
+        # a source or a citation names a wording the corpus has, of the unit it names
         "INSERT INTO message_source (message_id, position, marker, unit_id, version_id, role,"
-        " shown_hash) VALUES ('{a}', 5, 'S9', 'sfs:0:0/1§', 999999999, 'retrieved', 'h')",
+        " shown) VALUES ('{a}', 5, 'S9', '{u}', 999999999, 'retrieved', 'h1')",
+        "INSERT INTO message_source (message_id, position, marker, unit_id, version_id, role,"
+        " shown) VALUES ('{a}', 5, 'S9', '{u}', {other}, 'retrieved', 'h1')",
+        "INSERT INTO message_citation (message_id, position, marker, unit_id, version_id)"
+        " VALUES ('{a}', 5, 'S9', '{u}', 999999999)",
+        "INSERT INTO message_citation (message_id, position, marker, unit_id, version_id)"
+        " VALUES ('{a}', 5, 'S9', '{u}', {other})",
+        # and what was shown of it is stored
+        "INSERT INTO message_source (message_id, position, marker, unit_id, version_id, role,"
+        " shown) VALUES ('{a}', 5, 'S9', '{u}', {v}, 'retrieved', 'nowhere')",
+        # one answer per trace
+        "INSERT INTO message (conversation_id, position, role, text, kind, as_of, trace_id)"
+        " VALUES ('{c}', 2, 'assistant', 'A', 'answered', '2026-11-29', 'trace-1')",
         # a verdict belongs to a completed judgement, and a completed judgement has one
         "UPDATE message_judgement SET status = 'failed'",
         "UPDATE message_judgement SET faithful = NULL",
@@ -168,8 +206,31 @@ def test_the_record_of_a_reading_outlives_what_was_read(conn: psycopg.Connection
 )
 def test_what_the_tables_refuse(conn: psycopg.Connection, statement: str) -> None:
     conversation, answer = answered(conn, person(conn))
+    unit, version = conn.execute(
+        "SELECT unit_id, version_id FROM message_source WHERE position = 0"
+    ).fetchone()  # type: ignore[misc]
+    other = one(conn, "SELECT id FROM unit_version WHERE unit_id <> %s LIMIT 1", unit)
+    filled = statement.format(c=conversation, a=answer, u=unit, v=version, other=other)
     with pytest.raises(psycopg.errors.IntegrityError), conn.transaction():
-        conn.execute(statement.format(c=conversation, a=answer))  # pyright: ignore
+        conn.execute(filled)  # pyright: ignore
+
+
+def test_what_the_same_statements_accept_when_the_pair_is_right(conn: psycopg.Connection) -> None:
+    # The refusals above are of the pair, not of the statement's shape.
+    _, answer = answered(conn, person(conn))
+    unit, version = conn.execute(
+        "SELECT unit_id, version_id FROM message_source WHERE position = 0"
+    ).fetchone()  # type: ignore[misc]
+    conn.execute(
+        "INSERT INTO message_source (message_id, position, marker, unit_id, version_id, role,"
+        " shown) VALUES (%s, 5, 'S9', %s, %s, 'retrieved', 'h1')",
+        (answer, unit, version),
+    )
+    conn.execute(
+        "INSERT INTO message_citation (message_id, position, marker, unit_id, version_id)"
+        " VALUES (%s, 5, 'S9', %s, %s)",
+        (answer, unit, version),
+    )
 
 
 def test_ids_are_random_and_a_session_is_stored_as_a_hash_only(conn: psycopg.Connection) -> None:
