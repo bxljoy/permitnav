@@ -34,6 +34,8 @@ from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_vali
 from permitnav import tracing
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
+from permitnav.auth.routes import Auth, add_routes
+from permitnav.auth.routes import from_environment as auth_from_environment
 from permitnav.feedback import (
     MAX_CITED,
     MAX_COMMENT_CHARS,
@@ -282,10 +284,15 @@ def create_app(
     token: str | None = None,
     web_dir: str | None = WEB_DIR,
     maintainer_token: str | None = None,
+    auth: Auth | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
-    environment at startup (loading bge-m3 takes a few seconds)."""
+    environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
+    with a session cookie), from the environment when not given; None while they are
+    switched off, and the API is then what it was before accounts existed."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
+    if auth is None:
+        auth = auth_from_environment()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -332,11 +339,23 @@ def create_app(
     app.add_middleware(_RequestSpan)
     quiet_access_log()
 
-    def authorised(authorization: Annotated[str | None, Header()] = None) -> bool:
+    def authorised(http: Request, authorization: Annotated[str | None, Header()] = None) -> bool:
         """Lets the request through, and says whether it is the maintainer's own (sent with
-        MAINTAINER_TOKEN). Without tokens (local use, allowed at startup) nobody is."""
+        MAINTAINER_TOKEN, or from a signed-in account with the maintainer's role). Without
+        tokens (local use, allowed at startup) nobody is.
+
+        With accounts on, a request without a token is let through for a signed-in person:
+        the session cookie says who. A cookie is sent by the browser whichever page asked,
+        so such a request must come from our own pages when it changes anything."""
         scheme, _, given = (authorization or "").strip().partition(" ")
         given = given.strip() if scheme.lower() == "bearer" else ""
+        if auth is not None and not given:
+            user = auth.user(http)
+            if user is not None:
+                if http.method not in ("GET", "HEAD", "OPTIONS"):
+                    auth.same_origin(http)
+                http.state.user = user
+                return user.maintainer
         maintainer = state["maintainer"]
         # Both comparisons always run, so the time taken does not say which token was near.
         is_maintainer = maintainer is not None and hmac.compare_digest(
@@ -619,6 +638,9 @@ def create_app(
         response = to_response(answer, as_of)
         response.trace_id = trace_id
         return response
+
+    built = bool(web_dir) and os.path.isfile(os.path.join(web_dir or "", "index.html"))
+    add_routes(app, auth, os.path.join(web_dir or "", "index.html") if built else None)
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so
     # every other path still gets the API's 404 or trailing-slash redirect. The page holds no

@@ -27,6 +27,8 @@ embed = [
 api = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
+    # Accounts: verifying the identity provider's signed tokens (RS256).
+    "pyjwt[crypto]>=2.9",
 ]
 
 [project.scripts]

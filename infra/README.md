@@ -137,6 +137,26 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     the instruction to use only endpoints with zero data retention that neither store nor
     train on it; a call no such endpoint can serve fails. Unset (as now): the OpenRouter
     account's own privacy settings decide. Built 2026-11-29, not switched on.
+  - **Accounts** (`AUTH_ENABLED=1`; built 2026-11-29, off). People sign in by a link sent
+    to their email address or with Google, through Google Cloud Identity Platform; the
+    server makes every call to it and the browser holds only a session cookie. The access
+    tokens keep working beside it. Set up once, in the Google Cloud console of the project:
+    1. Enable **Identity Platform**; add the providers **Email/Password with email link
+       (passwordless) sign-in** and **Google**.
+    2. Settings: keep **Link accounts that use the same email**; turn on **email
+       enumeration protection**; add the site's domain to **Authorized domains**.
+    3. A **billing account** on the project: without one the provider sends 5 sign-in
+       emails a day (25,000 with one).
+    4. Credentials: an **API key** restricted to the Identity Toolkit API, and an **OAuth
+       client** (web application) with the redirect URI `https://<site>/auth/google/callback`.
+    5. In `.env`: `AUTH_PUBLIC_URL`, `AUTH_SECRET` (`openssl rand -base64 48`),
+       `IDENTITY_PROJECT_ID`, `IDENTITY_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID`,
+       `GOOGLE_OAUTH_CLIENT_SECRET`, and `AUTH_ALLOWED_EMAILS` (your own address) while
+       `AUTH_REGISTRATION` stays `closed`; then `sudo $C up -d`.
+    6. Sign in once, then give your account the maintainer's role on the server:
+       `sudo $C exec api permitnav users role <your address> maintainer`, and sign in again.
+    `AUTH_REGISTRATION=open` lets anyone register: not before conversations, quotas,
+    deletion, export and the notices are in place (docs/DESIGN.md).
   - **A shadow judge, to try another judge before switching to it** (off unless set):
     `SHADOW_JUDGE_MODEL` (with `SHADOW_JUDGE_REASONING_EFFORT`, `SHADOW_JUDGE_LIMIT`, default
     100 answers, and `SHADOW_JUDGE_BUDGET_USD`, default 1). After the deployed judge has

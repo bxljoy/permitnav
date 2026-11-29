@@ -1,0 +1,273 @@
+"""Google Cloud Identity Platform, called from the server only (its REST API; no SDK in the
+page, so the browser never holds one of its tokens).
+
+Two ways in, both ending in the provider's signed ID token, which is checked here before
+anything is believed:
+- a link sent to an email address (`send_email_link`, then `finish_email_link` with the
+  code from the link and the address it was sent to);
+- a Google account (`google_authorize_url`, then `finish_google` with the code Google sends
+  back: exchanged for Google's own token, which the provider turns into its ID token).
+
+One account per email address is the provider's setting: signing in the other way with the
+same verified address reaches the same account (the same `subject`).
+
+Every failure is an `IdentityError` with one of a few fixed reasons: a provider's message
+can repeat an email address, and does not belong in a log or on a page.
+"""
+
+from __future__ import annotations
+
+import json
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import certifi
+
+TOOLKIT = "https://identitytoolkit.googleapis.com/v1"
+GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"  # noqa: S105  (an address, not a secret)
+# The provider's signing certificates, by key id (Firebase's documented location).
+CERTIFICATES = (
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+)
+ISSUER = "https://securetoken.google.com/{project}"
+LEEWAY_S = 30  # clocks differ a little
+
+# What can go wrong, in words that say nothing about the person.
+REFUSED = "the sign-in was refused"  # a wrong, used or expired code; a refused exchange
+UNVERIFIED = "the email address is not verified"
+CONFIRM = "sign in with the email link first"  # the provider will not link an unverified address
+UNREACHABLE = "the identity provider could not be reached"
+BAD_TOKEN = "the identity token was not accepted"  # noqa: S105
+
+
+class IdentityError(Exception):
+    """A sign-in that did not happen. `reason` is one of the fixed wordings above."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Identity:
+    """A person as the provider vouches for them."""
+
+    issuer: str
+    subject: str  # the provider's id for the person: the same whichever way they sign in
+    email: str
+    provider: str  # how they signed in this time: "password" (email link) or "google.com"
+
+
+# (url, body or None for a GET, headers) -> (status, response headers, body)
+Fetch = Callable[[str, bytes | None, dict[str, str]], tuple[int, dict[str, str], bytes]]
+
+
+def _fetch(
+    url: str, body: bytes | None, headers: dict[str, str]
+) -> tuple[int, dict[str, str], bytes]:
+    request = urllib.request.Request(url, data=body, headers=headers)  # noqa: S310  (https only)
+    context = ssl.create_default_context(cafile=certifi.where())
+    try:
+        with urllib.request.urlopen(request, timeout=15, context=context) as response:  # noqa: S310
+            return response.status, dict(response.headers.items()), response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers.items()), error.read()
+
+
+class IdentityPlatform:
+    def __init__(
+        self,
+        project_id: str,
+        api_key: str,
+        public_url: str,
+        google_client_id: str = "",
+        google_client_secret: str = "",
+        fetch: Fetch = _fetch,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        if not project_id or not api_key or not public_url.startswith("https://"):
+            raise ValueError("accounts need a project id, an API key and an https public URL")
+        self.project_id = project_id
+        self.issuer = ISSUER.format(project=project_id)
+        self.public_url = public_url.rstrip("/")
+        self._api_key = api_key
+        self._google_id = google_client_id
+        self._google_secret = google_client_secret
+        self._fetch = fetch
+        self._now = now
+        self._certificates: dict[str, str] = {}
+        self._certificates_until = 0.0
+
+    @property
+    def google(self) -> bool:
+        """Whether signing in with a Google account is set up."""
+        return bool(self._google_id and self._google_secret)
+
+    # --- a link by email ---------------------------------------------------------------
+
+    def send_email_link(self, email: str) -> None:
+        """Have the provider email a sign-in link that leads back to our own page."""
+        self._toolkit(
+            "accounts:sendOobCode",
+            {
+                "requestType": "EMAIL_SIGNIN",
+                "email": email,
+                "continueUrl": f"{self.public_url}/auth/email/finish",
+                "canHandleCodeInApp": True,
+            },
+        )
+
+    def finish_email_link(self, email: str, code: str) -> Identity:
+        """Complete a sign-in from the code in the link and the address it was sent to."""
+        reply = self._toolkit("accounts:signInWithEmailLink", {"oobCode": code, "email": email})
+        return self.verify(str(reply.get("idToken") or ""))
+
+    # --- a Google account --------------------------------------------------------------
+
+    def google_authorize_url(self, state: str, nonce: str, challenge: str) -> str:
+        query = {
+            "client_id": self._google_id,
+            "redirect_uri": f"{self.public_url}/auth/google/callback",
+            "response_type": "code",
+            "scope": "openid email",
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "prompt": "select_account",
+        }
+        return f"{GOOGLE_AUTHORIZE}?{urllib.parse.urlencode(query)}"
+
+    def finish_google(self, code: str, verifier: str) -> Identity:
+        """Exchange Google's code (with the verifier only this server knows) for Google's
+        token, and that for the provider's."""
+        form = urllib.parse.urlencode(
+            {
+                "code": code,
+                "client_id": self._google_id,
+                "client_secret": self._google_secret,
+                "redirect_uri": f"{self.public_url}/auth/google/callback",
+                "grant_type": "authorization_code",
+                "code_verifier": verifier,
+            }
+        ).encode()
+        google = self._json(GOOGLE_TOKEN, form, "application/x-www-form-urlencoded")
+        google_token = str(google.get("id_token") or "")
+        if not google_token:
+            raise IdentityError(REFUSED)
+        reply = self._toolkit(
+            "accounts:signInWithIdp",
+            {
+                "postBody": urllib.parse.urlencode(
+                    {"id_token": google_token, "providerId": "google.com"}
+                ),
+                "requestUri": self.public_url,
+                "returnSecureToken": True,
+                "returnIdpCredential": False,
+            },
+        )
+        if reply.get("needConfirmation"):
+            # An account with this address exists and Google does not vouch for the address:
+            # the provider will not join them, and neither do we.
+            raise IdentityError(CONFIRM)
+        return self.verify(str(reply.get("idToken") or ""))
+
+    # --- the provider's signed token -----------------------------------------------------
+
+    def verify(self, token: str) -> Identity:
+        """Check the provider's ID token (signature, issuer, audience, times) and that it
+        vouches for the email address."""
+        import jwt
+
+        try:
+            key_id = jwt.get_unverified_header(token).get("kid")
+            certificate = self._certificate(str(key_id or ""))
+            from cryptography import x509
+
+            public_key = x509.load_pem_x509_certificate(certificate.encode()).public_key()
+            claims = jwt.decode(
+                token,
+                key=public_key,  # pyright: ignore[reportArgumentType]
+                algorithms=["RS256"],  # never the token's own choice
+                audience=self.project_id,
+                issuer=self.issuer,
+                leeway=LEEWAY_S,
+                options={"require": ["exp", "iat", "aud", "iss", "sub"]},
+            )
+        except IdentityError:
+            raise
+        except Exception:  # an invalid token of any kind: jwt's errors, a malformed certificate
+            raise IdentityError(BAD_TOKEN) from None
+        subject, email = claims.get("sub"), claims.get("email")
+        auth_time = claims.get("auth_time")
+        if not isinstance(subject, str) or not subject or not isinstance(email, str) or not email:
+            raise IdentityError(BAD_TOKEN)
+        if not isinstance(auth_time, int | float) or auth_time > self._now() + LEEWAY_S:
+            raise IdentityError(BAD_TOKEN)
+        if claims.get("email_verified") is not True:
+            raise IdentityError(UNVERIFIED)
+        provider = (claims.get("firebase") or {}).get("sign_in_provider")
+        return Identity(self.issuer, subject, email.strip().lower(), str(provider or ""))
+
+    def _certificate(self, key_id: str) -> str:
+        if key_id not in self._certificates or self._now() >= self._certificates_until:
+            status, headers, body = self._call(CERTIFICATES, None, {})
+            if status != 200:
+                raise IdentityError(UNREACHABLE)
+            try:
+                found = json.loads(body)
+            except ValueError:
+                raise IdentityError(UNREACHABLE) from None
+            self._certificates = {str(k): str(v) for k, v in found.items()}
+            self._certificates_until = self._now() + _max_age(headers)
+        if key_id not in self._certificates:
+            raise IdentityError(BAD_TOKEN)  # signed with a key the provider does not publish
+        return self._certificates[key_id]
+
+    # --- calls ---------------------------------------------------------------------------
+
+    def _toolkit(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
+        url = f"{TOOLKIT}/{method}?{urllib.parse.urlencode({'key': self._api_key})}"
+        return self._json(url, json.dumps(body).encode(), "application/json")
+
+    def _json(self, url: str, body: bytes, content_type: str) -> dict[str, Any]:
+        status, _, raw = self._call(url, body, {"Content-Type": content_type})
+        if status >= 500:
+            raise IdentityError(UNREACHABLE)
+        if status != 200:
+            raise IdentityError(REFUSED)  # the provider's message stays with the provider
+        try:
+            reply = json.loads(raw)
+        except ValueError:
+            raise IdentityError(UNREACHABLE) from None
+        if not isinstance(reply, dict):
+            raise IdentityError(UNREACHABLE)
+        return reply
+
+    def _call(
+        self, url: str, body: bytes | None, headers: dict[str, str]
+    ) -> tuple[int, dict[str, str], bytes]:
+        try:
+            return self._fetch(url, body, headers)
+        except IdentityError:
+            raise
+        except Exception:  # a timeout, a dropped connection, no route
+            raise IdentityError(UNREACHABLE) from None
+
+
+def _max_age(headers: dict[str, str]) -> float:
+    """How long the provider says its certificates may be kept (Cache-Control: max-age);
+    an hour when it does not say, never less than a minute."""
+    control = next((v for k, v in headers.items() if k.lower() == "cache-control"), "")
+    for part in control.split(","):
+        name, _, value = part.strip().partition("=")
+        if name.lower() == "max-age" and value.isdigit():
+            return max(60.0, float(value))
+    return 3600.0
