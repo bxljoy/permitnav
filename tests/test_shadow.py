@@ -606,3 +606,176 @@ def test_a_short_claim_inside_a_longer_one_is_not_the_same_claim() -> None:
         shadow_report.same_claim(("The fee is 2 200 kronor.",), ("the fee is 2 200 kronor [S7]",))
         is True
     )
+
+
+MATERIAL = (
+    "# Question\nQ?\n\n# The assistant's answer\nA [S1].\n\n# Sources the assistant was shown\n"
+    "[S1] Seasonal work › Berry pickers\n(retrieved; web page as seen on 2026-11-20)\n"
+    "You must apply for a seasonal work permit.\n\n---\n\nA rule inside the page.\n\n---\n\n"
+    "[S2] 6 c kap. 2 §\n(retrieved; in force from 2026-06-01)\nLAGTEXT TVÅ"
+)
+
+
+def judged_trace(material: str = MATERIAL) -> list[dict]:
+    asked = json.dumps({"system": "PROMPT", "messages": [{"role": "user", "content": material}]})
+    return [
+        {"name": "answer", "input": '"Q?"', "output": '"A [S1]."'},
+        {"name": "live_judge", "output": json.dumps({"unsupported": [], "reason": ""})},
+        {"name": "judge", "input": asked},
+        {"name": "shadow_judge", "output": json.dumps({"unsupported": ["x"], "reason": "see S1"})},
+        {"name": "judge", "input": asked},
+    ]
+
+
+def test_the_sources_come_from_the_text_the_judges_were_given() -> None:
+    found = shadow_report.texts(judged_trace())
+    first, second = found.sources
+    assert (first.marker, first.title) == ("S1", "Seasonal work › Berry pickers")
+    assert first.note == "retrieved; web page as seen on 2026-11-20"
+    # A rule line inside a source's own text stays with that source.
+    assert first.text.startswith("You must apply") and first.text.endswith(
+        "A rule inside the page."
+    )
+    assert (second.marker, second.title, second.text) == ("S2", "6 c kap. 2 §", "LAGTEXT TVÅ")
+    assert found.context_hash == shadow.context_hash(
+        CalibrationItem(
+            "i",
+            "Q?",
+            "en",
+            "",
+            "",
+            "answered",
+            "A [S1].",
+            [
+                {
+                    "marker": "S1",
+                    "heading": first.title,
+                    "role": "retrieved",
+                    "dates": "web page as seen on 2026-11-20",
+                    "text": first.text,
+                },
+                {
+                    "marker": "S2",
+                    "heading": "6 c kap. 2 §",
+                    "role": "retrieved",
+                    "dates": "in force from 2026-06-01",
+                    "text": "LAGTEXT TVÅ",
+                },
+            ],
+        )
+    )
+
+
+def test_the_report_shows_the_sources_and_says_when_it_cannot() -> None:
+    found = shadow_report.texts(judged_trace())
+    one = row(1, True, False, context_hash=found.context_hash)
+    text = "\n".join(shadow_report.report([one], read=lambda trace_id: found))
+    assert "2 sources, from the text both judges were given (it matches the hash" in text
+    assert "**[S1] Seasonal work › Berry pickers (retrieved; web page" in text  # cited: in full
+    assert "> You must apply for a seasonal work permit." in text
+    assert (
+        "<summary>[S2] 6 c kap. 2 § (retrieved; in force from 2026-06-01) (no marker for it in"
+        in text
+    )
+    # What is printed is the judges' copy: the answer model's copy of a ruling had notes.
+    assert "the answer model's copy also carried editorial notes" in text
+    assert "> LAGTEXT TVÅ" in text  # folded away, and still all there
+    assert text.index("Sources, as the judges were given them") < text.index("Review: [ ]")
+
+    other = row(2, True, False, context_hash="f" * 64)
+    mismatch = "\n".join(shadow_report.report([other], read=lambda trace_id: found))
+    assert "does not match the one recorded for this answer" in mismatch
+
+    without = shadow_report.texts(judged_trace()[:2])  # a trace with no judge call's text
+    missing = "\n".join(shadow_report.report([one], read=lambda trace_id: without))
+    assert "Unavailable: the trace does not hold the source context (not reconstructed)." in missing
+    assert "LAGTEXT" not in missing
+
+    bare = "\n".join(shadow_report.report([one], read=lambda trace_id: found, sources=False))
+    assert "Sources, as the judges were given them" not in bare
+
+
+def test_a_judges_text_without_sources_gives_none() -> None:
+    assert shadow_report.sources_of("# Question\nQ?\n\n# The assistant's answer\nA") == ()
+    assert shadow_report.texts(judged_trace("no sources here")).sources == ()
+
+
+def test_the_reading_of_sources_is_not_fooled_by_what_a_text_contains() -> None:
+    odd = (
+        "# Question\nWhat does this mean?\n# Sources the assistant was shown\nnothing\n\n"
+        "# The assistant's answer\nA.\n\n# Sources the assistant was shown\n"
+        "[S1] A page\n(retrieved; in force (start date not recorded))\nBody one.\n\n---\n\n"
+        "[S9] a list item quoted in the page\nstill the first source\n\n---\n\n"
+        "[S2] A law\n(retrieved; applies from 2026-06-01)\nBody two."
+    )
+    first, second = shadow_report.sources_of(odd)
+    assert first.note == "retrieved; in force (start date not recorded)"
+    assert "[S9] a list item quoted in the page" in first.text and "still the first" in first.text
+    assert (second.marker, second.text) == ("S2", "Body two.")
+
+
+def test_which_sources_a_text_names() -> None:
+    said = "see S1–S3 and [S5][S6], s8, S10 to S12, Source 14, but not SFS 2026 or SSYK"
+    assert shadow_report.named_markers(said) == {
+        "S1",
+        "S2",
+        "S3",
+        "S5",
+        "S6",
+        "S8",
+        "S10",
+        "S11",
+        "S12",
+        "S14",
+    }
+    # A dash between two citations is punctuation, not a range.
+    assert shadow_report.named_markers("2 000 kr [S1] – [S4] says the same") == {"S1", "S4"}
+    # In an answer only its own citations count: an "S1 certificate" is not one.
+    answer = "You need an S1 certificate from Försäkringskassan [S2]."
+    assert shadow_report.cited_markers(answer) == {"S2"}
+
+
+def test_a_source_is_printed_as_it_was_given_and_its_title_cannot_break_the_page() -> None:
+    material = (
+        "# Question\nQ?\n\n# The assistant's answer\nA [S1].\n\n"
+        "# Sources the assistant was shown\n"
+        "[S1] A page\n(retrieved; seen)\n    indented first line\n  second\n"
+        "# Sources the assistant was shown\nquoted in the page\n\n---\n\n"
+        "[S2] Children <18 years & *others*\n(retrieved; seen)\nBody two."
+    )
+    first, second = shadow_report.sources_of(material)
+    assert first.text.startswith("    indented first line\n  second")  # nothing trimmed
+    assert "quoted in the page" in first.text and second.text == "Body two."
+    found = shadow_report.texts(judged_trace(material))
+    one = row(1, True, False, context_hash=found.context_hash)
+    text = "\n".join(shadow_report.report([one], read=lambda trace_id: found))
+    assert "<summary>[S2] Children &lt;18 years &amp; *others* (retrieved; seen)" in text
+    assert ">     indented first line" in text
+
+
+def test_sources_read_into_the_one_before_them_are_said_to_be() -> None:
+    # A heading with a line break: its piece does not begin as a source, and the next one
+    # is then not the next number. The report must not state the count as if all were read.
+    material = (
+        "# Question\nQ?\n\n# The assistant's answer\nA.\n\n# Sources the assistant was shown\n"
+        "[S1] One\n(retrieved; seen)\nBody one.\n\n---\n\n"
+        "[S2] Two\nline\n(retrieved; seen)\nBody two.\n\n---\n\n"
+        "[S3] Three\n(retrieved; seen)\nBody three."
+    )
+    found = shadow_report.texts(judged_trace(material))
+    assert len(found.sources) == 1 and found.source_headers == 2
+    one = row(1, True, False, context_hash=found.context_hash)
+    text = "\n".join(shadow_report.report([one], read=lambda trace_id: found))
+    assert "2 pieces of that text begin as a source does" in text
+
+
+def test_text_that_is_there_but_unreadable_is_not_called_missing() -> None:
+    found = shadow_report.texts(judged_trace("# Sources the assistant was shown\n(none)"))
+    one = row(1, True, False, context_hash=found.context_hash)
+    text = "\n".join(shadow_report.report([one], read=lambda trace_id: found))
+    assert "holds the text the judges were given (it matches the recorded hash), but no" in text
+    single = shadow_report.texts(judged_trace(MATERIAL.split("\n\n---\n\n[S2]")[0]))
+    lone = row(2, True, False, context_hash=single.context_hash)
+    assert "1 source, from the text" in "\n".join(
+        shadow_report.report([lone], read=lambda trace_id: single)
+    )

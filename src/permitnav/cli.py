@@ -1011,6 +1011,7 @@ def cmd_shadow(args: argparse.Namespace) -> int:
         seed=args.seed,
         read=read,
         skips=skips,
+        sources=not args.no_sources,
     )
     if args.out:
         Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2429,6 +2430,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     sh.add_argument("--seed", type=int, default=0, help="report: for that random choice")
     sh.add_argument("--no-text", action="store_true", help="report: numbers and trace ids only")
+    sh.add_argument(
+        "--no-sources",
+        action="store_true",
+        help="report: leave out the sources each answer was built from",
+    )
     sh.add_argument("--out", help="report: write it to this file (it holds your own questions)")
     sh.add_argument("--yes", action="store_true", help="clear: really remove every row")
     sh.set_defaults(run=cmd_shadow)
