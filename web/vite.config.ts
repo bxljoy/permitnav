@@ -6,6 +6,11 @@ const api = "http://127.0.0.1:8000";
 
 export default defineConfig({
   plugins: [react()],
-  server: { proxy: { "/ask": api, "/source": api, "/auth-check": api, "/health": api } },
+  server: {
+    proxy: {
+      "/ask": api, "/source": api, "/auth-check": api, "/health": api,
+      "/auth": api, "/me": api, "/feedback": api, "/rating": api,
+    },
+  },
   build: { outDir: "dist", sourcemap: false },
 });

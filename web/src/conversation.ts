@@ -26,6 +26,35 @@ export const MAX_HISTORY = 6;
 const STORED_CONVERSATION = "permitnav.conversation.v1";
 const STORED_ACCESS = "permitnav.token";
 const STORED_ID = "permitnav.conversation.id";
+const STORED_OWNER = "permitnav.conversation.owner";
+
+/** A short fingerprint of who the stored conversation belongs to: an account (its address,
+ * not kept as such) or "token" for the shared access token. Not a secret and not for
+ * security: only to notice that someone else has signed in to this browser. */
+export function ownerOf(email: string | null): string {
+  if (email === null) return "token";
+  let hash = 0x811c9dc5; // FNV-1a
+  for (const char of email.trim().toLowerCase()) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `account:${hash.toString(16)}`;
+}
+
+/** Whether the conversation kept in this browser is this person's to see: only when it is
+ * recorded as theirs. A conversation with no owner recorded dates from before owners were
+ * kept, when only the shared token existed: it passes for the token and for nobody else.
+ * False means it must be cleared before anything is shown. Records the new owner either way. */
+export function claimConversation(owner: string): boolean {
+  try {
+    const store = storage();
+    const before = store?.getItem(STORED_OWNER) ?? null;
+    store?.setItem(STORED_OWNER, owner);
+    return before === owner || (before === null && owner === "token");
+  } catch {
+    return true; // storage blocked: nothing is kept between people either
+  }
+}
 
 let idInMemory: string | null = null; // when storage is blocked: lasts until the tab closes
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { answered, conversationId, historyFor, loadToken, loadTurns, MAX_HISTORY, saveToken, saveTurns, type Turn } from "./conversation";
+import { answered, claimConversation, conversationId, ownerOf, historyFor, loadToken, loadTurns, MAX_HISTORY, saveToken, saveTurns, type Turn } from "./conversation";
 
 function fakeStorage(): Storage {
   const data = new Map<string, string>();
@@ -93,5 +93,29 @@ describe("conversation memory", () => {
     expect(conversationId()).toBe(first);
     saveTurns([]);
     expect(conversationId()).not.toBe(first);
+  });
+});
+
+describe("whose conversation is in this browser", () => {
+  it("fingerprints an account without keeping its address, the same however it is typed", () => {
+    expect(ownerOf("Anna@Example.org ")).toBe(ownerOf("anna@example.org"));
+    expect(ownerOf("anna@example.org")).not.toBe(ownerOf("bert@example.org"));
+    expect(ownerOf("anna@example.org")).not.toContain("anna");
+    expect(ownerOf(null)).toBe("token");
+  });
+  it("is shown only to the person it is recorded as belonging to", () => {
+    (globalThis as { window?: unknown }).window = { localStorage: fakeStorage() };
+    const anna = ownerOf("anna@example.org");
+    const bert = ownerOf("bert@example.org");
+    expect(claimConversation(anna)).toBe(false); // nobody's on record: not shown to an account
+    expect(claimConversation(anna)).toBe(true); // hers now
+    expect(claimConversation(bert)).toBe(false); // someone else signs in: cleared first
+    expect(claimConversation(bert)).toBe(true);
+    expect(claimConversation("token")).toBe(false); // and the shared token is someone else too
+  });
+  it("lets a conversation from before owners were kept pass for the token only", () => {
+    (globalThis as { window?: unknown }).window = { localStorage: fakeStorage() };
+    expect(claimConversation("token")).toBe(true);
+    expect(claimConversation(ownerOf("anna@example.org"))).toBe(false);
   });
 });

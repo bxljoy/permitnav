@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ApiError, askStream, SAVE_UNSURE, checkToken, rate, saveFeedback, source, withdrawFeedback, type AskResponse, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
+import { account, ApiError, askStream, authConfig, finishEmailLink, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
-import { conversationId, historyFor, loadToken, loadTurns, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
+import { claimConversation, conversationId, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
   addPending,
@@ -37,38 +37,271 @@ const SITUATION_LABEL: Record<string, string> = {
   other: "Other",
 };
 
+const FINISH_PATH = "/auth/email/finish";
+
+/** Where the person is: still finding out, at a way in, or in. */
+type Gate =
+  | { at: "loading" }
+  | { at: "unreachable"; message: string }
+  | { at: "token"; config: AuthConfig } // accounts are off, or the person chose an access token
+  | { at: "sign-in"; config: AuthConfig }
+  | { at: "finish"; config: AuthConfig; code: string }
+  | { at: "in"; token: string; config: AuthConfig };
+
+const OFF: AuthConfig = { enabled: false };
+
+function linkInAddress(): string | null {
+  return window.location.pathname === FINISH_PATH ? linkCode(window.location.search) : null;
+}
+
+/** The conversation in this browser is shown only to the person it belongs to. */
+function enter(owner: string): void {
+  if (!claimConversation(owner)) {
+    saveTurns([]);
+    clearReports();
+  }
+}
+
 export default function App() {
-  const [token, setToken] = useState<string | null>(() => loadToken());
+  const [gate, setGate] = useState<Gate>(() => {
+    const stored = loadToken();
+    // A sign-in link opened here comes first, also when an access token is still stored.
+    return stored && !linkInAddress() ? { at: "in", token: stored, config: OFF } : { at: "loading" };
+  });
   const [notice, setNotice] = useState<string | null>(null);
-  if (!token) {
+
+  useEffect(() => {
+    if (gate.at !== "loading") return;
+    let live = true;
+    void (async () => {
+      try {
+        const config = await authConfig();
+        if (!live) return;
+        if (!config.enabled) return setGate({ at: "token", config });
+        const code = linkInAddress();
+        if (code) return setGate({ at: "finish", config, code });
+        const problem = googleOutcome(window.location.search);
+        if (window.location.search || window.location.pathname !== "/") {
+          window.history.replaceState(null, "", "/"); // the outcome is read: not kept in the address
+        }
+        if (problem) setNotice(problem);
+        const who = await account();
+        if (!live) return;
+        if (!who) return setGate({ at: "sign-in", config });
+        enter(ownerOf(who.email));
+        saveToken(null); // signed in with an account: the access token is not used beside it
+        setNotice(null);
+        setGate({ at: "in", token: SESSION, config });
+      } catch (e) {
+        if (live) setGate({ at: "unreachable", message: e instanceof ApiError ? e.message : "Something went wrong." });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [gate.at]);
+
+  if (gate.at === "loading") return <main className="gate" aria-busy="true" />;
+  if (gate.at === "unreachable") {
+    return (
+      <main className="gate">
+        <div className="gate-card">
+          <h1>PermitNav</h1>
+          <p className="error" role="alert">{gate.message}</p>
+          <button type="button" className="primary" onClick={() => setGate({ at: "loading" })}>
+            Try again
+          </button>
+        </div>
+      </main>
+    );
+  }
+  if (gate.at === "token") {
+    const config = gate.config;
     return (
       <TokenScreen
         message={notice}
         onToken={(t) => {
+          enter(ownerOf(null));
           saveToken(t);
           setNotice(null);
-          setToken(t);
+          setGate({ at: "in", token: t, config });
+        }}
+        onAccount={
+          config.enabled
+            ? () => {
+                setNotice(null);
+                setGate({ at: "sign-in", config });
+              }
+            : undefined
+        }
+      />
+    );
+  }
+  if (gate.at === "sign-in") {
+    const config = gate.config;
+    return (
+      <SignInScreen
+        config={config}
+        message={notice}
+        onToken={() => {
+          setNotice(null); // a message about signing in is not about tokens
+          setGate({ at: "token", config });
         }}
       />
     );
   }
+  if (gate.at === "finish") {
+    const leave = () => {
+      window.history.replaceState(null, "", "/"); // the code is out of the address either way
+      setNotice(null);
+      setGate({ at: "loading" }); // who is signed in now is the server's to say
+    };
+    return <FinishScreen code={gate.code} onSignedIn={leave} onGiveUp={leave} />;
+  }
+  const { token, config } = gate;
   return (
     <Chat
       token={token}
-      onSignedOut={(message, forget) => {
+      onSignedOut={async (message, forget) => {
+        if (token === SESSION && forget && !(await signOut())) {
+          // Not confirmed by the server: still signed in, and nothing here is cleared.
+          window.alert("Signing out did not work just now. You are still signed in. Try again.");
+          return;
+        }
         saveToken(null);
         if (forget) {
           saveTurns([]); // signing out on purpose: the next person sees nothing,
           clearReports(); // and cannot withdraw (or learn of) what was saved for review
         }
         setNotice(message);
-        setToken(null);
+        // Signed out on purpose: to the way in, without asking the server who is signed in.
+        setGate(token === SESSION ? { at: "sign-in", config } : { at: "loading" });
       }}
     />
   );
 }
 
-function TokenScreen({ message, onToken }: { message: string | null; onToken: (token: string) => void }) {
+/** Sign in with a link sent by email, or with Google when the server offers it. The page is
+ * never given a token: the server keeps the session in a cookie this page cannot read. */
+export function SignInScreen({ config, message, onToken }: { config: AuthConfig; message: string | null; onToken: () => void }) {
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState<string | null>(message);
+  const [busy, setBusy] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const address = email.trim();
+    if (!address) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await startEmailLink(address);
+      setSentTo(address);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="gate">
+      <div className="gate-card">
+        <h1>PermitNav</h1>
+        <p className="lede">Swedish work and residence permit rules, answered from the law and Migrationsverket's pages, with sources.</p>
+        {sentTo ? (
+          <div className="sent" role="status">
+            <p>
+              <strong>Check your email.</strong> If <span className="address">{sentTo}</span> can sign in, a link is on its way. Open it in this browser.
+            </p>
+            <p className="muted">Nothing after a few minutes? Look in the spam folder, or ask again.</p>
+            <button type="button" className="quiet" onClick={() => setSentTo(null)}>
+              Use another address
+            </button>
+          </div>
+        ) : (
+          <form className="sign-in" onSubmit={submit}>
+            <label htmlFor="email">Email address</label>
+            <input id="email" type="email" autoComplete="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+            {error && <p className="error" role="alert">{error}</p>}
+            <button type="submit" className="primary" disabled={busy || !email.trim()}>
+              {busy ? "Sending…" : "Send me a sign-in link"}
+            </button>
+            <p className="muted">No password: we email you a link that signs you in. {config.registration === "closed" && "Registration is not open yet; only invited addresses can sign in."}</p>
+          </form>
+        )}
+        {config.google && !sentTo && (
+          <>
+            <p className="or" aria-hidden="true">or</p>
+            <a className="google" href="/auth/google/start">
+              Continue with Google
+            </a>
+          </>
+        )}
+        <p className="muted small">
+          Signing in is handled by Google's identity service, which receives your email address.{" "}
+          <button type="button" className="link" onClick={onToken}>
+            I have an access token
+          </button>
+        </p>
+      </div>
+    </main>
+  );
+}
+
+/** The page the emailed link opens. Nothing happens until the person presses the button:
+ * a program that follows links in mail (a scanner) must not use the code up. */
+export function FinishScreen({ code, onSignedIn, onGiveUp }: { code: string; onSignedIn: () => void; onGiveUp: () => void }) {
+  const [needEmail, setNeedEmail] = useState(false);
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await finishEmailLink(code, needEmail && email.trim() ? email.trim() : undefined);
+      if (outcome === "signed-in") return onSignedIn();
+      setNeedEmail(true); // let the person say which address the link was sent to
+      if (outcome === "refused") setError(LINK_REFUSED);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="gate">
+      <form className="gate-card" onSubmit={submit}>
+        <h1>Sign in to PermitNav</h1>
+        {needEmail ? (
+          <>
+            <p className="lede">Which email address was this link sent to?</p>
+            <label htmlFor="email">Email address</label>
+            <input id="email" type="email" autoComplete="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+          </>
+        ) : (
+          <p className="lede">You opened a sign-in link. Confirm to sign in on this device.</p>
+        )}
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" className="primary" disabled={busy || (needEmail && !email.trim())}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+        {error && (
+          <button type="button" className="quiet" onClick={onGiveUp}>
+            Ask for a new link
+          </button>
+        )}
+      </form>
+    </main>
+  );
+}
+
+function TokenScreen({ message, onToken, onAccount }: { message: string | null; onToken: (token: string) => void; onAccount?: () => void }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [checking, setChecking] = useState(false);
@@ -100,6 +333,11 @@ function TokenScreen({ message, onToken }: { message: string | null; onToken: (t
         <button type="submit" className="primary" disabled={checking || !value.trim()}>
           {checking ? "Checking…" : "Continue"}
         </button>
+        {onAccount && (
+          <button type="button" className="link" onClick={onAccount}>
+            Sign in with email or Google instead
+          </button>
+        )}
       </form>
     </main>
   );
@@ -283,7 +521,7 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
         </p>
         {recorded && (
           <p className="ai-notice recorded">
-            You are signed in with the maintainer's token: your questions and the answers are recorded in full, to improve PermitNav.
+            You are signed in as the maintainer: your questions and the answers are recorded in full, to improve PermitNav.
           </p>
         )}
         {turns.length === 0 && !pending && <Empty onPick={send} />}

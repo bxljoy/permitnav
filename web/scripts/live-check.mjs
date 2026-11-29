@@ -43,6 +43,9 @@ await connect();
 await send("Page.enable"); await send("Runtime.enable");
 await send("Browser.grantPermissions", { origin: SITE, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
 await send("Page.navigate", { url: SITE });
+// With accounts on, the first screen is the sign-in form: the token is one click further.
+await until(`!!document.querySelector('#token') || !!document.querySelector('#email')`, 20000);
+await js(`[...document.querySelectorAll('.gate-card button')].find(b => /access token/i.test(b.textContent))?.click()`);
 await until(`!!document.querySelector('#token')`, 20000);
 await js(`document.querySelector('#token').focus()`);
 await send("Input.insertText", { text: TOKEN });

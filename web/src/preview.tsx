@@ -3,7 +3,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AskResponse, Citation, Source } from "./api";
-import { Answer, SourcePanel } from "./App";
+import { Answer, FinishScreen, SignInScreen, SourcePanel } from "./App";
 import "./styles.css";
 
 const LAW: Citation = {
@@ -64,6 +64,11 @@ const params = new URLSearchParams(location.search);
 const nothing = async () => {};
 
 function Preview() {
+  const screen = params.get("screen");
+  if (screen === "sign-in") {
+    return <SignInScreen config={{ enabled: true, google: params.get("google") !== "0", registration: params.get("closed") ? "closed" : "open" }} message={params.get("message")} onToken={() => {}} />;
+  }
+  if (screen === "finish") return <FinishScreen code="preview-code" onSignedIn={() => {}} onGiveUp={() => {}} />;
   const response = CASES[params.get("case") ?? "answered"] ?? CASES.answered;
   const [open, setOpen] = useState<Citation | null>(response.citations.find((c) => c.marker === params.get("panel")) ?? null);
   return (

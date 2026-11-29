@@ -81,6 +81,17 @@ export function messageFor(status: number | undefined): string {
   return QUESTION.failed;
 }
 
+/** How a request says who is asking. With an access token: the token. Signed in with an
+ * account (`SESSION`): nothing, because the browser sends the session cookie itself, which
+ * this page cannot read. */
+export const SESSION = "";
+export function authorization(token: string): Record<string, string> {
+  return token === SESSION ? {} : { Authorization: `Bearer ${token}` };
+}
+function signedOutMessage(token: string): string {
+  return token === SESSION ? "You have been signed out. Sign in again." : "The access token was not accepted. Enter it again.";
+}
+
 async function call<T>(
   token: string,
   path: string,
@@ -91,13 +102,13 @@ async function call<T>(
   try {
     response = await fetch(path, {
       ...init,
-      headers: { ...(init.headers ?? {}), Authorization: `Bearer ${token}` },
+      headers: { ...(init.headers ?? {}), ...authorization(token) },
     });
   } catch {
     throw new ApiError("Could not reach PermitNav. Check your connection and try again.");
   }
   if (response.status === 401) {
-    throw new ApiError("The access token was not accepted. Enter it again.", true);
+    throw new ApiError(signedOutMessage(token), true);
   }
   if (response.status === 422) throw new ApiError(messages.invalid);
   if (response.status === 404) throw new ApiError(messages.missing);
@@ -156,13 +167,13 @@ export async function saveFeedback(token: string, feedback: FeedbackCase, code: 
   try {
     response = await fetch("/feedback", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      headers: { "Content-Type": "application/json", ...authorization(token) },
       body: JSON.stringify({ consent: true, withdraw_code: code, ...feedback }),
     });
   } catch {
     throw new ApiError(SAVE_UNSURE);
   }
-  if (response.status === 401) throw new ApiError("The access token was not accepted. Enter it again.", true);
+  if (response.status === 401) throw new ApiError(signedOutMessage(token), true);
   if (response.status === 422) {
     // refused, so not stored: the server says what to remove, or that the queue is full
     const detail = await response.json().then((b: { detail?: unknown }) => b.detail, () => null);
@@ -226,7 +237,7 @@ export async function askStream(
   try {
     response = await fetch("/ask/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      headers: { "Content-Type": "application/json", ...authorization(token) },
       body: JSON.stringify({ question, as_of: asOf, history, conversation }),
       signal,
     });
@@ -234,7 +245,7 @@ export async function askStream(
     if (signal?.aborted) throw e;
     throw new ApiError("Could not reach PermitNav. Check your connection and try again.");
   }
-  if (response.status === 401) throw new ApiError("The access token was not accepted. Enter it again.", true);
+  if (response.status === 401) throw new ApiError(signedOutMessage(token), true);
   if (response.status === 422) throw new ApiError(QUESTION.invalid);
   if (response.status === 404) throw new ApiError(QUESTION.missing);
   if (response.status === 429) throw new ApiError(DAILY_LIMIT);
@@ -258,5 +269,128 @@ export async function askStream(
       }
     }
     if (done) throw new ApiError(QUESTION.failed); // ended without an answer
+  }
+}
+
+// --- accounts (sign-in with a link by email or with Google; off unless the server says so) ---
+
+export interface AuthConfig {
+  enabled: boolean;
+  google?: boolean;
+  registration?: "open" | "closed";
+}
+
+const UNREACHABLE = "PermitNav could not be reached just now. Try again in a moment.";
+
+/** Whether the server has accounts switched on. A server that cannot be reached is an
+ * error, not "no": taking it for "no" would show a signed-in person the token screen. */
+export async function authConfig(): Promise<AuthConfig> {
+  let response: Response;
+  try {
+    response = await fetch("/auth/config");
+  } catch {
+    throw new ApiError(UNREACHABLE);
+  }
+  if (response.status === 404) return { enabled: false }; // a server from before accounts
+  if (!response.ok) throw new ApiError(UNREACHABLE);
+  const config = (await response.json().catch(() => null)) as AuthConfig | null;
+  if (config === null || typeof config.enabled !== "boolean") throw new ApiError(UNREACHABLE);
+  return config.enabled ? config : { enabled: false };
+}
+
+export interface Account {
+  email: string;
+  role: string;
+  recorded: boolean;
+}
+
+/** Who is signed in; null when nobody is. Anything else the server says is an error. */
+export async function account(): Promise<Account | null> {
+  let response: Response;
+  try {
+    response = await fetch("/me");
+  } catch {
+    throw new ApiError(UNREACHABLE);
+  }
+  if (response.status === 401) return null;
+  if (!response.ok) throw new ApiError(UNREACHABLE);
+  return (await response.json()) as Account;
+}
+
+async function post(path: string, body: unknown): Promise<Response> {
+  try {
+    return await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    throw new ApiError("Could not reach PermitNav. Check your connection and try again.");
+  }
+}
+
+/** Ask for a sign-in link. The server answers the same for every address, so this says
+ * only that the request went through. */
+export async function startEmailLink(email: string): Promise<void> {
+  const response = await post("/auth/email/start", { email });
+  if (response.ok) return;
+  if (response.status === 422) throw new ApiError("That does not look like an email address.");
+  if (response.status === 429) throw new ApiError("Too many links were asked for. Try again in an hour.");
+  throw new ApiError(signInProblem(response.status, await detailOf(response)));
+}
+
+function detailOf(response: Response): Promise<string> {
+  return response.json().then(
+    (b: { detail?: unknown }) => (typeof b.detail === "string" ? b.detail : ""),
+    () => "",
+  );
+}
+
+/** What the page should do after trying to complete a sign-in with the link's code.
+ * "need-email": the link was opened in a browser that did not ask for it. "refused": the
+ * provider did not take the code with the address it was given, which is also what happens
+ * when this browser last asked a link for another address: the person may name the one. */
+export type Finished = "signed-in" | "need-email" | "refused";
+
+export const LINK_REFUSED =
+  "That did not work. If the link was sent to another address than you last asked for here, enter that address and try again. Otherwise the link has been used or is too old: ask for a new one.";
+
+export async function finishEmailLink(code: string, email?: string): Promise<Finished> {
+  const response = await post("/auth/email/finish", email ? { code, email } : { code });
+  if (response.ok) return "signed-in";
+  const detail = await detailOf(response);
+  if (response.status === 400) return detail.startsWith("which email") ? "need-email" : "refused";
+  if (response.status === 422) throw new ApiError("That does not look like an email address.");
+  throw new ApiError(signInProblem(response.status, detail));
+}
+
+/** Why a sign-in did not happen, for the person, from the status and the server's own
+ * fixed wording (never shown as such). */
+export function signInProblem(status: number, detail = ""): string {
+  if (status === 403 && detail.startsWith("registration")) return "Registration is not open yet.";
+  if (status === 403) return "This page could not confirm where the request came from. Reload it and try again.";
+  if (status === 429) return "Too many attempts. Try again later.";
+  if (status >= 500) return "Signing in is not available just now. Try again in a moment.";
+  return "That link did not work: it may have been used already or be too old. Ask for a new one.";
+}
+
+/** The word the server puts in the address after a round trip to Google (`/?signin=…`). */
+export function googleOutcome(search: string): string | null {
+  const outcome = new URLSearchParams(search).get("signin");
+  if (!outcome || outcome === "ok") return null;
+  if (outcome === "closed") return signInProblem(403, "registration");
+  if (outcome === "unavailable") return signInProblem(503);
+  return "Signing in with Google did not work. Try again, or use a link by email.";
+}
+
+/** The one-time code in the address the emailed link opens, or null. */
+export function linkCode(search: string): string | null {
+  const code = new URLSearchParams(search).get("oobCode");
+  return code && code.length >= 8 ? code : null;
+}
+
+/** End the session on the server. False when that could not be confirmed: the person is
+ * then still signed in, and must be told so. */
+export async function signOut(): Promise<boolean> {
+  try {
+    return (await post("/auth/logout", {})).ok;
+  } catch {
+    return false;
   }
 }
