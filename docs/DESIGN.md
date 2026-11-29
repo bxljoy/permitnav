@@ -2009,3 +2009,25 @@ The fixed-answer test of giving the judges the annotated ruling passages (32 ans
 - Neither judge, in either condition, caught any of the 7 errors that are not about attribution (a false statement about the sources, an omitted ground, a transferred condition, a change of modality).
 
 Nothing was deployed from it: the production judge reads the sources' own text with its prompt unchanged. The answers, labels, verdicts and the open annotations are kept privately. It is taken up again only if what is seen in production calls for it.
+
+### Web pages read in page order, tables row by row, and stored pages read again (2026-11-29)
+
+**Two defects in how Migrationsverket's pages were read** (found in a reviewed answer that gave a waiting time under the wrong heading):
+
+- *A block's text was written where the block starts.* The "time to decision" component is a `<div>` holding a heading and then its figure; the figure was written above its own heading, so each waiting time read as the previous heading's, and the last one stood under none. The same rule put an e-service link's label in the section before its heading.
+- *A table was written a cell a line.* Two neighbouring cells with the same figure were taken for a repeated line and became one, so every later figure in the row read as another column's.
+
+Now text is written in the order of the page, and a table row is one line with its cells divided by " | ": an empty cell keeps its place, a cell spanning rows or columns is repeated where it covers, a row is written once, and two equal rows are both kept. On the 227 pages stored on 2026-11-29 this changes 208 of 3,072 sections on 96 pages: 82 with the component, 18 tables on 6 pages, 108 where the link label moved.
+
+**A parser correction is not a change of the page.** Page sections are dated by when they were seen. Taking a corrected reading in through an ordinary ingest would end 208 sections on the day of the deploy, log them as changed, and leave every question dated earlier with the wrong reading. Statutes already had a path for this (the same bytes read differently: the new reading takes the old one's period, the old one is withdrawn); pages could not use it, because a page's bytes differ on every fetch (it carries a nonce) and because it only looks at the latest download. So pages get their own, small one (`corpus.reread`, `permitnav reread-pages`):
+
+- Every stored reading is read again from the HTML downloaded *during its own period*, never from a later page. If the downloads of one period now read differently from one another (a change the old parser hid, such as a figure it dropped), the period is divided where they differ.
+- The old reading is kept and marked withdrawn; the new one has its period. Raw downloads are not touched.
+- The log of changes gets a row of a new kind, `reread`, with the reading's number and the release, the old and new version and a diff. Nothing is logged as `changed`.
+- A reading with no readable download from its period is left as it is, and so is one whose section the new reading does not find in its own download; both are counted in the report.
+- Chunks and vectors for what was written are made in the same transaction, so the search never sees a corrected section without its vector, and a failure at any point leaves everything as it was. Withdrawn readings keep their chunks, which no search returns (`NOT withdrawn`).
+- Run again, it finds nothing to do.
+
+**The two cannot come apart.** `parsing.webpage.READING` numbers the reading (2 since this change) and `corpus_state` records which reading the stored sections were made with. An ingest refuses to store pages while the two differ and says to run `permitnav reread-pages`: a deploy that forgot the correction fails the nightly refresh loudly instead of recording 208 changes that never happened. A corpus with no page sections simply takes the code's reading. The command itself does not record the new reading while a section still on the page was left uncorrected (its download is missing) or a section exists only in the new reading, unless told to (`--accept-uncorrected`): either would otherwise be logged as a change by the next ingest. A corpus snapshot carries its reading, and the golden-drift check flags an item whose page section was corrected (`corrected`), as it does for a statute.
+
+**Left as they are:** a long table section may still be cut mid-row when chunked (none is long enough today); a list inside a table cell is flattened into the cell; a quotation running across cells must include the dividers to be verified.

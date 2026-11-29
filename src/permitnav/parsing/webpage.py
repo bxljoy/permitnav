@@ -3,7 +3,8 @@
 Each page becomes one unit per `h2` section of the main content, with the heading id as the
 anchor: `web:sv/du-vill-ansoka/arbeta/.../anstalld#kravforattfaarbetstillstand`. Text before
 the first `h2` becomes an `#intro` unit. Sub-headings (h3, h4) stay inside their section's
-text. Pages are dated by when the crawler saw them (`time_basis = "observed"`).
+text, written in the order of the page; a table row is one line, its cells divided by " | ".
+Pages are dated by when the crawler saw them (`time_basis = "observed"`).
 
 The page's `hreflang` links pair the Swedish and English versions (D6). Pure function, no I/O.
 """
@@ -20,6 +21,10 @@ from bs4.element import NavigableString
 from permitnav.parsing.types import ParsedUnit
 
 SITE = "https://www.migrationsverket.se"
+# Raise it with any change here that gives a stored page another text: the stored sections
+# are then read again from their own downloads (corpus.reread) before any page is ingested.
+# 2 (2026-11-29): text in the order of the page; a table row as one line.
+READING = 2
 MAIN = ".mv-main-content"
 SKIP_SECTIONS = {"nyheter", "news"}  # news listings, not guidance
 # Elements that hold text of their own. A string belongs to its nearest such ancestor, so text
@@ -51,6 +56,7 @@ BLOCK_TAGS = frozenset(
     }
 )
 HEADINGS = frozenset({"h3", "h4", "h5", "h6"})
+CELLS = ("td", "th")
 WHITESPACE = re.compile(r"\s+")
 
 
@@ -87,30 +93,68 @@ def parse_page(html: str, url: str) -> Page:
     sections: list[tuple[str, str, str, list[str]]] = []  # (anchor, fragment, heading, text)
     current: tuple[str, str, str, list[str]] = ("intro", "", title, [])
     used: set[str] = set()
-    for element in main.find_all(["h2", *BLOCK_TAGS]):
-        if not isinstance(element, Tag):
-            continue
-        if element.name == "h2":
-            sections.append(current)
-            heading = _text(element)
-            slug, fragment = _anchor(element, heading)
-            anchor, n = slug, 1
-            while anchor in used:  # repeated headings (tab copies): -2, -3, ... never reused
-                n += 1
-                anchor = f"{slug}-{n}"
-            used.add(anchor)
-            current = (anchor, fragment, heading, [])
-            continue
-        text = _own_text(element)
-        if not text:
-            continue
-        if element.name in HEADINGS:
-            text = f"## {text}"
-        elif element.name == "li" or element.find_parent("li") is not None:
-            text = f"- {text}"  # a list item, or a paragraph inside one
+    blocks = {id(block) for block in main.find_all(BLOCK_TAGS)}
+    owner: Tag | None = None  # the block whose text is being collected
+    parts: list[str] = []
+    written: set[int] = set()  # table rows already in the text
+    rows: dict[int, list[str]] = {}  # a row's cells, worked out a table at a time
+
+    def flush() -> None:
+        """End the run of text collected for `owner`: one line of the section."""
+        text = WHITESPACE.sub(" ", " ".join(parts)).strip()
+        parts.clear()
+        if not text or owner is None:
+            return
         paragraphs = current[3]
+        if owner.name == "tr":
+            # A table row is one line, an empty cell included, so that a figure keeps its
+            # column: a cell a line, two equal neighbours looked like one repeated line.
+            # Written once, and never taken for a repeated line: two rows can be equal.
+            if id(owner) in written:
+                return
+            written.add(id(owner))
+            cells = _row(owner, rows)
+            if any(cells):
+                paragraphs.append(" | ".join(cells))
+            return
+        if owner.name in HEADINGS:
+            text = f"## {text}"
+        elif owner.name == "li" or owner.find_parent("li") is not None:
+            text = f"- {text}"  # a list item, or a paragraph inside one
         if not paragraphs or paragraphs[-1] != text:  # tab copies sometimes repeat a line
             paragraphs.append(text)
+
+    # In the order of the page: a block's text that comes after a block nested in it (a
+    # heading and then its figure in one <div>) is written after that block, not before it.
+    for node in main.descendants:
+        if isinstance(node, Tag):
+            if node.name == "h2":
+                flush()
+                owner = None
+                sections.append(current)
+                heading = _text(node)
+                slug, fragment = _anchor(node, heading)
+                anchor, n = slug, 1
+                while anchor in used:  # repeated headings (tab copies): -2, -3, ... never reused
+                    n += 1
+                    anchor = f"{slug}-{n}"
+                used.add(anchor)
+                current = (anchor, fragment, heading, [])
+            continue
+        if type(node) is not NavigableString:
+            continue  # comments, CDATA and the like
+        holder = next((a for a in node.parents if a.name in BLOCK_TAGS or a.name == "h2"), None)
+        if holder is None or id(holder) not in blocks:
+            continue  # a section heading's own words, or text outside every block
+        if holder.name != "caption":
+            row = node.find_parent("tr")  # whatever the cell holds, it belongs to its row
+            if row is not None and id(row) in blocks:
+                holder = row
+        if holder is not owner:
+            flush()
+            owner = holder
+        parts.append(str(node))
+    flush()
     sections.append(current)
 
     for anchor, fragment, heading, paragraphs in sections:
@@ -133,16 +177,44 @@ def parse_page(html: str, url: str) -> Page:
     return page
 
 
-def _own_text(element: Tag) -> str:
-    """The text that belongs to this element and not to a nested block inside it."""
-    parts = []
-    for string in element.find_all(string=True):
-        if not isinstance(string, NavigableString) or type(string) is not NavigableString:
-            continue  # comments, CDATA and the like
-        owner = next((a for a in string.parents if a.name in BLOCK_TAGS or a.name == "h2"), None)
-        if owner is element:
-            parts.append(str(string))
-    return WHITESPACE.sub(" ", " ".join(parts)).strip()
+def _row(row: Tag, rows: dict[int, list[str]]) -> list[str]:
+    """The cells of a table row, one for every column: a cell that spans columns or rows is
+    repeated in each place it covers, so that the cells after it stay in their columns."""
+    if id(row) not in rows:
+        table = row.find_parent("table")
+        own = (
+            [row]
+            if table is None
+            else [r for r in table.find_all("tr") if r.find_parent("table") is table]
+        )
+        below: dict[int, tuple[int, str]] = {}  # column -> (rows still covered, text)
+        for each in own:
+            cells: list[str] = []
+
+            for cell in each.find_all(CELLS, recursive=False):
+                _carry(cells, below)
+                text = _text(cell)
+                for _ in range(_span(cell, "colspan")):
+                    if _span(cell, "rowspan") > 1:
+                        below[len(cells)] = (_span(cell, "rowspan") - 1, text)
+                    cells.append(text)
+            _carry(cells, below)
+            rows[id(each)] = cells
+    return rows.get(id(row), [])
+
+
+def _carry(cells: list[str], below: dict[int, tuple[int, str]]) -> None:
+    """Fill the next columns of a row from cells above that still cover them."""
+    while len(cells) in below:
+        left, text = below.pop(len(cells))
+        if left > 1:
+            below[len(cells)] = (left - 1, text)
+        cells.append(text)
+
+
+def _span(cell: Tag, name: str) -> int:
+    value = str(cell.get(name) or "1")
+    return min(int(value), 50) if value.isascii() and value.isdigit() and int(value) > 0 else 1
 
 
 def _text(element: Tag | NavigableString | None) -> str:

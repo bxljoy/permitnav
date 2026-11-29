@@ -325,3 +325,102 @@ def test_a_page_is_never_recorded_as_its_own_translation(conn: psycopg.Connectio
         "SELECT language, translation FROM page_translation WHERE document = %s", (SV,)
     ).fetchall()
     assert rows == [("sv", EN)]
+
+
+def test_a_figure_stays_under_the_heading_it_follows_on_the_page() -> None:
+    # Migrationsverket's "time to decision" component: a <div> holding a heading and then
+    # the figure in <span>s. The figure used to be written above its own heading, so each
+    # waiting time read as belonging to the heading before it (found 2026-11-28).
+    html = (Path(__file__).parent / "fixtures" / "migrationsverket_waiting_time.html").read_text(
+        encoding="utf-8"
+    )
+    unit, _ = parse_page(html, EN).units
+    within = "75% of recently decided cases have been decided within:"
+    assert unit.text.splitlines()[1:] == [
+        "## How long must I wait for a decision?",
+        "Here we show statistics on how long it has taken for people who have applied for the "
+        "same permit as you. The statistics are based on cases decided in the last 12 months.",
+        "## Highly qualified workers",
+        "## Complete applications",
+        f"{within} 1 months",
+        "## Incomplete applications",
+        f"{within} 2 months",
+        "## Other employments",
+        "## Complete applications",
+        f"{within} 4 months",
+        "## Incomplete applications",
+        f"{within} 9 months",
+    ]
+
+
+def test_text_after_a_nested_block_comes_after_it() -> None:
+    html = (
+        '<html><body><div class="mv-main-content"><h2 id="h-a">A</h2>'
+        "<div>Before<p>Inside</p>After</div></div></body></html>"
+    )
+    (unit,) = parse_page(html, SV).units
+    assert unit.text == "Before\nInside\nAfter"
+
+
+def test_a_table_row_is_one_line_with_every_cell_in_its_column() -> None:
+    # One cell a line lost the columns: two neighbouring cells with the same figure became
+    # one line ("Idrottare och tränare", 1 and 1), so later figures read as another column's.
+    html = (Path(__file__).parent / "fixtures" / "migrationsverket_waiting_time.html").read_text(
+        encoding="utf-8"
+    )
+    _, unit = parse_page(html, SV).units
+    assert unit.text.splitlines() == [
+        "## Förstagångsansökningar",
+        "Ansökan gäller | Kompletta ansökningar, månader | Icke kompletta ansökningar, månader",
+        "Högkvalificerad arbetskraft (inklusive ICT-tillstånd, EU-blåkort och forskare) | 1 | 2",
+        "Egen företagare | * | 11",
+        "Idrottare och tränare | 1 | 1",
+        "Bärplockare | * | *",
+        "Praktik genom internationellt utbyte | 4 | 4",
+        "Övriga anställningar | 4 | 9",
+        "* Antalet avgjorda ärenden är för litet för redovisning av väntetiden.",
+        "Begränsningar av arbetstillstånd",
+        "Om ditt arbetstillstånd är begränsat till yrke och arbetsgivare"
+        " | Om ditt arbetstillstånd är begränsat till yrke",
+        "Om du får en ny anställning ska du ansöka om ett nytt arbetstillstånd."
+        " Du vill ansöka – Arbeta"
+        " | Om du får en ny anställning inom samma yrke som ditt arbetstillstånd är begränsat"
+        " till, behöver du inte ansöka om ett nytt arbetstillstånd. Om din nya anställning är"
+        " inom ett nytt yrke ska du ansöka om ett nytt arbetstillstånd.",
+    ]
+
+
+def test_an_empty_cell_keeps_its_place_in_the_row() -> None:
+    html = _page(
+        "<h2 id='h-A'>A</h2><table><tr><th>X</th><th>Y</th><th>Z</th></tr>"
+        "<tr><td>a</td><td></td><td>c</td></tr><tr><td></td><td> </td><td></td></tr></table>"
+    )
+    (unit,) = parse_page(html, SV).units
+    assert unit.text == "X | Y | Z\na |  | c"
+
+
+def test_cells_that_span_rows_or_columns_keep_the_others_in_their_columns() -> None:
+    html = _page(
+        "<h2 id='h-A'>A</h2><table>"
+        "<tr><th>Typ</th><th colspan='2'>Månader</th></tr>"
+        "<tr><td rowspan='2'>Arbete</td><td>1</td><td>2</td></tr>"
+        "<tr><td>4</td><td>9</td></tr>"
+        "<tr><td>Studier</td><td>3</td><td>3</td></tr></table>"
+    )
+    (unit,) = parse_page(html, SV).units
+    assert unit.text.splitlines() == [
+        "Typ | Månader | Månader",
+        "Arbete | 1 | 2",
+        "Arbete | 4 | 9",
+        "Studier | 3 | 3",
+    ]
+
+
+def test_equal_rows_are_both_kept_and_a_row_is_written_once() -> None:
+    html = _page(
+        "<h2 id='h-A'>A</h2><table><tr><td>1</td><td>2</td></tr><tr><td>1</td><td>2</td></tr>"
+        "<tr><td>A<table><tr><td>inner</td></tr></table>B</td><td>C</td></tr>"
+        "<tr>loose</tr></table><p>y</p>"
+    )
+    (unit,) = parse_page(html, SV).units
+    assert unit.text.splitlines() == ["1 | 2", "1 | 2", "A inner B | C", "inner", "y"]

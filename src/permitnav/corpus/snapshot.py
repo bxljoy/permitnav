@@ -31,6 +31,7 @@ import psycopg
 from psycopg import sql
 
 from permitnav import db
+from permitnav.corpus import reread
 
 HEADER = "PERMITNAV-EVAL-CORPUS 1"
 END = "\\."
@@ -100,6 +101,9 @@ def export_snapshot(conn: psycopg.Connection, path: Path, commit: str) -> dict:
             "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "strategy": STRATEGY,
             "counts": counts,
+            # How its page sections were read (corpus.reread), so that a database loaded
+            # from it knows, and does not ask for them to be read again.
+            "page_reading": reread.page_reading(conn),
         }
         path.parent.mkdir(parents=True, exist_ok=True)
         with gzip.open(path, "wb") as out:
@@ -159,6 +163,8 @@ def import_snapshot(conn: psycopg.Connection, path: Path) -> dict:
                 ).format(sql.Identifier(column), sql.Identifier(table)),
                 (table, column),
             )
+    with conn.transaction():  # a snapshot from before readings were numbered: the first
+        reread.set_page_reading(conn, int(manifest.get("page_reading", reread.FIRST)))
     db.analyze(conn)  # a bulk load: without it the first searches run on guessed statistics
     return manifest
 

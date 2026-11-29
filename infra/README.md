@@ -86,6 +86,13 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   changed is in the `change_log` table:
   `sudo $C exec db psql -U permitnav -c "SELECT observed_at, kind, unit_id FROM change_log ORDER BY id DESC LIMIT 20"`.
   To run it now: `sudo systemctl start permitnav-refresh.service`.
+- **After a change to how web pages are read** (`parsing.webpage.READING` raised): the stored
+  page sections must be read again before the next refresh, or its ingest refuses the pages
+  and the refresh reports a failure. Take a backup (`deploy/backup.sh`), then, holding the
+  deploy lock: `sudo flock /run/permitnav-deploy.lock $C run --rm -T api permitnav
+  reread-pages --dry-run`, read the counts, and run it again without `--dry-run`. It reads
+  each stored section from the HTML downloaded in its own period, withdraws the old reading,
+  indexes the new one, all in one transaction, and logs each as `reread` (never `changed`).
 - **Backups:** nightly at 03:30 UTC (`systemctl list-timers permitnav-backup.timer`), kept
   30 days. The VM can create, list and read backups, but not delete or overwrite them. Restore
   on the VM:
