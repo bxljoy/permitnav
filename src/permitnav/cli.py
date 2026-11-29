@@ -1134,6 +1134,20 @@ def _stored_file(path: str) -> Path | None:
     return None
 
 
+def cmd_users(args: argparse.Namespace) -> int:
+    """Give an account a role, by its email address. The maintainer's role is what lets an
+    account's own questions be traced with their text, so it is given here, on the server,
+    never through the website. The account's sessions end: sign in again for it to apply."""
+    from permitnav.auth.sessions import Accounts
+
+    changed = Accounts().set_role(args.email, args.role)
+    if not changed:
+        print("no account has that address (sign in once first, then run this again)")
+        return 1
+    print(f"{changed} account{'s' if changed != 1 else ''} now {args.role}; signed out everywhere")
+    return 0
+
+
 def cmd_ruling_parts(args: argparse.Namespace) -> int:
     """How the rulings in the corpus divide into parts (parsing.ruling_parts): how many are
     labelled and in which shapes. With --check, fails if any ruling or passage breaks the
@@ -2381,6 +2395,11 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
+    us = sub.add_parser("users", help="accounts: give one a role (user | maintainer)")
+    us.add_argument("action", choices=["role"])
+    us.add_argument("email")
+    us.add_argument("role", choices=["user", "maintainer"])
+    us.set_defaults(run=cmd_users)
     rr = sub.add_parser(
         "reread-pages",
         help="after a parser correction: read stored web pages again from their own downloads",
