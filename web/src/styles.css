@@ -92,7 +92,21 @@ button:disabled { cursor: default; opacity: 0.55; }
 .answer-text { line-height: 1.68; }
 .answer-text p { margin: 0 0 0.95rem; }
 .answer-text p:last-child { margin-bottom: 0; }
-.answer-text p.lead { font-size: 1.1rem; line-height: 1.55; font-weight: 500; margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+/* The conclusion: the answer's own first paragraph, whole, set off with a label. */
+.conclusion { margin-bottom: 1rem; padding: 0.85rem 1rem; border-radius: 10px; background: var(--accent-soft); border-left: 4px solid var(--accent); display: grid; gap: 0.6rem; }
+.conclusion-label { margin: 0; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
+.answer-text .conclusion p.lead { margin: 0; font-size: 1.08rem; line-height: 1.55; font-weight: 500; }
+/* Not confirmed: the same block without the look of a settled answer. */
+.answer.kind-not_settled .conclusion { background: var(--bg); border-left-color: var(--muted); border-left-style: dashed; }
+.answer.kind-not_settled .conclusion-label { color: var(--muted); }
+.answer-text .conclusion p.conclusion-note { margin: 0; font-size: 0.86rem; line-height: 1.45; color: var(--muted); }
+/* A quotation the server verified, beside the conclusion. */
+.evidence { margin: 0; display: grid; gap: 0.3rem; justify-items: start; font-size: 0.92rem; }
+.evidence figcaption { font-size: 0.78rem; color: var(--muted); display: flex; gap: 0.35rem; align-items: baseline; }
+.evidence blockquote { margin: 0; padding: 0.45rem 0.7rem; background: var(--surface); border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; font-family: var(--serif); line-height: 1.5; overflow-wrap: anywhere; }
+.answer-text .evidence p.translation { margin: 0; }
+.evidence .quiet { padding-left: 0; color: var(--accent); font-weight: 600; }
+.answer-text > .evidence { margin-bottom: 0.95rem; }
 .answer-text ul { margin: 0 0 0.95rem; padding-left: 1.3rem; display: grid; gap: 0.3rem; }
 .marker { display: inline-block; font-size: 0.72rem; font-weight: 700; line-height: 1; vertical-align: 0.15em; margin: 0 0.1rem; padding: 0.18rem 0.35rem; border-radius: 4px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); }
 .marker.on, .marker:hover { background: var(--accent); color: var(--surface); }
@@ -102,7 +116,11 @@ button:disabled { cursor: default; opacity: 0.55; }
 .source:hover, .source.on { border-color: var(--line); background: var(--bg); }
 .source-marker { grid-row: span 2; font-size: 0.75rem; font-weight: 700; color: var(--accent); padding-top: 0.15rem; }
 .source-heading { font-size: 0.92rem; min-width: 0; overflow-wrap: anywhere; }
-.source-dates { font-size: 0.8rem; color: var(--muted); }
+.source-dates { font-size: 0.8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0.15rem 0.5rem; align-items: baseline; }
+.source-type { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.35rem; white-space: nowrap; }
+/* Context about what a ruling is, in the page's neutral colours: not a warning. */
+.ruling-note { margin: 0; font-size: 0.88rem; line-height: 1.5; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.75rem; display: grid; gap: 0.15rem; }
+.ruling-note-label { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 
 .situation { font-size: 0.9rem; border: 1px dashed var(--line); border-radius: 8px; padding: 0.4rem 0.7rem; }
 .situation summary { cursor: pointer; color: var(--muted); }
@@ -114,8 +132,10 @@ button:disabled { cursor: default; opacity: 0.55; }
 
 .rate { display: inline-flex; align-items: center; gap: 0.2rem; }
 .ai-notice.recorded { margin-top: 0.5rem; }
-.answer-foot { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; font-size: 0.8rem; color: var(--muted); }
-.answer-foot button { margin-left: auto; }
+.answer-foot { display: grid; gap: 0.35rem; font-size: 0.8rem; color: var(--muted); }
+.answer-meta { margin: 0; display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; }
+.answer-actions { display: flex; flex-wrap: wrap; gap: 0.3rem 0.6rem; align-items: center; }
+.answer-actions .rate { margin-left: auto; }
 
 .pending { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0.9rem 1.1rem; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; font-size: 0.93rem; }
@@ -155,7 +175,8 @@ button:disabled { cursor: default; opacity: 0.55; }
 .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); background: var(--surface); border-left: 1px solid var(--line); padding: 1rem 1.2rem calc(1rem + env(safe-area-inset-bottom)); overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; box-shadow: -12px 0 32px rgb(0 0 0 / 0.08); }
 .panel-head { display: grid; grid-template-columns: auto 1fr auto; gap: 0.6rem; align-items: start; position: sticky; top: -1rem; z-index: 1; background: var(--surface); padding-block: 1rem 0.5rem; margin-top: -1rem; }
 .panel-head h2 { margin: 0; font: 600 1.05rem/1.35 var(--serif); }
-.panel-dates { margin: 0; font-size: 0.85rem; color: var(--muted); }
+.panel-dates { margin: 0; font-size: 0.85rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0.2rem 0.5rem; align-items: baseline; }
+.panel-back { display: none; }
 .panel h3 { margin: 0.4rem 0 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .panel blockquote { margin: 0; background: var(--quote); border-left: 3px solid var(--accent); padding: 0.6rem 0.8rem; font-family: var(--serif); }
 .translation { display: block; margin-top: 0.4rem; font: 0.88rem/1.5 var(--font); color: var(--muted); }
@@ -195,3 +216,25 @@ button:disabled { cursor: default; opacity: 0.55; }
 .feedback-also { display: grid; gap: 0.35rem; font-size: 0.85rem; justify-items: start; min-width: 0; }
 .feedback label.inline { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 .feedback input[type="date"] { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.2rem 0.4rem; }
+
+/* Fingers: a marker in a line of text stays small to the eye and takes a larger touch;
+   rows and buttons get the height of a fingertip. */
+@media (pointer: coarse) {
+  .marker { position: relative; }
+  /* Sideways no further than half the gap to a neighbouring marker, and no taller than a
+     line of text: a touch must never land on another source's marker. */
+  .marker { margin-inline: 0.2rem; }
+  .marker::after { content: ""; position: absolute; inset: -0.3rem -0.2rem; }
+  .source { min-height: 2.75rem; align-content: center; }
+  .answer-actions .quiet, .evidence .quiet, .panel-head .quiet { min-height: 2.75rem; }
+  .answer-actions .quiet { padding-inline: 0.75rem; border-color: var(--line); }
+}
+@media (max-width: 560px) {
+  .answer { padding: 0.85rem 0.9rem; }
+  .conclusion { padding: 0.75rem 0.8rem; }
+  .answer-actions .rate { margin-left: 0; width: 100%; }
+  /* The source covers the page on a phone: a way back that is always in reach. */
+  .panel { padding-bottom: 0; }
+  .panel-back { display: block; position: sticky; bottom: 0; margin: auto -1.2rem 0; padding: 0.6rem 1.2rem calc(0.6rem + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); }
+  .panel-back .primary { width: 100%; min-height: 2.75rem; }
+}

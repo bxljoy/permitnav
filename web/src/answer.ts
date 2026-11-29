@@ -125,15 +125,98 @@ export function locateQuote(text: string, quote: string): [string, string, strin
   return [text.slice(0, at), match[0], text.slice(at + match[0].length)];
 }
 
-/** The longest first paragraph still shown as the conclusion (the eval's LEAD_MAX_CHARS). */
-export const LEAD_MAX_CHARS = 350;
+/** The longest first paragraph still set off as the conclusion. The answer model is asked
+ * for 350 characters (the eval's LEAD_MAX_CHARS); a conclusion that ran over is still the
+ * conclusion, and is shown whole either way. */
+export const LEAD_SHOWN_MAX_CHARS = 700;
 
-/** Whether an answer opens with a conclusion worth setting off: a short first paragraph with
- * details after it. An older or non-conforming answer keeps the plain look. */
+/** What stands above the conclusion. For an answer PermitNav could not confirm it must not
+ * read as a settled outcome. */
+export const LEAD_LABEL: Partial<Record<Kind, string>> = {
+  answered: "Short answer",
+  not_settled: "What the sources say",
+};
+
+/** Under the label of a conclusion PermitNav could not confirm, inside the block itself, so
+ * that the summary is never read as a definite answer even when the note above has scrolled
+ * out of view. */
+export const LEAD_NOTE: Partial<Record<Kind, string>> = {
+  not_settled: "A summary of what the sources say. It is not a confirmed answer for your situation.",
+};
+
+/** What kind of source this is, in words (the API's `authority`); null when the API gave
+ * none or one this page does not know, and then nothing is shown. */
+export function sourceType(authority: string | null | undefined): string | null {
+  const key = authority ?? "";
+  return Object.hasOwn(SOURCE_TYPE, key) ? SOURCE_TYPE[key] : null;
+}
+
+/** How a quotation's source is named above it ("From the law S1"). */
+export function sourceCaption(authority: string | null | undefined): string {
+  const key = authority ?? "";
+  return Object.hasOwn(SOURCE_CAPTION, key) ? SOURCE_CAPTION[key] : "From a source";
+}
+const SOURCE_CAPTION: Record<string, string> = {
+  law: "From the law",
+  ordinance: "From the ordinance",
+  web_page: "From Migrationsverket's guidance",
+  position_paper: "From Migrationsverket's legal position",
+  ruling: "From a court ruling",
+};
+const SOURCE_TYPE: Record<string, string> = {
+  law: "Law",
+  ordinance: "Ordinance",
+  web_page: "Migrationsverket guidance",
+  position_paper: "Migrationsverket legal position",
+  ruling: "Court ruling",
+};
+
+/** Shown with every court ruling. It says what a ruling is, not that this one is outdated. */
+export const RULING_NOTE =
+  "This ruling reflects the law and circumstances considered in that case. Its relevance to your situation may depend on later legal changes.";
+
+/** A citation's date line as the server wrote it, with a ruling's decision date the way
+ * people read a date ("Migration Court of Appeal ruling, decided on 22 October 2024"): the
+ * court stays named. "" when the server sent none. */
+export function datesLine(citation: Pick<Citation, "authority" | "dates">): string {
+  const dates = citation.dates ?? "";
+  if (citation.authority !== "ruling") return dates;
+  return dates.replace(/decided on (\d{4}-\d{2}-\d{2})/, (_, day: string) => `decided on ${readableDate(day)}`);
+}
+
+/** The quotation to show with the answer: one the server sent (it sends only quotations it
+ * found word for word in the source). Inside a conclusion block (`lead`) only one from a
+ * source the conclusion itself cites, the first it cites that came with one: a quotation
+ * from elsewhere in the answer could read as evidence for a conclusion it does not support.
+ * Without a conclusion block it stands after the whole text, and is then the first there
+ * is. Never made up here; null when there is none to show. */
+export function previewQuote(response: AskResponse, parsed: Block[], lead: boolean): Citation | null {
+  if (response.kind !== "answered" && response.kind !== "not_settled") return null;
+  const quoted = response.citations.filter((c) => (c.quote ?? "").trim());
+  if (!quoted.length) return null;
+  const first = parsed[0];
+  // In the order the conclusion cites them: its first source that came with a quotation.
+  const inLead = first?.type === "paragraph" ? first.parts.flatMap((p) => (p.type === "marker" ? [p.marker] : [])) : [];
+  for (const marker of inLead) {
+    const cited = quoted.find((c) => c.marker === marker);
+    if (cited) return cited;
+  }
+  return lead ? null : quoted[0];
+}
+
+/** The language of a source's own words, for the browser and screen readers. */
+export function sourceLanguage(unitId: string | null | undefined): "en" | "sv" {
+  return (unitId ?? "").startsWith("web:en") ? "en" : "sv";
+}
+
+/** Whether an answer opens with a conclusion worth setting off: a first paragraph of up to
+ * LEAD_SHOWN_MAX_CHARS with details after it (the maintainer's decision, 2026-11-29: a
+ * conclusion somewhat longer than asked for is still set off). A longer opening, a single
+ * paragraph, or an intro line before a list keeps the plain look. */
 export function hasLead(kind: Kind, parsed: Block[]): boolean {
   if (kind !== "answered" && kind !== "not_settled") return false;
   const [first, second] = parsed;
   if (!first || !second || first.type !== "paragraph" || second.type === "list") return false;
   const length = first.parts.reduce((n, p) => n + (p.type === "marker" ? p.marker.length + 2 : p.text.length), 0);
-  return length <= LEAD_MAX_CHARS;
+  return length <= LEAD_SHOWN_MAX_CHARS;
 }
