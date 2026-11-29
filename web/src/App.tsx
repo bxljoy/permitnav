@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, askStream, SAVE_UNSURE, checkToken, rate, saveFeedback, source, withdrawFeedback, type AskResponse, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
-import { asPlainText, blocks, hasLead, KIND_LABEL, KIND_NOTE, locateQuote, readableDate, type Inline } from "./answer";
+import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
 import { conversationId, historyFor, loadToken, loadTurns, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
@@ -358,7 +358,7 @@ interface AnswerProps {
   active?: Citation;
 }
 
-function Answer({ response, at, question, reported, rated, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
+export function Answer({ response, at, question, reported, rated, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
@@ -367,6 +367,21 @@ function Answer({ response, at, question, reported, rated, onRate, onReport, onW
   const label = KIND_LABEL[response.kind];
   const situation = Object.entries(response.situation ?? {});
   const lead = hasLead(response.kind, parsed); // rule 9's conclusion, when it has that shape
+  const quoted = useMemo(() => previewQuote(response, parsed, lead), [response, parsed, lead]);
+  // The answer's text is shown whole and in its own order; the quotation is an addition
+  // beside the conclusion (after the whole text when no conclusion is set off).
+  const evidence = quoted && (
+    <figure className="evidence">
+      <figcaption>
+        {sourceCaption(quoted.authority)} <span className="source-marker">{quoted.marker}</span>
+      </figcaption>
+      <blockquote lang={sourceLanguage(quoted.unit_id)}>{quoted.quote}</blockquote>
+      {quoted.translation && <p className="translation" lang="en">Unofficial translation: {quoted.translation}</p>}
+      <button type="button" className="quiet small" onClick={() => onOpen(quoted)}>
+        See it in the source
+      </button>
+    </figure>
+  );
 
   function render(parts: Inline[]) {
     return parts.map((p, i) => {
@@ -405,7 +420,15 @@ function Answer({ response, at, question, reported, rated, onRate, onReport, onW
       <div className="answer-text">
         {parsed.map((b, i) =>
           b.type === "paragraph" ? (
-            <p key={i} className={i === 0 && lead ? "lead" : undefined}>{render(b.parts)}</p>
+            i === 0 && lead ? (
+              <section key={i} className="conclusion">
+                <h3 className="conclusion-label">{LEAD_LABEL[response.kind]}</h3>
+                <p className="lead">{render(b.parts)}</p>
+                {evidence}
+              </section>
+            ) : (
+              <p key={i}>{render(b.parts)}</p>
+            )
           ) : (
             <ul key={i}>
               {b.items.map((item, j) => (
@@ -414,6 +437,7 @@ function Answer({ response, at, question, reported, rated, onRate, onReport, onW
             </ul>
           ),
         )}
+        {!lead && evidence}
       </div>
       {response.citations.length > 0 && (
         <ol className="sources">
@@ -422,7 +446,10 @@ function Answer({ response, at, question, reported, rated, onRate, onReport, onW
               <button type="button" className={active === c ? "source on" : "source"} onClick={() => onOpen(c)}>
                 <span className="source-marker">{c.marker}</span>
                 <span className="source-heading">{c.heading}</span>
-                <span className="source-dates">{c.dates}</span>
+                <span className="source-dates">
+                  {sourceType(c.authority) && <span className={`source-type type-${c.authority}`}>{sourceType(c.authority)}</span>}
+                  {datesLine(c)}
+                </span>
               </button>
             </li>
           ))}
@@ -443,8 +470,11 @@ function Answer({ response, at, question, reported, rated, onRate, onReport, onW
         </details>
       )}
       <footer className="answer-foot">
-        <span>Rules as of {readableDate(response.as_of)}</span>
-        {response.credits.length > 0 && <span>{response.credits.join(" · ")}</span>}
+        <p className="answer-meta">
+          <span>Rules as of {readableDate(response.as_of)}</span>
+          {response.credits.length > 0 && <span>{response.credits.join(" · ")}</span>}
+        </p>
+        <div className="answer-actions">
         <button type="button" className="quiet small" onClick={copy}>
           {copied ? "Copied" : "Copy answer"}
         </button>
@@ -480,6 +510,7 @@ function Answer({ response, at, question, reported, rated, onRate, onReport, onW
             )}
           </span>
         )}
+        </div>
       </footer>
       {reporting && !reported && (
         <FeedbackForm
@@ -829,7 +860,7 @@ function FullText({ source: full, quote }: { source: Source; quote: string }) {
   );
 }
 
-function SourcePanel({ token, citation, onClose, onSignedOut }: { token: string; citation: Citation; onClose: () => void; onSignedOut: (m: string) => void }) {
+export function SourcePanel({ token, citation, onClose, onSignedOut }: { token: string; citation: Citation; onClose: () => void; onSignedOut: (m: string) => void }) {
   const [full, setFull] = useState<Source | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -867,20 +898,31 @@ function SourcePanel({ token, citation, onClose, onSignedOut }: { token: string;
           Close
         </button>
       </header>
-      <p className="panel-dates">{citation.dates}</p>
+      <p className="panel-dates">
+        {sourceType(citation.authority) && <span className={`source-type type-${citation.authority}`}>{sourceType(citation.authority)}</span>}
+        {datesLine(citation)}
+      </p>
+      {citation.authority === "ruling" && <p className="ruling-note">{RULING_NOTE}</p>}
       {citation.quote && (
-        <blockquote lang="sv">
+        <blockquote lang={sourceLanguage(citation.unit_id)}>
           {citation.quote}
-          {citation.translation && <span className="translation">Unofficial translation: {citation.translation}</span>}
+          {citation.translation && <span className="translation" lang="en">Unofficial translation: {citation.translation}</span>}
         </blockquote>
       )}
       <h3>Full text of the cited wording</h3>
       {error && <p className="error">{error}</p>}
       {!full && !error && <p className="muted">Loading…</p>}
       {full && <FullText source={full} quote={citation.quote} />}
-      <a className="external" href={citation.url} target="_blank" rel="noreferrer noopener">
-        Open the original
-      </a>
+      {citation.url && (
+        <a className="external" href={citation.url} target="_blank" rel="noreferrer noopener">
+          Open the original
+        </a>
+      )}
+      <div className="panel-back">
+        <button type="button" className="primary" onClick={onClose}>
+          Back to the answer
+        </button>
+      </div>
     </aside>
   );
 }

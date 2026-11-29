@@ -1,0 +1,147 @@
+// The answer card and the source panel, rendered to markup: what a person is shown for each
+// kind of answer, and that nothing is shown that the server did not send.
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { AskResponse, Citation } from "./api";
+import { Answer, SourcePanel } from "./App";
+
+const LAW: Citation = {
+  marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
+  authority: "law", dates: "applies from 2026-06-01", version_id: 11,
+  quote: "Ett tillstånd för säsongsarbete ska beviljas om", translation: "A permit for seasonal work shall be granted if",
+};
+const RULING: Citation = {
+  marker: "S2", unit_id: "mig:2024:12", heading: "MIG 2024:12", url: "https://domstol.example/mig",
+  authority: "ruling", dates: "Migration Court of Appeal ruling, decided on 2024-10-22", version_id: 12,
+  quote: "ska arbetsgivarens ekonomiska förmåga att anställa säsongsarbetare bedömas", translation: "",
+};
+const PAGE: Citation = {
+  marker: "S3", unit_id: "web:en/contact-us/waiting-times#work", heading: "Waiting times › Work", url: "https://mv.example/w",
+  authority: "web_page", dates: "Migrationsverket's web page as seen on 2026-11-20", version_id: 13, quote: "", translation: "",
+};
+const TEXT = "Possibly: the court required the employer's finances to be assessed [S2].\n\nThe law now reads differently [S1]. See also [S3].\n\nThe sources do not say more.";
+
+function response(more: Partial<AskResponse> = {}): AskResponse {
+  return { kind: "answered", text: TEXT, citations: [LAW, RULING, PAGE], credits: ["Riksdagen"], as_of: "2026-11-29",
+    notice: "n", understood_as: null, situation: {}, ...more };
+}
+const nothing = async () => {};
+function card(r: AskResponse): string {
+  return renderToStaticMarkup(
+    <Answer response={r} at="2026-11-29T10:00:00Z" question="Q?" onRate={nothing} onReport={nothing} onWithdraw={nothing}
+      onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} />,
+  );
+}
+const panel = (c: Citation) =>
+  renderToStaticMarkup(<SourcePanel token="t" citation={c} onClose={() => {}} onSignedOut={() => {}} />);
+/** The words a person reads, without tags. */
+const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+
+describe("an answered question", () => {
+  const html = card(response());
+  it("opens with the answer's own first paragraph, whole, under a label", () => {
+    expect(html).toContain('<h3 class="conclusion-label">Short answer</h3>');
+    expect(words(html)).toContain("Possibly: the court required the employer's finances to be assessed S2 ");
+  });
+  it("shows every word of the answer, in its order, with nothing cut or added to it", () => {
+    const read = words(html);
+    const pieces = ["Possibly: the court required", "The law now reads differently", "See also", "The sources do not say more."];
+    const at = pieces.map((p) => read.indexOf(p));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(html).not.toContain("…");
+  });
+  it("leaves a caveat paragraph looking like any other: nothing is inferred from its words", () => {
+    expect(html).toContain("<p><span>The sources do not say more.</span></p>");
+  });
+  it("shows a quotation the server sent, from the source the conclusion cites, with its translation labelled as before", () => {
+    expect(html).toContain('<blockquote lang="sv">ska arbetsgivarens ekonomiska förmåga att anställa säsongsarbetare bedömas</blockquote>');
+    expect(words(html)).toContain("From a court ruling S2");
+    expect(html).toContain("See it in the source");
+    expect(html).not.toContain("Unofficial translation"); // this quotation came with none
+    const law = card(response({ text: "Yes [S1].\n\nMore [S2]." }));
+    expect(law).toContain('<p class="translation" lang="en">Unofficial translation: A permit for seasonal work shall be granted if');
+    // A conclusion whose own source came without a quotation shows none: S2's is not its evidence.
+    const other = card(response({ text: "See the guidance [S3].\n\nThe court said more [S2]." }));
+    expect(other).toContain("Short answer");
+    expect(other).not.toContain("evidence");
+  });
+  it("lists the sources in the order and under the markers the server gave, each with its kind", () => {
+    const list = html.slice(html.indexOf('<ol class="sources">'));
+    expect([...list.matchAll(/<span class="source-marker">(S\d)<\/span>/g)].map((m) => m[1])).toEqual(["S1", "S2", "S3"]);
+    expect(list).toContain('<span class="source-type type-law">Law</span>applies from 2026-06-01');
+    expect(list).toContain('<span class="source-type type-ruling">Court ruling</span>Migration Court of Appeal ruling, decided on 22 October 2024');
+    expect(list).toContain('<span class="source-type type-web_page">Migrationsverket guidance</span>');
+  });
+  it("keeps the footer in two rows: what the answer rests on, and what can be done with it", () => {
+    expect(html).toMatch(/<p class="answer-meta"><span>Rules as of 29 November 2026<\/span><span>Riksdagen<\/span><\/p><div class="answer-actions">/);
+  });
+});
+
+describe("an answer that could not be confirmed", () => {
+  const html = card(response({ kind: "not_settled" }));
+  it("is labelled as what the sources say, never as the short answer", () => {
+    expect(html).toContain('class="answer kind-not_settled"');
+    expect(html).toContain("Answer not confirmed");
+    expect(html).toContain('<h3 class="conclusion-label">What the sources say</h3>');
+    expect(html).not.toContain("Short answer");
+  });
+});
+
+describe("a question back", () => {
+  const html = card(response({ kind: "follow_up", text: "Which permit do you have?\n\nIt decides which rule applies [S1]." }));
+  it("has no conclusion block and no quotation", () => {
+    expect(html).toContain("A question back");
+    expect(html).not.toContain("conclusion");
+    expect(html).not.toContain("evidence");
+    expect(words(html)).toContain("Which permit do you have?");
+  });
+});
+
+describe("fields the server left out", () => {
+  it("shows no quotation when the answer came with none", () => {
+    const html = card(response({ citations: [{ ...LAW, quote: "" }, { ...RULING, quote: "" }, PAGE] }));
+    expect(html).not.toContain("evidence");
+    expect(html).toContain("Short answer");
+  });
+  it("puts the quotation after the text when no conclusion is set off", () => {
+    const html = card(response({ text: "Only one paragraph [S1]." }));
+    expect(html).not.toContain("conclusion");
+    expect(html.indexOf("Only one paragraph")).toBeLessThan(html.indexOf('class="evidence"'));
+  });
+  it("shows a source without a kind, a date or a link as far as it goes", () => {
+    const bare = { ...PAGE, authority: "", dates: "", url: "" };
+    const html = card(response({ citations: [bare], text: "See [S3].\n\nMore." }));
+    expect(html).not.toContain("source-type");
+    expect(html).toContain('<span class="source-dates"></span>');
+    const unknown = card(response({ citations: [{ ...PAGE, authority: "treaty" }], text: "See [S3].\n\nMore." }));
+    expect(unknown).not.toContain("source-type");
+    expect(panel(bare)).not.toContain("Open the original");
+    const undated = panel({ ...RULING, dates: "" });
+    expect(undated).toContain("Court ruling");
+    expect(undated).not.toContain("decided");
+  });
+});
+
+describe("the source panel", () => {
+  it("says what a ruling is, with the day it was decided, and does not call it outdated", () => {
+    const html = panel(RULING);
+    expect(html).toContain('<span class="source-type type-ruling">Court ruling</span>Migration Court of Appeal ruling, decided on 22 October 2024');
+    expect(html).toContain("This ruling reflects the law and circumstances considered in that case. Its relevance to your situation may depend on later legal changes.");
+    expect(words(html)).not.toMatch(/obsolete|outdated|current law/i);
+  });
+  it("shows no such note for a law or a web page", () => {
+    expect(panel(LAW)).not.toContain("ruling-note");
+    expect(panel(LAW)).toContain('<span class="source-type type-law">Law</span>applies from 2026-06-01');
+    expect(panel(PAGE)).not.toContain("ruling-note");
+  });
+  it("keeps the quotation in its own language with the translation labelled unofficial", () => {
+    expect(panel(LAW)).toContain('<blockquote lang="sv">Ett tillstånd för säsongsarbete ska beviljas om<span class="translation" lang="en">Unofficial translation: A permit');
+    expect(panel({ ...PAGE, quote: "You must apply" })).toContain('<blockquote lang="en">You must apply</blockquote>');
+  });
+  it("has a way back to the answer for a phone, where the source covers the page", () => {
+    const html = panel(LAW);
+    expect(html).toContain('<div class="panel-back"><button type="button" class="primary">Back to the answer</button></div>');
+    expect(html).toContain('aria-label="Close source"');
+  });
+});
