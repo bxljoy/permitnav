@@ -2031,3 +2031,28 @@ Now text is written in the order of the page, and a table row is one line with i
 **The two cannot come apart.** `parsing.webpage.READING` numbers the reading (2 since this change) and `corpus_state` records which reading the stored sections were made with. An ingest refuses to store pages while the two differ and says to run `permitnav reread-pages`: a deploy that forgot the correction fails the nightly refresh loudly instead of recording 208 changes that never happened. A corpus with no page sections simply takes the code's reading. The command itself does not record the new reading while a section still on the page was left uncorrected (its download is missing) or a section exists only in the new reading, unless told to (`--accept-uncorrected`): either would otherwise be logged as a change by the next ingest. A corpus snapshot carries its reading, and the golden-drift check flags an item whose page section was corrected (`corrected`), as it does for a statute.
 
 **Left as they are:** a long table section may still be cut mid-row when chunked (none is long enough today); a list inside a table cell is flattened into the cell; a quotation running across cells must include the dividers to be verified.
+
+### Answer presentation, first phase (2026-11-29; frontend only)
+
+Release `9e9554a` (PR #96). The answer API, the answer model and its prompt, retrieval and the judges are unchanged; structured answer fields are a later project with its own contract and evals.
+
+**What a person now sees.**
+
+- *The conclusion.* The answer's own first paragraph, whole, under a label: "Short answer", or for an answer PermitNav could not confirm "What the sources say", grey, with a line inside the block saying it is not a confirmed answer for the person's situation (the "Answer not confirmed" note above it stays). It is set off when the first paragraph has up to 700 characters and more text follows; that number is a rule of presentation only, and no answer is cut or reworded for it.
+- *Evidence.* One quotation the server sent with the answer, shown in the conclusion block only when it comes from a source the conclusion itself cites (the first it cites that came with one); a quotation from a later paragraph could read as support for a conclusion it does not support. In its own language, with the existing "Unofficial translation" label.
+- *What kind of source.* A label per source from the API's `authority`: Law, Ordinance, Migrationsverket guidance, Migrationsverket legal position, Court ruling. The order, the markers and the ids are the server's; an unknown kind gets no label.
+- *Rulings.* In the source panel, in the page's neutral colours: "This ruling reflects the law and circumstances considered in that case. Its relevance to your situation may depend on later legal changes." It does not say a ruling is outdated, and does not claim to show the current law. The decision date is written as people read one; the court stays named.
+- *On a phone.* The footer in two rows, larger touch targets that never reach a neighbouring marker, and "Back to the answer" always in reach in the source panel.
+
+**Decided against.** Styling a caveat inside an answer by its words ("the sources do not say …"): a keyword could mark a legally significant statement as mere uncertainty, or miss one. A caveat paragraph looks like any other. Sources are not grouped or reordered by kind.
+
+**Checked.** 62 frontend tests (37 before), which render the answer card and the source panel for an answered question, an unconfirmed one, a question back, an answer without a quotation, a ruling and missing fields. On the live site after the deploy, in a headless browser at 1280px and as a 390px touch device (`web/scripts/live-check.mjs`): the three kinds of answer; the sources shown against the server's response (same markers, same order); a marker and the quotation's link opening their source; the ruling panel; closing it by button, by Escape and by "Back to the answer"; copying an answer; opening and cancelling the report form; no sideways scroll. All passed; the API stayed healthy with no errors logged.
+
+**Not checked (product QA backlog).**
+
+- Saving a report for review, and the helpful / not helpful click: left alone on the live site so that no test row enters the review queue or the counts.
+- Dark mode.
+- Real phones and tablets: the phone check is a desktop browser emulating one.
+- Screen readers.
+
+**Seen in review, left for a later pass.** A long conclusion with its quotation takes much of a phone's first screen; a source's kind and date line are dense on a narrow screen; a ruling's court and date appear in both its title and its date line.
