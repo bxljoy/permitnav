@@ -86,6 +86,7 @@ def _unit_drift(conn: psycopg.Connection, item: GoldenItem, unit: str, today: da
             drift.append(
                 Drift(item.id, unit, "page changed", f"reads differently since {now[-1].seen}")
             )
+        drift += _corrected(item, unit, versions)
         return drift
     current = [v for v in versions if not v.withdrawn and v.applies(today)]
     later = [
@@ -105,12 +106,17 @@ def _unit_drift(conn: psycopg.Connection, item: GoldenItem, unit: str, today: da
             drift.append(Drift(item.id, unit, "newer wording", f"from {v.valid_from}{act}"))
         elif v.valid_from > today:
             drift.append(Drift(item.id, unit, "upcoming", f"from {v.valid_from}{act}"))
-    for v in versions:  # the wording of the item's date, read again since the item was written
+    return drift + _corrected(item, unit, versions)
+
+
+def _corrected(item: GoldenItem, unit: str, versions: list[_Version]) -> list[Drift]:
+    """The wording of the item's date was read again since the item was written (a parser
+    correction: of a statute, or of a stored page, corpus.reread)."""
+    for v in versions:
         replaced = v.withdrawn and v.ended is not None and v.ended > item.as_of
         if replaced and v.applies(item.as_of, ignore_withdrawn=True):
-            drift.append(Drift(item.id, unit, "corrected", f"reading replaced on {v.ended}"))
-            break
-    return drift
+            return [Drift(item.id, unit, "corrected", f"reading replaced on {v.ended}")]
+    return []
 
 
 @dataclass(frozen=True)

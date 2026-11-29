@@ -48,11 +48,18 @@ class Report:
     unchanged: int = 0
     no_source: int = 0  # no readable download from its period
     not_found: int = 0  # its section is not in the new reading of its own download
+    # Sections the page still shows that were left as they were, and sections only the new
+    # reading finds: the next ingest would log either as a change of the page.
+    open_left: list[str] = field(default_factory=list)
+    unstored: list[str] = field(default_factory=list)
     units: list[str] = field(default_factory=list)
 
 
 def page_reading(conn: psycopg.Connection) -> int:
-    row = conn.execute("SELECT value FROM corpus_state WHERE key = %s", (KEY,)).fetchone()
+    # In a transaction of its own: a bare read would leave one open on the connection, and
+    # every later `with conn.transaction()` of the caller would be a savepoint inside it.
+    with conn.transaction():
+        row = conn.execute("SELECT value FROM corpus_state WHERE key = %s", (KEY,)).fetchone()
     return int(row[0]) if row else FIRST
 
 
@@ -70,13 +77,14 @@ def require(conn: psycopg.Connection, reading: int) -> None:
     stored = page_reading(conn)
     if stored == reading:
         return
-    any_page = conn.execute(
-        "SELECT 1 FROM unit_version v JOIN unit u ON u.id = v.unit_id"
-        " WHERE u.source_type = 'web_page' LIMIT 1"
-    ).fetchone()
-    if any_page is None:
-        with conn.transaction():
+    with conn.transaction():
+        any_page = conn.execute(
+            "SELECT 1 FROM unit_version v JOIN unit u ON u.id = v.unit_id"
+            " WHERE u.source_type = 'web_page' LIMIT 1"
+        ).fetchone()
+        if any_page is None:
             set_page_reading(conn, reading)
+    if any_page is None:
         return
     raise StaleReading(
         f"stored page sections were read with reading {stored}, the code reads with {reading}:"
@@ -105,6 +113,10 @@ def reread_page(
         """,
         (url,),
     ).fetchall()
+    known = {row[1] for row in stored}
+    report.unstored += sorted(
+        {u for _, _, sections in readings if sections for u in sections} - known
+    )
     for version_id, unit_id, text, stored_hash, seen_from, seen_to in stored:
         if seen_to is not None and seen_to <= seen_from:
             continue  # ended the moment it was stored: it never applied on any day
@@ -118,9 +130,13 @@ def reread_page(
         ]
         if not own:
             report.no_source += 1
+            if seen_to is None:
+                report.open_left.append(unit_id)
             continue
         if any(unit_id not in sections for _, _, sections in own):
             report.not_found += 1  # left as it is: an ordinary ingest decides what became of it
+            if seen_to is None:
+                report.open_left.append(unit_id)
             continue
         runs: list[tuple[int, datetime, str]] = []  # (download, seen from, text)
         for download_id, fetched_at, sections in own:

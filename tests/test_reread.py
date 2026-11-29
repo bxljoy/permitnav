@@ -255,3 +255,44 @@ def test_a_download_is_found_where_it_was_stored_or_under_the_raw_folder(
     assert _stored_file("/app/data/raw/migrationsverket/sida/20261120T080000Z.html") == file
     assert _stored_file("/app/data/raw/migrationsverket/sida/gone.html") is None
     assert _stored_file("") is None
+
+
+def test_what_could_not_be_read_again_is_named(conn: psycopg.Connection) -> None:
+    d20 = fetched(conn, 20, OLD)
+    report = run(conn, as_read_now((d20, None)))  # its HTML is gone
+    assert sorted(report.open_left) == sorted([UNIT, OTHER]) and report.corrected == 0
+    new_only = "web:sv/du-vill-ansoka/arbeta/anstalld-eller-egen-foretagare/anstalld#ny"
+    report = run(conn, [(d20[0], d20[1], {UNIT: NEW, OTHER: FEE, new_only: "x"})])
+    assert report.unstored == [new_only] and report.open_left == []
+
+
+def test_reading_the_number_leaves_no_transaction_open(fresh_database_url: str) -> None:
+    # A read left open would turn every later transaction of an ingest into a savepoint,
+    # and one late failure would undo the whole night.
+    idle = psycopg.pq.TransactionStatus.IDLE
+    with psycopg.connect(fresh_database_url) as own:
+        reread.require(own, 2)  # no pages: takes the reading
+        assert own.info.transaction_status == idle
+        fetched(own, 20, OLD)
+        assert reread.page_reading(own) == 2 and own.info.transaction_status == idle
+        with pytest.raises(reread.StaleReading):
+            reread.require(own, 99)
+        assert own.info.transaction_status == idle
+    with psycopg.connect(fresh_database_url) as other:  # and what it stored was committed
+        assert reread.page_reading(other) == 2
+        assert stored(other) == [(OLD, date(2026, 11, 20), None, False)]
+
+
+def test_a_golden_item_on_a_corrected_page_section_is_flagged(conn: psycopg.Connection) -> None:
+    from permitnav.corpus.drift import golden_drift
+    from permitnav.evals.golden import GoldenItem
+
+    d20 = fetched(conn, 20, OLD)
+    item = GoldenItem(
+        id="x-1-sv", question="?", original_language="sv", translation_of=None, type="lookup",
+        as_of=date(2026, 11, 21), expected=((UNIT,),), review="checked", authority="agency",
+    )  # fmt: skip
+    assert golden_drift(conn, [item], date(2026, 11, 30)) == []
+    run(conn, as_read_now((d20, NEW)))
+    (found,) = golden_drift(conn, [item], date(2026, 11, 30))
+    assert (found.unit, found.kind) == (UNIT, "corrected")

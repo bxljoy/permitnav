@@ -102,7 +102,11 @@ def test_the_snapshot_round_trips_and_searches_the_same(tmp_path: Path, database
                 db.migrate(conn)
         _indexed_corpus(urls[0])
         path = tmp_path / "corpus.txt.gz"
+        from permitnav.corpus import reread
+
         with psycopg.connect(urls[0]) as conn:
+            with conn.transaction():
+                reread.set_page_reading(conn, 2)  # how this corpus's pages were read
             manifest = export_snapshot(conn, path, "abc123")
             query = "lönen medianlönen procent lönekravet"
             before = [
@@ -115,6 +119,7 @@ def test_the_snapshot_round_trips_and_searches_the_same(tmp_path: Path, database
 
         with psycopg.connect(urls[1]) as conn:
             assert import_snapshot(conn, path)["counts"] == manifest["counts"]
+            assert reread.page_reading(conn) == manifest["page_reading"] == 2
             after = [
                 h.unit_id for h in Retriever(conn, FAKE).search(query, date(2026, 11, 20), k=8)
             ]

@@ -214,7 +214,7 @@ def _carry(cells: list[str], below: dict[int, tuple[int, str]]) -> None:
 
 def _span(cell: Tag, name: str) -> int:
     value = str(cell.get(name) or "1")
-    return min(int(value), 50) if value.isdigit() and int(value) > 0 else 1
+    return min(int(value), 50) if value.isascii() and value.isdigit() and int(value) > 0 else 1
 
 
 def _text(element: Tag | NavigableString | None) -> str:

@@ -398,18 +398,22 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 notes = report.conflicts + [f"estimated change date: {u}" for u in report.estimated]
                 for line in notes:
                     print(f"  note: {line}")
-        if args.source in ("migrationsverket", "all"):
+        pages = args.source in ("migrationsverket", "all")
+        if pages:
             from permitnav.corpus import reread
-            from permitnav.parsing.webpage import READING, parse_page
-            from permitnav.sources.migrationsverket import saved_pages
+            from permitnav.parsing.webpage import READING
 
             try:
                 reread.require(conn, READING)
             except reread.StaleReading as error:
                 # Storing pages read another way would log every corrected section as a
-                # change of the page itself.
+                # change of the page itself. The other sources are still ingested.
                 print(f"migrationsverket: not ingested: {error}")
-                return 1
+                status, pages = 1, False
+        if pages:
+            from permitnav.parsing.webpage import parse_page
+            from permitnav.sources.migrationsverket import saved_pages
+
             totals = {"pages": 0, "units": 0, "new": 0, "unchanged": 0, "closed": 0, "failed": 0}
             for raw in saved_pages(_raw_dir()):
                 try:
@@ -1030,6 +1034,18 @@ def cmd_reread_pages(args: argparse.Namespace) -> int:
     class DryRun(Exception):
         pass
 
+    class Refused(Exception):
+        pass
+
+    embedder = None
+    if not args.dry_run:  # before anything is read: a missing model must not come last
+        try:
+            from permitnav.embedding.bge_m3 import BgeM3Embedder
+
+            embedder = BgeM3Embedder()
+        except ImportError:
+            print("bge-m3 needs the embed extra: uv sync --extra embed")
+            return 1
     report = reread.Report()
     missing = unreadable = 0
     at = datetime.now(UTC)
@@ -1069,17 +1085,34 @@ def cmd_reread_pages(args: argparse.Namespace) -> int:
                 )
                 for unit in sorted(set(report.units))[: args.show]:
                     print(f"  corrected: {unit}")
-                if args.dry_run:
+                left = sorted(set(report.open_left))
+                for unit in left[: args.show]:
+                    print(f"  left as it was (still on the page): {unit}")
+                for unit in sorted(set(report.unstored))[: args.show]:
+                    print(f"  found only by the new reading, not stored: {unit}")
+                if left or report.unstored:
+                    print(
+                        f"{len(left)} sections still on the page were left as they were and"
+                        f" {len(set(report.unstored))} are new to this reading: the next ingest"
+                        " would log them as changes of the page"
+                    )
+                    if not args.dry_run and not args.accept_uncorrected:
+                        raise Refused
+                if args.dry_run or embedder is None:
                     raise DryRun
                 if report.corrected:
                     print(f"chunks: {build_chunks(conn, args.strategy):,} new")
-                    from permitnav.embedding.bge_m3 import BgeM3Embedder
-
-                    print(f"embedded: {embed_chunks(conn, BgeM3Embedder()):,} chunks")
+                    print(f"embedded: {embed_chunks(conn, embedder):,} chunks")
                 reread.set_page_reading(conn, READING)
         except DryRun:
             print(f"dry run: nothing stored (page reading stays {before})")
             return 0
+        except Refused:
+            print(
+                "nothing stored. Put the missing downloads back under RAW_DIR, or run again"
+                " with --accept-uncorrected"
+            )
+            return 1
     print(f"page reading {before} -> {READING}")
     return 0
 
@@ -2352,7 +2385,12 @@ def main(argv: list[str] | None = None) -> int:
         help="after a parser correction: read stored web pages again from their own downloads",
     )
     rr.add_argument("--dry-run", action="store_true", help="report, store nothing")
-    rr.add_argument("--strategy", default="structure")
+    rr.add_argument("--strategy", default="structure", choices=["structure", "fixed500"])
+    rr.add_argument(
+        "--accept-uncorrected",
+        action="store_true",
+        help="store the corrections although some sections could not be read again",
+    )
     rr.add_argument("--show", type=int, default=20, help="corrected sections to list")
     rr.set_defaults(run=cmd_reread_pages)
     gd = sub.add_parser(
