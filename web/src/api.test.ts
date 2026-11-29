@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askStream, DAILY_LIMIT, messageFor, parseEvents, rate } from "./api";
+import { ApiError, askStream, DAILY_LIMIT, messageFor, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -72,5 +72,31 @@ describe("server-sent events", () => {
     expect(JSON.parse(String(posted.mock.calls[1][1]?.body))).toEqual({ helpful: true, trace_id: null });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ saved: false }), { status: 200 })));
     expect(await rate("t", null, true)).toBe(false); // not counted: the page keeps its buttons
+  });
+});
+
+describe("signing in with an account", () => {
+  it("sends no token when signed in with a session: the cookie is the browser's to send", () => {
+    expect(authorization(SESSION)).toEqual({});
+    expect(authorization("abc")).toEqual({ Authorization: "Bearer abc" });
+  });
+  it("reads the one-time code from the address the emailed link opens, and nothing else", () => {
+    expect(linkCode("?apiKey=k&oobCode=AbCdEfGh123&mode=signIn&lang=en")).toBe("AbCdEfGh123");
+    expect(linkCode("?mode=signIn")).toBeNull();
+    expect(linkCode("?oobCode=short")).toBeNull();
+    expect(linkCode("")).toBeNull();
+  });
+  it("turns the server's one word after Google into a message, and success into none", () => {
+    expect(googleOutcome("?signin=ok")).toBeNull();
+    expect(googleOutcome("")).toBeNull();
+    expect(googleOutcome("?signin=closed")).toBe("Registration is not open yet.");
+    expect(googleOutcome("?signin=unavailable")).toContain("not available just now");
+    expect(googleOutcome("?signin=refused")).toContain("did not work");
+    expect(googleOutcome("?signin=<script>")).toContain("did not work"); // never echoed
+  });
+  it("says why a sign-in did not happen without repeating anything the server said", () => {
+    expect(signInProblem(403)).toBe("Registration is not open yet.");
+    expect(signInProblem(503)).toContain("not available");
+    expect(signInProblem(400)).toContain("Ask for a new one");
   });
 });

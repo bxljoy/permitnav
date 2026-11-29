@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, SourcePanel } from "./App";
+import { Answer, FinishScreen, SignInScreen, SourcePanel } from "./App";
 
 const LAW: Citation = {
   marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
@@ -149,5 +149,41 @@ describe("the source panel", () => {
     const html = panel(LAW);
     expect(html).toContain('<div class="panel-back"><button type="button" class="primary">Back to the answer</button></div>');
     expect(html).toContain('aria-label="Close source"');
+  });
+});
+
+describe("the sign-in screen", () => {
+  const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed" }, message: string | null = null) =>
+    renderToStaticMarkup(<SignInScreen config={config} message={message} onToken={() => {}} />);
+  it("asks for an email address and offers no password field", () => {
+    const html = screen({ enabled: true, google: false, registration: "open" });
+    expect(html).toContain('type="email"');
+    expect(html).toContain("Send me a sign-in link");
+    expect(html).not.toContain('type="password"');
+    expect(html).not.toContain("Continue with Google"); // only when the server offers it
+    expect(html).not.toContain("Registration is not open yet");
+  });
+  it("offers Google as a link the server handles, when it is set up", () => {
+    const html = screen({ enabled: true, google: true, registration: "open" });
+    expect(html).toContain('<a class="google" href="/auth/google/start">Continue with Google</a>');
+  });
+  it("says so while registration is closed, and shows a problem it was handed", () => {
+    expect(words(screen({ enabled: true, registration: "closed" }))).toContain("only invited addresses can sign in");
+    expect(screen({ enabled: true }, "Registration is not open yet.")).toContain('<p class="error" role="alert">Registration is not open yet.</p>');
+  });
+  it("says who receives the address, and keeps the access token as a way in for now", () => {
+    const html = screen({ enabled: true });
+    expect(words(html)).toContain("Google's identity service, which receives your email address");
+    expect(html).toContain("I have an access token");
+  });
+});
+
+describe("the page a sign-in link opens", () => {
+  it("waits for the person to confirm, and never shows the code", () => {
+    const html = renderToStaticMarkup(<FinishScreen code="THE-ONE-TIME-CODE" onSignedIn={() => {}} onGiveUp={() => {}} />);
+    expect(html).toContain('<button type="submit" class="primary">Sign in</button>');
+    expect(html).toContain("Confirm to sign in on this device");
+    expect(html).not.toContain("THE-ONE-TIME-CODE");
+    expect(html).not.toContain('type="email"'); // asked only when the link was opened elsewhere
   });
 });
