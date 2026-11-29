@@ -223,9 +223,13 @@ def _exporters() -> list[Any]:
             )
         )
     if path := os.environ.get("PERMITNAV_TRACE_FILE", "").strip():
-        if _environment() != "development":
+        if os.environ.get("PERMITNAV_ENV", "").strip() != "development":
             # A file of traces on a server is one more place to keep, back up and delete.
-            raise RuntimeError("PERMITNAV_TRACE_FILE is for development only; unset it")
+            # Said, not assumed: a server that sets no PERMITNAV_ENV is not a laptop.
+            raise RuntimeError(
+                "PERMITNAV_TRACE_FILE is for development only: set PERMITNAV_ENV=development"
+                " with it, or unset it"
+            )
         exporters.append(JsonLinesExporter(Path(path)))
     return exporters
 
@@ -315,6 +319,8 @@ def complete(llm: LLM, request: CompletionRequest, name: str) -> Completion:
             current.set_attribute("permitnav.reasoning_effort", request.reasoning_effort)
         if request.response_schema is not None:  # a setting too: it changes the answers
             current.set_attribute("permitnav.structured", True)
+        if policy := getattr(llm, "data_policy", ""):  # which endpoints may serve the call
+            current.set_attribute("permitnav.data_policy", policy)
         text(current, input={"system": request.system, "messages": request.messages})
         completion = llm.complete(request)
         record_completion(current, completion)

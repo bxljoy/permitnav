@@ -230,11 +230,31 @@ def _crashed(error: BaseException) -> None:
     """Log a crash while answering by its type and the place it was raised, never its
     message or a traceback: an exception's text can repeat what it was working on (a
     question in a database error, a reply in a parsing error)."""
-    place = "unknown"
-    if error.__traceback__ is not None:
-        last = traceback.extract_tb(error.__traceback__)[-1]
-        place = f"{os.path.basename(last.filename)}:{last.lineno}"
-    log.error("answer crashed: %s at %s", type(error).__name__, place)
+    log.error("request crashed: %s at %s", type(error).__name__, _place(error))
+
+
+def _place(error: BaseException) -> str:
+    """Where an exception was raised, as file and line numbers only: the frames in this
+    package (the path through our own code), then the innermost frame when it is a
+    library's. No source line, no local value, no message."""
+    frames = traceback.extract_tb(error.__traceback__) if error.__traceback__ else []
+    if not frames:
+        return "unknown"
+
+    def name(frame: traceback.FrameSummary) -> str:
+        parts = frame.filename.replace("\\", "/").split("/")
+        return f"{'/'.join(parts[-2:])}:{frame.lineno}"
+
+    def own(frame: traceback.FrameSummary) -> bool:  # this package, wherever it is installed
+        path = frame.filename.replace("\\", "/")
+        return "/src/permitnav/" in path or "/site-packages/permitnav/" in path
+
+    ours = [name(f) for f in frames if own(f)]
+    path = " > ".join(ours[-6:])
+    last = name(frames[-1])
+    if not ours:
+        return last
+    return path if ours[-1] == last else f"{path} > {last}"
 
 
 WEB_DIR = os.environ.get("PERMITNAV_WEB_DIR", "/app/web")  # the built chat UI (phase 6)
@@ -284,6 +304,10 @@ def create_app(
                     f"MAINTAINER_TOKEN must be at least {MIN_MAINTAINER_TOKEN_CHARS} characters"
                 )
         tracing.configure("permitnav-api", content="metadata")  # always: users' questions
+        from permitnav.llm.openrouter import data_policy_name
+
+        # Said at every start: a setting put in the wrong file would otherwise go unnoticed.
+        log.warning("data policy for model calls: %s", data_policy_name() or "none set")
         from permitnav import versions
 
         model = os.environ.get("ANSWER_MODEL", "").strip()
@@ -354,7 +378,11 @@ def create_app(
         """The full text of the exact wording an answer cited (the citation panel). By
         version id, since an older wording shares its unit with the current one; a POST
         body, so which sources a person opens never appears in a URL or an access log."""
-        found = state["service"].source(request.version_id)
+        try:
+            found = state["service"].source(request.version_id)
+        except Exception as error:
+            _crashed(error)
+            raise HTTPException(status_code=500, detail="the source failed") from None
         if found is None:
             raise HTTPException(status_code=404, detail="no such source")
         return SourceOut(**found)
@@ -367,13 +395,23 @@ def create_app(
             state["service"].save_feedback(case)
         except FeedbackRefused as refused:
             raise HTTPException(status_code=422, detail=str(refused)) from refused
+        except Exception as error:
+            # Its type only, and no place: a database error here can print the row, and a
+            # log line with the moment of the request could be matched to it.
+            log.error("feedback not saved: %s", type(error).__name__)
+            raise HTTPException(status_code=500, detail="not saved") from None
         return {"saved": True}
 
     @app.post("/feedback/withdraw", dependencies=[Depends(authorised)])
     def withdraw_feedback(request: WithdrawIn) -> dict[str, bool]:
         """Delete the submission saved under this code. A body, not a URL, so the code
         never reaches an access log."""
-        if not state["service"].withdraw_feedback(request.withdraw_code):
+        try:
+            withdrawn = state["service"].withdraw_feedback(request.withdraw_code)
+        except Exception as error:
+            log.error("feedback not withdrawn: %s", type(error).__name__)
+            raise HTTPException(status_code=500, detail="not withdrawn") from None
+        if not withdrawn:
             raise HTTPException(status_code=404, detail="no such submission")
         return {"withdrawn": True}
 
@@ -511,6 +549,12 @@ def create_app(
                     # got no answer does not look like one with an empty answer, also when
                     # streamed, where the HTTP status stays 200.
                     tracing.text(top, output={"error": error.status_code, "detail": error.detail})
+                    if top.is_recording():
+                        top.set_attribute("langfuse.observation.level", "ERROR")
+                raise
+            except Exception:
+                if top is not None:  # a crash: the same, with the wording the person gets
+                    tracing.text(top, output={"error": 500, "detail": "the answer failed"})
                     if top.is_recording():
                         top.set_attribute("langfuse.observation.level", "ERROR")
                 raise

@@ -817,7 +817,7 @@ def test_any_crash_while_answering_is_counted_as_a_question_without_an_answer(sp
     assert len(service.failures) == 1  # or an outage would show as a day of valid outputs
 
 
-def test_a_crash_is_logged_by_its_type_and_place_never_by_its_message(caplog) -> None:
+def test_a_crash_is_logged_by_its_type_and_place_never_by_its_message(caplog, spans) -> None:
     # An exception's text can repeat what it was working on; a traceback prints it.
     secret = "Mitt namn är Anna och jag jobbar på Volvo"
     service = FakeService(RuntimeError(f"could not store {secret!r}"))
@@ -827,9 +827,42 @@ def test_a_crash_is_logged_by_its_type_and_place_never_by_its_message(caplog) ->
             streamed = r.read().decode()
     assert plain.status_code == 500 and plain.json() == {"detail": "the answer failed"}
     assert "the answer failed" in streamed and secret not in streamed
-    crashes = [r for r in caplog.records if r.getMessage().startswith("answer crashed")]
+    crashes = [r for r in caplog.records if r.getMessage().startswith("request crashed")]
     assert len(crashes) == 2
     for record in crashes:
-        assert record.getMessage().startswith("answer crashed: RuntimeError at ")
+        # Our own frames, file and line only: enough to find the call, nothing of its data.
+        assert record.getMessage().startswith("request crashed: RuntimeError at permitnav/api.py:")
+        assert record.getMessage().count("permitnav/api.py:") >= 2  # the path through our code
+        assert " > tests/test_api.py:" in record.getMessage()  # then where it was raised
         assert record.exc_info is None  # no traceback
     assert secret not in caplog.text and "Traceback" not in caplog.text
+    for span in spans.get_finished_spans():
+        assert secret not in str(dict(span.attributes or {}))
+
+
+def test_a_crash_outside_answering_is_logged_without_its_message_too(caplog) -> None:
+    secret = "Failing row contains (Anna, Volvo, ...)"
+
+    class Broken(FakeService):
+        def save_feedback(self, case) -> None:
+            raise RuntimeError(secret)
+
+        def withdraw_feedback(self, code: str) -> bool:
+            raise RuntimeError(secret)
+
+        def source(self, version_id: int):
+            raise RuntimeError(secret)
+
+    with TestClient(create_app(Broken(), token=TOKEN), raise_server_exceptions=False) as c:
+        saved = c.post("/feedback", json=CASE, headers=AUTH)
+        withdrawn = c.post(
+            "/feedback/withdraw", json={"withdraw_code": CASE["withdraw_code"]}, headers=AUTH
+        )
+        opened = c.post("/source", json={"version_id": 7}, headers=AUTH)
+    assert [r.status_code for r in (saved, withdrawn, opened)] == [500, 500, 500]
+    assert secret not in saved.text + withdrawn.text + opened.text
+    assert secret not in caplog.text and "Traceback" not in caplog.text
+    # A report's failure names no place: with the moment of the request it could be matched.
+    assert "feedback not saved: RuntimeError" in caplog.messages
+    assert "feedback not withdrawn: RuntimeError" in caplog.messages
+    assert any(m.startswith("request crashed: RuntimeError at ") for m in caplog.messages)

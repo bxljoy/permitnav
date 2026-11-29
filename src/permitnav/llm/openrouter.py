@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 import certifi
 
-from permitnav.llm.port import Completion, CompletionRequest, LLMError
+from permitnav.llm.port import Completion, CompletionRequest, LLMError, LLMNotRouted
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 RETRY_STATUSES = {408, 409, 429, 500, 502, 503, 504}
@@ -35,11 +35,16 @@ def provider_preferences(data_policy: str | None = None) -> dict[str, object]:
     with zero data retention, and none that may store or train on the data; a request no such
     endpoint can serve fails, it is not sent elsewhere. Sent with each request so that an
     account setting changed by mistake cannot widen where questions go."""
+    return {"zdr": True, "data_collection": "deny"} if data_policy_name(data_policy) else {}
+
+
+def data_policy_name(data_policy: str | None = None) -> str:
+    """The data policy in force ("" or "zdr"), from OPENROUTER_DATA_POLICY unless given."""
     policy = os.environ.get("OPENROUTER_DATA_POLICY", "") if data_policy is None else data_policy
     policy = policy.strip().lower()
     if policy not in DATA_POLICIES:
         raise ValueError(f"OPENROUTER_DATA_POLICY must be empty or zdr: {policy!r}")
-    return {"zdr": True, "data_collection": "deny"} if policy == "zdr" else {}
+    return policy
 
 
 class OpenRouterLLM:
@@ -54,7 +59,8 @@ class OpenRouterLLM:
     ) -> None:
         if not api_key:
             raise LLMError("OPENROUTER_API_KEY is not set")
-        self._provider = provider_preferences(data_policy)
+        self.data_policy = data_policy_name(data_policy)  # "" or "zdr": traced with each call
+        self._provider = provider_preferences(self.data_policy)
         self._key = api_key
         self._url = url
         self._timeout = timeout_s
@@ -102,7 +108,10 @@ class OpenRouterLLM:
                 if error.code in RETRY_STATUSES and attempt < self._retries:
                     self._sleep(2.0 * (attempt + 1))
                     continue
-                raise LLMError(f"OpenRouter HTTP {error.code}: {detail}") from error
+                # 404: no endpoint for this model under the routing asked for (as when a data
+                # policy leaves none). Told apart because nothing ran and nothing is billed.
+                kind = LLMNotRouted if error.code == 404 else LLMError
+                raise kind(f"OpenRouter HTTP {error.code}: {detail}") from error
             except (OSError, http.client.HTTPException, ValueError) as error:
                 # Connection dropped mid-reply, timeouts, unreachable host (OSError covers
                 # URLError and TimeoutError), or a 200 that is not JSON (ValueError).

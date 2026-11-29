@@ -22,7 +22,7 @@ from datetime import date
 import psycopg
 
 from permitnav import db
-from permitnav.llm.port import LLM, Completion, CompletionRequest, LLMError
+from permitnav.llm.port import LLM, Completion, CompletionRequest, LLMError, LLMNotRouted
 
 log = logging.getLogger("permitnav.spend")
 
@@ -139,6 +139,7 @@ class MeteredLLM:
 
     def __init__(self, inner: LLM, database_url: str | None = None) -> None:
         self._inner = inner
+        self.data_policy = getattr(inner, "data_policy", "")  # passed on for the trace
         self._database_url = database_url
         self._lock = threading.Lock()
         self._owed = (0.0, 0, 0)  # dollars, calls, unpriced calls not yet written
@@ -146,6 +147,8 @@ class MeteredLLM:
     def complete(self, request: CompletionRequest) -> Completion:
         try:
             completion = self._inner.complete(request)
+        except LLMNotRouted:
+            raise  # no endpoint took it: nothing ran, nothing to count
         except LLMError:
             self._add(FAILED_ESTIMATE_USD, unpriced=1)
             raise

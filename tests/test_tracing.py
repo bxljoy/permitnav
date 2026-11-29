@@ -313,6 +313,24 @@ def test_a_trace_file_is_refused_outside_development(tmp_path, monkeypatch) -> N
     monkeypatch.setenv("PERMITNAV_TRACE_FILE", str(tmp_path / "spans.jsonl"))
     monkeypatch.setenv("PERMITNAV_ENV", "development")
     assert [type(e).__name__ for e in tracing._exporters()] == ["JsonLinesExporter"]
-    monkeypatch.setenv("PERMITNAV_ENV", "production")
+    for elsewhere in ("production", "dev", ""):
+        monkeypatch.setenv("PERMITNAV_ENV", elsewhere)
+        with pytest.raises(RuntimeError, match="development only"):
+            tracing._exporters()
+    monkeypatch.delenv("PERMITNAV_ENV")  # a server that says nothing is not a laptop
     with pytest.raises(RuntimeError, match="development only"):
         tracing._exporters()
+
+
+def test_a_model_call_is_traced_with_the_data_policy_it_was_sent_under(spans) -> None:
+    from permitnav.llm.port import CompletionRequest
+
+    class Routed(ScriptedLLM):
+        data_policy = "zdr"
+
+    ask = CompletionRequest(model="m", system="s", messages=[{"role": "user", "content": "q"}])
+    with tracing.span("answer", "chain"):
+        tracing.complete(Routed("ok"), ask, "generate")
+        tracing.complete(ScriptedLLM("ok"), ask, "generate")
+    first, second = [dict(s.attributes or {}) for s in spans.get_finished_spans()][:2]
+    assert first["permitnav.data_policy"] == "zdr" and "permitnav.data_policy" not in second

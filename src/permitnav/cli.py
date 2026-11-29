@@ -2603,6 +2603,12 @@ def main(argv: list[str] | None = None) -> int:
             "judged question is ~10 observations; the per-item --out file has the details)",
         )
     args = parser.parse_args(argv)
+    try:  # a mistyped setting is one line, here, not a traceback after the models loaded
+        from permitnav.llm.openrouter import data_policy_name
+
+        data_policy_name()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     from permitnav import tracing
 
     if traces(args):

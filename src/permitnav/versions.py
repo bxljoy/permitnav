@@ -59,9 +59,19 @@ def answer_version(model: str, translate_model: str | None = None) -> str:
         prompt_hash("translate.md"),
         # Only when on, so that the name of every version without the notes stays what it was.
         *(["ruling notes"] if answer_ruling_notes() else []),
+        *_data_policy(),
     )
+
+
+def _data_policy() -> list[str]:
+    """The data policy as part of a version's name, only when one is in force (it decides
+    which endpoints serve the calls): the names of versions without one stay what they were."""
+    from permitnav.llm.openrouter import data_policy_name
+
+    policy = data_policy_name()
+    return [f"data policy {policy}"] if policy else []
 
 
 def judge_version(model: str, reasoning_effort: str | None) -> str:
     """The live judge: its model, reasoning effort and faithfulness prompt."""
-    return _name(model, reasoning_effort, prompt_hash("judge_faithfulness.md"))
+    return _name(model, reasoning_effort, prompt_hash("judge_faithfulness.md"), *_data_policy())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import email.message
 import io
 import json
 from datetime import date
@@ -353,6 +354,20 @@ def test_openrouter_is_told_where_a_question_may_go_only_when_set(monkeypatch) -
     monkeypatch.setenv("OPENROUTER_DATA_POLICY", "strict")
     with pytest.raises(ValueError, match="OPENROUTER_DATA_POLICY"):  # a typo must not mean "off"
         OpenRouterLLM("key")
+
+
+def test_openrouter_says_when_no_endpoint_took_the_request(monkeypatch) -> None:
+    from permitnav.llm.port import LLMNotRouted
+
+    def urlopen(request, timeout, context):
+        raise openrouter.urllib.error.HTTPError(
+            "u", 404, "Not Found", email.message.Message(), io.BytesIO(b'{"error":"No endpoints"}')
+        )
+
+    monkeypatch.setattr(openrouter.urllib.request, "urlopen", urlopen)
+    ask = CompletionRequest(model="m", system="s", messages=[{"role": "user", "content": "q"}])
+    with pytest.raises(LLMNotRouted, match="HTTP 404"):
+        OpenRouterLLM("key", data_policy="zdr").complete(ask)
 
 
 def test_openrouter_retries_rate_limits_then_gives_up(monkeypatch) -> None:
