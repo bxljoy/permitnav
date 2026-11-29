@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askStream, DAILY_LIMIT, messageFor, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem } from "./api";
+import { ApiError, askStream, DAILY_LIMIT, messageFor, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -95,8 +95,60 @@ describe("signing in with an account", () => {
     expect(googleOutcome("?signin=<script>")).toContain("did not work"); // never echoed
   });
   it("says why a sign-in did not happen without repeating anything the server said", () => {
-    expect(signInProblem(403)).toBe("Registration is not open yet.");
-    expect(signInProblem(503)).toContain("not available");
+    expect(signInProblem(403, "registration is not open yet")).toBe("Registration is not open yet.");
+    expect(signInProblem(403, "not from this site")).toContain("Reload it and try again"); // not "registration"
+    for (const status of [500, 502, 503, 504]) expect(signInProblem(status)).toContain("not available just now");
     expect(signInProblem(400)).toContain("Ask for a new one");
+  });
+});
+
+describe("asking the server who is signed in", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const answers = (status: number, body: unknown = {}) =>
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
+
+  it("takes only a 401 for 'nobody': a server that is away is an error, not a sign-out", async () => {
+    answers(401);
+    expect(await account()).toBeNull();
+    answers(200, { email: "a@x.se", role: "user", recorded: false });
+    expect((await account())?.email).toBe("a@x.se");
+    for (const status of [500, 502, 503]) {
+      answers(status);
+      await expect(account()).rejects.toThrow("could not be reached");
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
+    await expect(account()).rejects.toThrow("could not be reached");
+  });
+  it("takes accounts for off only when the server says so, or is from before accounts", async () => {
+    answers(200, { enabled: false });
+    expect(await authConfig()).toEqual({ enabled: false });
+    answers(404);
+    expect(await authConfig()).toEqual({ enabled: false });
+    answers(200, { enabled: true, google: true, registration: "closed" });
+    expect((await authConfig()).registration).toBe("closed");
+    answers(502);
+    await expect(authConfig()).rejects.toThrow("could not be reached");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>", { status: 200 }))); // a proxy's page
+    await expect(authConfig()).rejects.toThrow("could not be reached");
+  });
+  it("tells a link refused apart from one opened elsewhere, and both from a server error", async () => {
+    answers(400, { detail: "which email address was the link sent to?" });
+    expect(await finishEmailLink("code-code")).toBe("need-email");
+    answers(400, { detail: "the sign-in was refused" });
+    expect(await finishEmailLink("code-code")).toBe("refused"); // the person may name the address
+    answers(200, { signed_in: true });
+    expect(await finishEmailLink("code-code", "a@x.se")).toBe("signed-in");
+    answers(502);
+    await expect(finishEmailLink("code-code")).rejects.toThrow("not available just now");
+    answers(403, { detail: "registration is not open yet" });
+    await expect(finishEmailLink("code-code")).rejects.toThrow("Registration is not open yet.");
+  });
+  it("says whether signing out was confirmed", async () => {
+    answers(200, { signed_out: true });
+    expect(await signOut()).toBe(true);
+    answers(503);
+    expect(await signOut()).toBe(false);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
+    expect(await signOut()).toBe(false);
   });
 });

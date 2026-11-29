@@ -280,17 +280,22 @@ export interface AuthConfig {
   registration?: "open" | "closed";
 }
 
-/** Whether the server has accounts switched on. Any failure means "no": the page then asks
- * for an access token, as before accounts existed. */
+const UNREACHABLE = "PermitNav could not be reached just now. Try again in a moment.";
+
+/** Whether the server has accounts switched on. A server that cannot be reached is an
+ * error, not "no": taking it for "no" would show a signed-in person the token screen. */
 export async function authConfig(): Promise<AuthConfig> {
+  let response: Response;
   try {
-    const response = await fetch("/auth/config");
-    if (!response.ok) return { enabled: false };
-    const config = (await response.json()) as AuthConfig;
-    return config.enabled === true ? config : { enabled: false };
+    response = await fetch("/auth/config");
   } catch {
-    return { enabled: false };
+    throw new ApiError(UNREACHABLE);
   }
+  if (response.status === 404) return { enabled: false }; // a server from before accounts
+  if (!response.ok) throw new ApiError(UNREACHABLE);
+  const config = (await response.json().catch(() => null)) as AuthConfig | null;
+  if (config === null || typeof config.enabled !== "boolean") throw new ApiError(UNREACHABLE);
+  return config.enabled ? config : { enabled: false };
 }
 
 export interface Account {
@@ -299,14 +304,17 @@ export interface Account {
   recorded: boolean;
 }
 
-/** Who is signed in, or null. */
+/** Who is signed in; null when nobody is. Anything else the server says is an error. */
 export async function account(): Promise<Account | null> {
+  let response: Response;
   try {
-    const response = await fetch("/me");
-    return response.ok ? ((await response.json()) as Account) : null;
+    response = await fetch("/me");
   } catch {
-    return null;
+    throw new ApiError(UNREACHABLE);
   }
+  if (response.status === 401) return null;
+  if (!response.ok) throw new ApiError(UNREACHABLE);
+  return (await response.json()) as Account;
 }
 
 async function post(path: string, body: unknown): Promise<Response> {
@@ -321,27 +329,44 @@ async function post(path: string, body: unknown): Promise<Response> {
  * only that the request went through. */
 export async function startEmailLink(email: string): Promise<void> {
   const response = await post("/auth/email/start", { email });
+  if (response.ok) return;
   if (response.status === 422) throw new ApiError("That does not look like an email address.");
   if (response.status === 429) throw new ApiError("Too many links were asked for. Try again in an hour.");
-  if (!response.ok) throw new ApiError("The link could not be asked for just now. Try again in a moment.");
+  throw new ApiError(signInProblem(response.status, await detailOf(response)));
 }
 
-/** What the page should do after trying to complete a sign-in with the link's code. */
-export type Finished = "signed-in" | "need-email";
+function detailOf(response: Response): Promise<string> {
+  return response.json().then(
+    (b: { detail?: unknown }) => (typeof b.detail === "string" ? b.detail : ""),
+    () => "",
+  );
+}
+
+/** What the page should do after trying to complete a sign-in with the link's code.
+ * "need-email": the link was opened in a browser that did not ask for it. "refused": the
+ * provider did not take the code with the address it was given, which is also what happens
+ * when this browser last asked a link for another address: the person may name the one. */
+export type Finished = "signed-in" | "need-email" | "refused";
+
+export const LINK_REFUSED =
+  "That did not work. If the link was sent to another address than you last asked for here, enter that address and try again. Otherwise the link has been used or is too old: ask for a new one.";
 
 export async function finishEmailLink(code: string, email?: string): Promise<Finished> {
   const response = await post("/auth/email/finish", email ? { code, email } : { code });
   if (response.ok) return "signed-in";
-  const detail = await response.json().then((b: { detail?: unknown }) => b.detail, () => null);
-  if (response.status === 400 && typeof detail === "string" && detail.startsWith("which email")) return "need-email";
-  throw new ApiError(signInProblem(response.status));
+  const detail = await detailOf(response);
+  if (response.status === 400) return detail.startsWith("which email") ? "need-email" : "refused";
+  if (response.status === 422) throw new ApiError("That does not look like an email address.");
+  throw new ApiError(signInProblem(response.status, detail));
 }
 
-/** Why a sign-in did not happen, for the person. */
-export function signInProblem(status: number): string {
-  if (status === 403) return "Registration is not open yet.";
-  if (status === 503) return "Signing in is not available just now. Try again in a moment.";
+/** Why a sign-in did not happen, for the person, from the status and the server's own
+ * fixed wording (never shown as such). */
+export function signInProblem(status: number, detail = ""): string {
+  if (status === 403 && detail.startsWith("registration")) return "Registration is not open yet.";
+  if (status === 403) return "This page could not confirm where the request came from. Reload it and try again.";
   if (status === 429) return "Too many attempts. Try again later.";
+  if (status >= 500) return "Signing in is not available just now. Try again in a moment.";
   return "That link did not work: it may have been used already or be too old. Ask for a new one.";
 }
 
@@ -349,7 +374,7 @@ export function signInProblem(status: number): string {
 export function googleOutcome(search: string): string | null {
   const outcome = new URLSearchParams(search).get("signin");
   if (!outcome || outcome === "ok") return null;
-  if (outcome === "closed") return signInProblem(403);
+  if (outcome === "closed") return signInProblem(403, "registration");
   if (outcome === "unavailable") return signInProblem(503);
   return "Signing in with Google did not work. Try again, or use a link by email.";
 }
@@ -360,6 +385,12 @@ export function linkCode(search: string): string | null {
   return code && code.length >= 8 ? code : null;
 }
 
-export async function signOut(): Promise<void> {
-  await post("/auth/logout", {}).catch(() => undefined); // signed out here either way
+/** End the session on the server. False when that could not be confirmed: the person is
+ * then still signed in, and must be told so. */
+export async function signOut(): Promise<boolean> {
+  try {
+    return (await post("/auth/logout", {})).ok;
+  } catch {
+    return false;
+  }
 }

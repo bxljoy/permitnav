@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { account, ApiError, askStream, authConfig, finishEmailLink, googleOutcome, linkCode, SAVE_UNSURE, SESSION, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
+import { account, ApiError, askStream, authConfig, finishEmailLink, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
-import { conversationId, historyFor, loadToken, loadTurns, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
+import { claimConversation, conversationId, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
   addPending,
@@ -42,15 +42,31 @@ const FINISH_PATH = "/auth/email/finish";
 /** Where the person is: still finding out, at a way in, or in. */
 type Gate =
   | { at: "loading" }
-  | { at: "token" } // accounts are off, or the person chose an access token
+  | { at: "unreachable"; message: string }
+  | { at: "token"; config: AuthConfig } // accounts are off, or the person chose an access token
   | { at: "sign-in"; config: AuthConfig }
   | { at: "finish"; config: AuthConfig; code: string }
-  | { at: "in"; token: string };
+  | { at: "in"; token: string; config: AuthConfig };
+
+const OFF: AuthConfig = { enabled: false };
+
+function linkInAddress(): string | null {
+  return window.location.pathname === FINISH_PATH ? linkCode(window.location.search) : null;
+}
+
+/** The conversation in this browser is shown only to the person it belongs to. */
+function enter(owner: string): void {
+  if (!claimConversation(owner)) {
+    saveTurns([]);
+    clearReports();
+  }
+}
 
 export default function App() {
   const [gate, setGate] = useState<Gate>(() => {
     const stored = loadToken();
-    return stored ? { at: "in", token: stored } : { at: "loading" };
+    // A sign-in link opened here comes first, also when an access token is still stored.
+    return stored && !linkInAddress() ? { at: "in", token: stored, config: OFF } : { at: "loading" };
   });
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -58,18 +74,27 @@ export default function App() {
     if (gate.at !== "loading") return;
     let live = true;
     void (async () => {
-      const config = await authConfig();
-      if (!live) return;
-      if (!config.enabled) return setGate({ at: "token" });
-      const code = window.location.pathname === FINISH_PATH ? linkCode(window.location.search) : null;
-      if (code) return setGate({ at: "finish", config, code });
-      const problem = googleOutcome(window.location.search);
-      if (window.location.search || window.location.pathname !== "/") {
-        window.history.replaceState(null, "", "/"); // the outcome is read: not kept in the address
+      try {
+        const config = await authConfig();
+        if (!live) return;
+        if (!config.enabled) return setGate({ at: "token", config });
+        const code = linkInAddress();
+        if (code) return setGate({ at: "finish", config, code });
+        const problem = googleOutcome(window.location.search);
+        if (window.location.search || window.location.pathname !== "/") {
+          window.history.replaceState(null, "", "/"); // the outcome is read: not kept in the address
+        }
+        if (problem) setNotice(problem);
+        const who = await account();
+        if (!live) return;
+        if (!who) return setGate({ at: "sign-in", config });
+        enter(ownerOf(who.email));
+        saveToken(null); // signed in with an account: the access token is not used beside it
+        setNotice(null);
+        setGate({ at: "in", token: SESSION, config });
+      } catch (e) {
+        if (live) setGate({ at: "unreachable", message: e instanceof ApiError ? e.message : "Something went wrong." });
       }
-      if (problem) setNotice(problem);
-      const who = problem ? null : await account();
-      if (live) setGate(who ? { at: "in", token: SESSION } : { at: "sign-in", config });
     })();
     return () => {
       live = false;
@@ -77,50 +102,80 @@ export default function App() {
   }, [gate.at]);
 
   if (gate.at === "loading") return <main className="gate" aria-busy="true" />;
+  if (gate.at === "unreachable") {
+    return (
+      <main className="gate">
+        <div className="gate-card">
+          <h1>PermitNav</h1>
+          <p className="error" role="alert">{gate.message}</p>
+          <button type="button" className="primary" onClick={() => setGate({ at: "loading" })}>
+            Try again
+          </button>
+        </div>
+      </main>
+    );
+  }
   if (gate.at === "token") {
+    const config = gate.config;
     return (
       <TokenScreen
         message={notice}
         onToken={(t) => {
+          enter(ownerOf(null));
           saveToken(t);
           setNotice(null);
-          setGate({ at: "in", token: t });
+          setGate({ at: "in", token: t, config });
         }}
+        onAccount={
+          config.enabled
+            ? () => {
+                setNotice(null);
+                setGate({ at: "sign-in", config });
+              }
+            : undefined
+        }
       />
     );
   }
   if (gate.at === "sign-in") {
-    return <SignInScreen config={gate.config} message={notice} onToken={() => setGate({ at: "token" })} />;
-  }
-  if (gate.at === "finish") {
+    const config = gate.config;
     return (
-      <FinishScreen
-        code={gate.code}
-        onSignedIn={() => {
-          window.history.replaceState(null, "", "/"); // the code is used: out of the address
-          setNotice(null);
-          setGate({ at: "in", token: SESSION });
-        }}
-        onGiveUp={() => {
-          window.history.replaceState(null, "", "/");
-          setGate({ at: "sign-in", config: gate.config });
+      <SignInScreen
+        config={config}
+        message={notice}
+        onToken={() => {
+          setNotice(null); // a message about signing in is not about tokens
+          setGate({ at: "token", config });
         }}
       />
     );
   }
-  const token = gate.token;
+  if (gate.at === "finish") {
+    const leave = () => {
+      window.history.replaceState(null, "", "/"); // the code is out of the address either way
+      setNotice(null);
+      setGate({ at: "loading" }); // who is signed in now is the server's to say
+    };
+    return <FinishScreen code={gate.code} onSignedIn={leave} onGiveUp={leave} />;
+  }
+  const { token, config } = gate;
   return (
     <Chat
       token={token}
-      onSignedOut={(message, forget) => {
-        if (token === SESSION) void signOut();
+      onSignedOut={async (message, forget) => {
+        if (token === SESSION && forget && !(await signOut())) {
+          // Not confirmed by the server: still signed in, and nothing here is cleared.
+          window.alert("Signing out did not work just now. You are still signed in. Try again.");
+          return;
+        }
         saveToken(null);
         if (forget) {
           saveTurns([]); // signing out on purpose: the next person sees nothing,
           clearReports(); // and cannot withdraw (or learn of) what was saved for review
         }
         setNotice(message);
-        setGate({ at: "loading" }); // find out again which way in the server offers
+        // Signed out on purpose: to the way in, without asking the server who is signed in.
+        setGate(token === SESSION ? { at: "sign-in", config } : { at: "loading" });
       }}
     />
   );
@@ -208,9 +263,10 @@ export function FinishScreen({ code, onSignedIn, onGiveUp }: { code: string; onS
     setBusy(true);
     setError(null);
     try {
-      const outcome = await finishEmailLink(code, needEmail ? email.trim() : undefined);
-      if (outcome === "signed-in") onSignedIn();
-      else setNeedEmail(true);
+      const outcome = await finishEmailLink(code, needEmail && email.trim() ? email.trim() : undefined);
+      if (outcome === "signed-in") return onSignedIn();
+      setNeedEmail(true); // let the person say which address the link was sent to
+      if (outcome === "refused") setError(LINK_REFUSED);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
     } finally {
@@ -224,7 +280,7 @@ export function FinishScreen({ code, onSignedIn, onGiveUp }: { code: string; onS
         <h1>Sign in to PermitNav</h1>
         {needEmail ? (
           <>
-            <p className="lede">This link was asked for in another browser. Which email address was it sent to?</p>
+            <p className="lede">Which email address was this link sent to?</p>
             <label htmlFor="email">Email address</label>
             <input id="email" type="email" autoComplete="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
           </>
@@ -245,7 +301,7 @@ export function FinishScreen({ code, onSignedIn, onGiveUp }: { code: string; onS
   );
 }
 
-function TokenScreen({ message, onToken }: { message: string | null; onToken: (token: string) => void }) {
+function TokenScreen({ message, onToken, onAccount }: { message: string | null; onToken: (token: string) => void; onAccount?: () => void }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [checking, setChecking] = useState(false);
@@ -277,6 +333,11 @@ function TokenScreen({ message, onToken }: { message: string | null; onToken: (t
         <button type="submit" className="primary" disabled={checking || !value.trim()}>
           {checking ? "Checking…" : "Continue"}
         </button>
+        {onAccount && (
+          <button type="button" className="link" onClick={onAccount}>
+            Sign in with email or Google instead
+          </button>
+        )}
       </form>
     </main>
   );
