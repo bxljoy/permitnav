@@ -86,6 +86,11 @@ describe("an answer that could not be confirmed", () => {
     expect(html).toContain('<h3 class="conclusion-label">What the sources say</h3>');
     expect(html).not.toContain("Short answer");
   });
+  it("says so twice: above the card's text, and inside the block itself", () => {
+    expect(words(html)).toContain("PermitNav couldn't confirm a definite answer");
+    expect(html).toContain('<p class="conclusion-note">A summary of what the sources say. It is not a confirmed answer for your situation.</p>');
+    expect(card(response())).not.toContain("conclusion-note"); // an answered question has no such line
+  });
 });
 
 describe("a question back", () => {
@@ -128,6 +133,7 @@ describe("the source panel", () => {
     const html = panel(RULING);
     expect(html).toContain('<span class="source-type type-ruling">Court ruling</span>Migration Court of Appeal ruling, decided on 22 October 2024');
     expect(html).toContain("This ruling reflects the law and circumstances considered in that case. Its relevance to your situation may depend on later legal changes.");
+    expect(html).toContain('<span class="ruling-note-label">About court rulings</span>');
     expect(words(html)).not.toMatch(/obsolete|outdated|current law/i);
   });
   it("shows no such note for a law or a web page", () => {

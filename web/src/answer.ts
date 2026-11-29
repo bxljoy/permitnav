@@ -137,6 +137,13 @@ export const LEAD_LABEL: Partial<Record<Kind, string>> = {
   not_settled: "What the sources say",
 };
 
+/** Under the label of a conclusion PermitNav could not confirm, inside the block itself, so
+ * that the summary is never read as a definite answer even when the note above has scrolled
+ * out of view. */
+export const LEAD_NOTE: Partial<Record<Kind, string>> = {
+  not_settled: "A summary of what the sources say. It is not a confirmed answer for your situation.",
+};
+
 /** What kind of source this is, in words (the API's `authority`); null when the API gave
  * none or one this page does not know, and then nothing is shown. */
 export function sourceType(authority: string | null | undefined): string | null {

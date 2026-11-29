@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, askStream, SAVE_UNSURE, checkToken, rate, saveFeedback, source, withdrawFeedback, type AskResponse, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
-import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
+import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
 import { conversationId, historyFor, loadToken, loadTurns, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
@@ -423,6 +423,7 @@ export function Answer({ response, at, question, reported, rated, onRate, onRepo
             i === 0 && lead ? (
               <section key={i} className="conclusion">
                 <h3 className="conclusion-label">{LEAD_LABEL[response.kind]}</h3>
+                {LEAD_NOTE[response.kind] && <p className="conclusion-note">{LEAD_NOTE[response.kind]}</p>}
                 <p className="lead">{render(b.parts)}</p>
                 {evidence}
               </section>
@@ -902,7 +903,12 @@ export function SourcePanel({ token, citation, onClose, onSignedOut }: { token: 
         {sourceType(citation.authority) && <span className={`source-type type-${citation.authority}`}>{sourceType(citation.authority)}</span>}
         {datesLine(citation)}
       </p>
-      {citation.authority === "ruling" && <p className="ruling-note">{RULING_NOTE}</p>}
+      {citation.authority === "ruling" && (
+        <p className="ruling-note">
+          <span className="ruling-note-label">About court rulings</span>
+          {RULING_NOTE}
+        </p>
+      )}
       {citation.quote && (
         <blockquote lang={sourceLanguage(citation.unit_id)}>
           {citation.quote}

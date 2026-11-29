@@ -99,6 +99,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 /* Not confirmed: the same block without the look of a settled answer. */
 .answer.kind-not_settled .conclusion { background: var(--bg); border-left-color: var(--muted); border-left-style: dashed; }
 .answer.kind-not_settled .conclusion-label { color: var(--muted); }
+.answer-text .conclusion p.conclusion-note { margin: 0; font-size: 0.86rem; line-height: 1.45; color: var(--muted); }
 /* A quotation the server verified, beside the conclusion. */
 .evidence { margin: 0; display: grid; gap: 0.3rem; justify-items: start; font-size: 0.92rem; }
 .evidence figcaption { font-size: 0.78rem; color: var(--muted); display: flex; gap: 0.35rem; align-items: baseline; }
@@ -117,8 +118,9 @@ button:disabled { cursor: default; opacity: 0.55; }
 .source-heading { font-size: 0.92rem; min-width: 0; overflow-wrap: anywhere; }
 .source-dates { font-size: 0.8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0.15rem 0.5rem; align-items: baseline; }
 .source-type { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.35rem; white-space: nowrap; }
-.source-type.type-ruling { color: var(--warn); border-color: var(--warn); }
-.ruling-note { margin: 0; font-size: 0.88rem; line-height: 1.5; color: var(--fg); background: var(--warn-soft); border-radius: 8px; padding: 0.55rem 0.75rem; }
+/* Context about what a ruling is, in the page's neutral colours: not a warning. */
+.ruling-note { margin: 0; font-size: 0.88rem; line-height: 1.5; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.75rem; display: grid; gap: 0.15rem; }
+.ruling-note-label { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 
 .situation { font-size: 0.9rem; border: 1px dashed var(--line); border-radius: 8px; padding: 0.4rem 0.7rem; }
 .situation summary { cursor: pointer; color: var(--muted); }
