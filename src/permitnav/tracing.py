@@ -21,7 +21,8 @@ browser; the only user label is "maintainer".
 
 Exporters, from the environment: Langfuse when LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY
 are set (LANGFUSE_HOST defaults to the EU region), a JSON-lines file when PERMITNAV_TRACE_FILE
-is set, neither otherwise (spans are then never recorded, at almost no cost). The provider
+is set (development only: anywhere else the service refuses to start with it),
+neither otherwise (spans are then never recorded, at almost no cost). The provider
 is installed once per process (OpenTelemetry allows one); `flush()` sends what is buffered.
 Only questions are traced: a sampler drops every other HTTP request (health checks, scanners),
 which FastAPI would otherwise trace (`keep_trace`). The CLI traces `ask`, and eval commands
@@ -222,6 +223,13 @@ def _exporters() -> list[Any]:
             )
         )
     if path := os.environ.get("PERMITNAV_TRACE_FILE", "").strip():
+        if os.environ.get("PERMITNAV_ENV", "").strip() != "development":
+            # A file of traces on a server is one more place to keep, back up and delete.
+            # Said, not assumed: a server that sets no PERMITNAV_ENV is not a laptop.
+            raise RuntimeError(
+                "PERMITNAV_TRACE_FILE is for development only: set PERMITNAV_ENV=development"
+                " with it, or unset it"
+            )
         exporters.append(JsonLinesExporter(Path(path)))
     return exporters
 
@@ -311,6 +319,8 @@ def complete(llm: LLM, request: CompletionRequest, name: str) -> Completion:
             current.set_attribute("permitnav.reasoning_effort", request.reasoning_effort)
         if request.response_schema is not None:  # a setting too: it changes the answers
             current.set_attribute("permitnav.structured", True)
+        if policy := getattr(llm, "data_policy", ""):  # which endpoints may serve the call
+            current.set_attribute("permitnav.data_policy", policy)
         text(current, input={"system": request.system, "messages": request.messages})
         completion = llm.complete(request)
         record_completion(current, completion)

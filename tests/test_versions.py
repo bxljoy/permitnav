@@ -38,6 +38,16 @@ def test_a_version_changes_with_what_it_names(monkeypatch: pytest.MonkeyPatch) -
     assert versions.answer_version(model) != haiku
     lite = versions.judge_version("google/gemini-3.5-flash-lite", "low")
     assert versions.valid(lite)
+    # Which endpoints may serve the calls is part of both versions, and only when set.
+    before = (versions.answer_version(model), lite)
+    monkeypatch.setenv("OPENROUTER_DATA_POLICY", "zdr")
+    with_policy = (
+        versions.answer_version(model),
+        versions.judge_version("google/gemini-3.5-flash-lite", "low"),
+    )
+    assert with_policy[0] != before[0] and with_policy[1] != before[1]
+    monkeypatch.setenv("OPENROUTER_DATA_POLICY", "")
+    assert versions.answer_version(model) == before[0]
     assert versions.judge_version("google/gemini-3.5-flash-lite", None) != lite
     assert versions.judge_version("google/gemini-3.5-flash", "low") != lite
     monkeypatch.setattr(versions, "prompt_hash", lambda name: "changed")

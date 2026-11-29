@@ -133,6 +133,10 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     (`permitnav.ruling_notes`); the daily counts have `ruling_notes`
     (`applied`/`ruling_without_note`/`none`). To switch it off: set it to `0` or remove the line,
     then `sudo $C up -d`.
+  - `OPENROUTER_DATA_POLICY=zdr`: every model call (answer, translation, judge) is sent with
+    the instruction to use only endpoints with zero data retention that neither store nor
+    train on it; a call no such endpoint can serve fails. Unset (as now): the OpenRouter
+    account's own privacy settings decide. Built 2026-11-29, not switched on.
   - **A shadow judge, to try another judge before switching to it** (off unless set):
     `SHADOW_JUDGE_MODEL` (with `SHADOW_JUDGE_REASONING_EFFORT`, `SHADOW_JUDGE_LIMIT`, default
     100 answers, and `SHADOW_JUDGE_BUDGET_USD`, default 1). After the deployed judge has

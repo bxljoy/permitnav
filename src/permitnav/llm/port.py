@@ -10,6 +10,11 @@ class LLMError(RuntimeError):
     """A model call failed (after any retries the adapter makes)."""
 
 
+class LLMNotRouted(LLMError):
+    """No endpoint took the request (the provider answered that none matches the model and
+    the routing asked for): nothing ran, so nothing was billed."""
+
+
 @dataclass(frozen=True)
 class CompletionRequest:
     model: str

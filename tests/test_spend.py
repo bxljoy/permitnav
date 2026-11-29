@@ -88,6 +88,23 @@ def test_a_metered_model_records_each_call_also_one_that_fails(fresh_database_ur
 
 
 @pytest.mark.db
+def test_a_call_no_endpoint_took_is_not_counted_as_spend(fresh_database_url: str) -> None:
+    # With a data policy on, a model that has no qualifying endpoint is refused before
+    # anything runs. Counted like a failure, a day of them would reach the cap on nothing.
+    from permitnav.llm.port import LLMNotRouted
+
+    class Refused:
+        def complete(self, request: CompletionRequest) -> Completion:
+            raise LLMNotRouted("OpenRouter HTTP 404: No endpoints found")
+
+    request = CompletionRequest(model="m", system="s", messages=[])
+    with pytest.raises(LLMNotRouted):
+        spend.MeteredLLM(Refused(), fresh_database_url).complete(request)
+    with psycopg.connect(fresh_database_url) as conn:
+        assert spend.days(conn) == []
+
+
+@pytest.mark.db
 def test_spend_that_could_not_be_written_is_written_with_the_next_call(
     fresh_database_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
