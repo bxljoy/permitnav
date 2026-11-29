@@ -305,3 +305,14 @@ def test_every_span_names_the_versions_that_made_it(spans) -> None:
         assert attributes["langfuse.version"] == "abcdef012345"
     assert list(ask["langfuse.trace.tags"]) == ["kind:answered"]  # a label, not a score
     assert "langfuse.release" not in later and "langfuse.trace.tags" not in generate
+
+
+def test_a_trace_file_is_refused_outside_development(tmp_path, monkeypatch) -> None:
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PERMITNAV_TRACE_FILE", str(tmp_path / "spans.jsonl"))
+    monkeypatch.setenv("PERMITNAV_ENV", "development")
+    assert [type(e).__name__ for e in tracing._exporters()] == ["JsonLinesExporter"]
+    monkeypatch.setenv("PERMITNAV_ENV", "production")
+    with pytest.raises(RuntimeError, match="development only"):
+        tracing._exporters()

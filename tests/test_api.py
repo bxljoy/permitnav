@@ -815,3 +815,21 @@ def test_any_crash_while_answering_is_counted_as_a_question_without_an_answer(sp
     (ask,) = [dict(s.attributes or {}) for s in spans.get_finished_spans() if s.name == "ask"]
     assert list(ask["langfuse.trace.tags"]) == ["kind:error"]
     assert len(service.failures) == 1  # or an outage would show as a day of valid outputs
+
+
+def test_a_crash_is_logged_by_its_type_and_place_never_by_its_message(caplog) -> None:
+    # An exception's text can repeat what it was working on; a traceback prints it.
+    secret = "Mitt namn är Anna och jag jobbar på Volvo"
+    service = FakeService(RuntimeError(f"could not store {secret!r}"))
+    with TestClient(create_app(service, token=TOKEN), raise_server_exceptions=False) as c:
+        plain = c.post("/ask", json={"question": "Lönekrav?"}, headers=AUTH)
+        with c.stream("POST", "/ask/stream", json={"question": "Lönekrav?"}, headers=AUTH) as r:
+            streamed = r.read().decode()
+    assert plain.status_code == 500 and plain.json() == {"detail": "the answer failed"}
+    assert "the answer failed" in streamed and secret not in streamed
+    crashes = [r for r in caplog.records if r.getMessage().startswith("answer crashed")]
+    assert len(crashes) == 2
+    for record in crashes:
+        assert record.getMessage().startswith("answer crashed: RuntimeError at ")
+        assert record.exc_info is None  # no traceback
+    assert secret not in caplog.text and "Traceback" not in caplog.text

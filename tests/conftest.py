@@ -92,6 +92,7 @@ def _no_answer_settings_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANSWER_REASONING_EFFORT", raising=False)
     monkeypatch.delenv("ANSWER_STRUCTURED", raising=False)
     monkeypatch.delenv("ANSWER_RULING_NOTES", raising=False)
+    monkeypatch.delenv("OPENROUTER_DATA_POLICY", raising=False)  # read by every OpenRouterLLM
     # Nor may the developer's own tokens or live-judge setting reach a test's app.
     monkeypatch.delenv("MAINTAINER_TOKEN", raising=False)
     monkeypatch.delenv("LIVE_JUDGE_SHARE", raising=False)

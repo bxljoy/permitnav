@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import threading
+import traceback
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import date
@@ -225,6 +226,17 @@ def _first_part(error: Exception) -> str:
     return str(error).split(":", 1)[0][:80]
 
 
+def _crashed(error: BaseException) -> None:
+    """Log a crash while answering by its type and the place it was raised, never its
+    message or a traceback: an exception's text can repeat what it was working on (a
+    question in a database error, a reply in a parsing error)."""
+    place = "unknown"
+    if error.__traceback__ is not None:
+        last = traceback.extract_tb(error.__traceback__)[-1]
+        place = f"{os.path.basename(last.filename)}:{last.lineno}"
+    log.error("answer crashed: %s at %s", type(error).__name__, place)
+
+
 WEB_DIR = os.environ.get("PERMITNAV_WEB_DIR", "/app/web")  # the built chat UI (phase 6)
 
 
@@ -369,7 +381,14 @@ def create_app(
     def ask(
         request: AskRequest, http: Request, maintainer: bool = Depends(authorised)
     ) -> AskResponse:
-        return _traced_ask(request, maintainer, top=_request_span(http))
+        try:
+            return _traced_ask(request, maintainer, top=_request_span(http))
+        except HTTPException:
+            raise
+        except Exception as error:
+            # Answered here: left to the server, it would be logged with its traceback.
+            _crashed(error)
+            raise HTTPException(status_code=500, detail="the answer failed") from None
 
     @app.post("/ask/stream")
     async def ask_stream(
@@ -405,8 +424,8 @@ def create_app(
                     return ("error", {"status": error.status_code, "message": error.detail})
                 except (ClientGone, anyio.BrokenResourceError, anyio.ClosedResourceError):
                     return None  # nobody is listening any more
-                except Exception:  # never leave the client waiting; the detail stays in the log
-                    log.exception("streamed answer failed")
+                except Exception as error:  # never leave the client waiting
+                    _crashed(error)
                     return ("error", {"status": 500, "message": "the answer failed"})
                 finally:
                     otel_context.detach(token)

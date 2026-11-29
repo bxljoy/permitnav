@@ -21,7 +21,8 @@ browser; the only user label is "maintainer".
 
 Exporters, from the environment: Langfuse when LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY
 are set (LANGFUSE_HOST defaults to the EU region), a JSON-lines file when PERMITNAV_TRACE_FILE
-is set, neither otherwise (spans are then never recorded, at almost no cost). The provider
+is set (development only: anywhere else the service refuses to start with it),
+neither otherwise (spans are then never recorded, at almost no cost). The provider
 is installed once per process (OpenTelemetry allows one); `flush()` sends what is buffered.
 Only questions are traced: a sampler drops every other HTTP request (health checks, scanners),
 which FastAPI would otherwise trace (`keep_trace`). The CLI traces `ask`, and eval commands
@@ -222,6 +223,9 @@ def _exporters() -> list[Any]:
             )
         )
     if path := os.environ.get("PERMITNAV_TRACE_FILE", "").strip():
+        if _environment() != "development":
+            # A file of traces on a server is one more place to keep, back up and delete.
+            raise RuntimeError("PERMITNAV_TRACE_FILE is for development only; unset it")
         exporters.append(JsonLinesExporter(Path(path)))
     return exporters
 

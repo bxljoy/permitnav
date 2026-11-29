@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import ssl
 import time
 import urllib.error
@@ -25,6 +26,22 @@ RETRY_STATUSES = {408, 409, 429, 500, 502, 503, 504}
 __all__ = ["LLMError", "OpenRouterLLM"]
 
 
+DATA_POLICIES = ("", "zdr")
+
+
+def provider_preferences(data_policy: str | None = None) -> dict[str, object]:
+    """What every request asks of OpenRouter's routing about data, from OPENROUTER_DATA_POLICY
+    unless given. Unset: nothing, the account's own settings decide. "zdr": only endpoints
+    with zero data retention, and none that may store or train on the data; a request no such
+    endpoint can serve fails, it is not sent elsewhere. Sent with each request so that an
+    account setting changed by mistake cannot widen where questions go."""
+    policy = os.environ.get("OPENROUTER_DATA_POLICY", "") if data_policy is None else data_policy
+    policy = policy.strip().lower()
+    if policy not in DATA_POLICIES:
+        raise ValueError(f"OPENROUTER_DATA_POLICY must be empty or zdr: {policy!r}")
+    return {"zdr": True, "data_collection": "deny"} if policy == "zdr" else {}
+
+
 class OpenRouterLLM:
     def __init__(
         self,
@@ -33,9 +50,11 @@ class OpenRouterLLM:
         timeout_s: float = 120.0,
         retries: int = 2,
         sleep: Callable[[float], None] = time.sleep,
+        data_policy: str | None = None,
     ) -> None:
         if not api_key:
             raise LLMError("OPENROUTER_API_KEY is not set")
+        self._provider = provider_preferences(data_policy)
         self._key = api_key
         self._url = url
         self._timeout = timeout_s
@@ -52,13 +71,16 @@ class OpenRouterLLM:
         }
         if request.reasoning_effort:
             body["reasoning"] = {"effort": request.reasoning_effort}
+        provider = dict(self._provider)
         if request.response_schema is not None:
             body["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": "reply", "strict": True, "schema": request.response_schema},
             }
             # Only endpoints that honour the schema: one that ignored it would send free text.
-            body["provider"] = {"require_parameters": True}
+            provider["require_parameters"] = True
+        if provider:
+            body["provider"] = provider
         data = json.dumps(body).encode("utf-8")
         for attempt in range(self._retries + 1):
             req = urllib.request.Request(
