@@ -6,6 +6,14 @@ from the trace in Langfuse, where the maintainer's own questions are recorded in
 the report prints the maintainer's own questions and answers: it is for their eyes, and it
 is written to the terminal or a file they name, nowhere else.
 
+With each case come the sources as the two judges were given them, so a flagged claim can
+be checked against them. They are taken from the trace, from the very text the judges read
+(and checked against the hash recorded for the row); nothing is searched again and nothing
+is filled in from the corpus as it is today. Where the trace does not hold them, the report
+says so. The answer model was shown the same sources, with one difference since ruling
+notes were switched on: its copy of a ruling's passage also carried editorial notes on which
+part of the ruling it is, which the judges are not given and the report does not show.
+
 Disagreements come first and all of them are shown; then the answers both judges called
 not faithful (did they quote the same claim?); then a random sample of the answers both
 called faithful, the place where a miss by both would hide. Each case ends with a line for
@@ -18,10 +26,13 @@ evaluation on real answers, not a statistically representative picture of produc
 from __future__ import annotations
 
 import base64
+import hashlib
+import html
 import http.client
 import json
 import os
 import random
+import re
 import statistics
 import urllib.error
 import urllib.parse
@@ -51,6 +62,49 @@ SKIP_WORDS = {
 }
 
 
+SOURCES_HEADING = "# Sources the assistant was shown\n"  # evals.judge._faithfulness_material
+_SOURCE = re.compile(r"\[(S\d+)\] ?(.*)")
+_CITED = re.compile(r"\[S(\d+)\]")
+_MARKER = re.compile(r"\b(?:S|sources?\s+)(\d+)\b", re.IGNORECASE)
+_RANGE = re.compile(r"\bS(\d+)\]?(?:-|–|—|\s+to\s+|\s+through\s+)\[?S(\d+)\b", re.IGNORECASE)
+ANSWER_HEADING = "# The assistant's answer\n"
+
+
+def cited_markers(answer: str) -> set[str]:
+    """The sources an answer cites: only the form the answer model writes, "[S3]" (an "S1
+    certificate" in its prose is not a citation)."""
+    return {f"S{int(n)}" for n in _CITED.findall(answer)}
+
+
+def named_markers(text: str) -> set[str]:
+    """The sources a judge's words name, read loosely: "S3", "[S3]", "s3", "source 3", and
+    every one of a range written without spaces around its dash ("S1–S3") or with "to"."""
+    named = {f"S{int(n)}" for n in _MARKER.findall(text)}
+    for first, last in _RANGE.findall(text):
+        low, high = sorted((int(first), int(last)))
+        if high - low <= 50:
+            named.update(f"S{n}" for n in range(low, high + 1))
+    return named
+
+
+_EMPHASIS = re.compile(r"[*_`\\]")
+
+
+def _escaped(match: re.Match[str]) -> str:
+    return "\\" + match[0]
+
+
+@dataclass(frozen=True)
+class SourceText:
+    """One source as the judges were given it (the answer model's copy of a ruling may also
+    have carried editorial notes: answering.context)."""
+
+    marker: str
+    title: str
+    note: str  # its role and dates, as given
+    text: str
+
+
 @dataclass(frozen=True)
 class Texts:
     """What the trace holds in words for one case; empty where the trace has none."""
@@ -62,6 +116,9 @@ class Texts:
     shadow_claims: tuple[str, ...] = ()
     shadow_reason: str = ""
     problem: str = ""  # why there are no words, if there are none
+    sources: tuple[SourceText, ...] = ()
+    context_hash: str = ""  # sha256 of the text the judges were given, as found in the trace
+    source_headers: int = 0  # pieces of that text that begin as a source does
 
 
 Reader = Callable[[str], Texts]
@@ -120,6 +177,80 @@ def _judgement(raw: object) -> tuple[tuple[str, ...], str]:
     return tuple(str(c) for c in claims), reason
 
 
+def sources_of(material: str) -> tuple[SourceText, ...]:
+    """The sources in the text a faithfulness judge was given. The heading that counts is
+    the first one after the answer's heading that a first source follows (an answer, or a
+    source's own text, could quote the heading). Sources are numbered in order, so a piece
+    is a new source only when it begins with the next number and its second line is the
+    note in parentheses; anything else belongs to the source before it (a source's own text
+    may hold a rule, or a line that looks like a marker). A source's text is kept as found."""
+    start = _sources_start(material)
+    if start < 0:
+        return ()
+    found: list[SourceText] = []
+    for piece in material[start:].split("\n\n---\n\n"):
+        first, _, rest = piece.partition("\n")
+        match = _SOURCE.fullmatch(first)
+        second = rest.partition("\n")[0]
+        expected = match is not None and match[1] == f"S{len(found) + 1}"
+        if not (expected and second.startswith("(") and second.endswith(")")):
+            match = None
+        if match is None:
+            if found:
+                last = found[-1]
+                found[-1] = SourceText(
+                    last.marker, last.title, last.note, f"{last.text}\n\n---\n\n{piece}"
+                )
+            continue
+        note, _, text = rest.partition("\n")
+        found.append(SourceText(match[1], match[2].strip(), note[1:-1], text))
+    return tuple(found)
+
+
+def _header(piece: str) -> str | None:
+    """The marker of a piece that begins as a source does ("[S2] title", then its note)."""
+    first, _, rest = piece.partition("\n")
+    match = _SOURCE.fullmatch(first)
+    second = rest.partition("\n")[0]
+    return match[1] if match and second.startswith("(") and second.endswith(")") else None
+
+
+def _sources_start(material: str) -> int:
+    """Where the sources begin in a judge's material; -1 if nowhere."""
+    at = material.rfind(ANSWER_HEADING)
+    at = material.find(SOURCES_HEADING, max(at, 0))
+    while at >= 0:
+        start = at + len(SOURCES_HEADING)
+        if _header(material[start:].split("\n\n---\n\n", 1)[0]) == "S1":
+            return start
+        at = material.find(SOURCES_HEADING, start)
+    return -1
+
+
+def headers_in(material: str) -> int:
+    """How many pieces of the sources begin as a source does: more than `sources_of`
+    returns means some were read as part of the source before them."""
+    start = _sources_start(material)
+    if start < 0:
+        return 0
+    return sum(_header(piece) is not None for piece in material[start:].split("\n\n---\n\n"))
+
+
+def _judges_material(observations: list[dict]) -> str:
+    """The text the judges were given, from a judge's model call in the trace; "" if the
+    trace holds none."""
+    for observation in observations:
+        if observation.get("name") != "judge":
+            continue
+        value = _value(observation.get("input"))
+        messages = value.get("messages") if isinstance(value, dict) else None
+        if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+            content = messages[0].get("content")
+            if isinstance(content, str) and content:
+                return content
+    return ""
+
+
 def texts(observations: list[dict]) -> Texts:
     """The words of one case from its trace's steps (their names are tracing's)."""
     named: dict[str, dict] = {}
@@ -129,7 +260,11 @@ def texts(observations: list[dict]) -> Texts:
     question, answer = _value(answer_step.get("input")), _value(answer_step.get("output"))
     deployed = _judgement(named.get("live_judge", {}).get("output"))
     shadow = _judgement(named.get("shadow_judge", {}).get("output"))
+    material = _judges_material(observations)
     found = Texts(
+        sources=sources_of(material),
+        source_headers=headers_in(material),
+        context_hash=hashlib.sha256(material.encode("utf-8")).hexdigest() if material else "",
         question=question if isinstance(question, str) else "",
         answer=answer if isinstance(answer, str) else "",
         deployed_claims=deployed[0],
@@ -211,7 +346,76 @@ def _verdict(faithful: bool | None) -> str:
     return "?" if faithful is None else ("faithful" if faithful else "NOT faithful")
 
 
-def _case(number: int, row: Row, read: Reader | None) -> list[str]:
+def _sources(row: Row, found: Texts) -> list[str]:
+    """The sources of this answer as the judges were given them: those the answer cites or
+    a judge names in full, the others folded away (still complete). Never reconstructed:
+    without them, said so."""
+    lines = ["**Sources, as the judges were given them**", ""]
+    matches = found.context_hash == row.context_hash
+    if not found.context_hash:
+        return [
+            *lines,
+            "Unavailable: the trace does not hold the source context (not reconstructed).",
+            "",
+        ]
+    if not found.sources:
+        hashed = (
+            "it matches the recorded hash" if matches else "it does not match the recorded hash"
+        )
+        return [
+            *lines,
+            f"Unavailable: the trace holds the text the judges were given ({hashed}), but no"
+            " sources could be read out of it (not reconstructed). Open the trace to read it.",
+            "",
+        ]
+    count = f"{len(found.sources)} source" + ("" if len(found.sources) == 1 else "s")
+    if matches:
+        lines.append(
+            f"{count}, from the text both judges were given (it matches"
+            f" the hash recorded for this answer, `{row.context_hash[:12]}`)."
+        )
+    else:
+        lines.append(
+            f"{count} from the trace. **Their hash does not match the one"
+            " recorded for this answer**: treat them as possibly not what the judges saw."
+        )
+    if found.source_headers > len(found.sources):
+        lines.append(
+            f"**{found.source_headers} pieces of that text begin as a source does**: some"
+            " sources may be printed inside the one before them."
+        )
+    lines += [
+        "A ruling's passage is printed as the judges read it. With ruling notes on, the"
+        " answer model's copy also carried editorial notes on which part of the ruling it"
+        " is; they are not shown here.",
+        "",
+    ]
+    said = " ".join(
+        [found.deployed_reason, found.shadow_reason]
+        + list(found.deployed_claims)
+        + list(found.shadow_claims)
+    )
+    named = cited_markers(found.answer) | named_markers(said)
+    for source in found.sources:
+        head = f"[{source.marker}] {source.title}" + (f" ({source.note})" if source.note else "")
+        quoted = "\n".join(f"> {line}" if line else ">" for line in source.text.splitlines())
+        if source.marker in named:
+            lines += [f"**{_EMPHASIS.sub(_escaped, head)}**", "", quoted, ""]
+        else:
+            lines += [
+                "<details>",
+                f"<summary>{html.escape(head)} (no marker for it in the answer or in the"
+                " judges' words)</summary>",
+                "",
+                quoted,
+                "",
+                "</details>",
+                "",
+            ]
+    return lines
+
+
+def _case(number: int, row: Row, read: Reader | None, with_sources: bool = True) -> list[str]:
     lines = [
         f"### {number}. trace `{row.trace_id}` ({row.at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)",
         "",
@@ -239,6 +443,8 @@ def _case(number: int, row: Row, read: Reader | None) -> list[str]:
     same = same_claim(found.deployed_claims, found.shadow_claims)
     if same is not None:
         lines += [f"Both quoted a claim in common: **{'yes' if same else 'no'}**", ""]
+    if with_sources:
+        lines += _sources(row, found)
     lines += [
         "Review: [ ] faithful  [ ] not faithful. The unsupported claim, if any, was named"
         " by: [ ] deployed  [ ] shadow  [ ] neither",
@@ -256,6 +462,7 @@ def report(
     seed: int = 0,
     read: Reader | None = None,
     skips: dict[str, int] | None = None,
+    sources: bool = True,
 ) -> list[str]:
     """The review as Markdown lines. `read` fetches a case's words; None: numbers only."""
     s = Summary(rows)
@@ -322,5 +529,5 @@ def report(
             lines += ["None.", ""]
         for row in found:
             number += 1
-            lines += _case(number, row, read)
+            lines += _case(number, row, read, sources)
     return lines
