@@ -17,6 +17,7 @@ can repeat an email address, and does not belong in a log or on a page.
 
 from __future__ import annotations
 
+import hmac
 import json
 import ssl
 import time
@@ -45,6 +46,7 @@ UNVERIFIED = "the email address is not verified"
 CONFIRM = "sign in with the email link first"  # the provider will not link an unverified address
 UNREACHABLE = "the identity provider could not be reached"
 BAD_TOKEN = "the identity token was not accepted"  # noqa: S105
+NOT_ADMITTED = "registration is not open yet"  # refused before the provider made an account
 
 
 class IdentityError(Exception):
@@ -92,11 +94,11 @@ class IdentityPlatform:
         fetch: Fetch = _fetch,
         now: Callable[[], float] = time.time,
     ) -> None:
-        if not project_id or not api_key or not public_url.startswith("https://"):
-            raise ValueError("accounts need a project id, an API key and an https public URL")
+        if not project_id or not api_key:
+            raise ValueError("accounts need a project id and an API key")
         self.project_id = project_id
         self.issuer = ISSUER.format(project=project_id)
-        self.public_url = public_url.rstrip("/")
+        self.public_url = site_origin(public_url)
         self._api_key = api_key
         self._google_id = google_client_id
         self._google_secret = google_client_secret
@@ -145,9 +147,18 @@ class IdentityPlatform:
         }
         return f"{GOOGLE_AUTHORIZE}?{urllib.parse.urlencode(query)}"
 
-    def finish_google(self, code: str, verifier: str) -> Identity:
+    def finish_google(
+        self,
+        code: str,
+        verifier: str,
+        nonce: str,
+        admit: Callable[[str], bool] | None = None,
+    ) -> Identity:
         """Exchange Google's code (with the verifier only this server knows) for Google's
-        token, and that for the provider's."""
+        token, and that for the provider's. `nonce`: the value sent with the request this
+        answers, which Google's token must repeat. `admit`: asked with the address before
+        the provider is told of the person, so that someone who may not register is not
+        given an account there either."""
         form = urllib.parse.urlencode(
             {
                 "code": code,
@@ -162,6 +173,18 @@ class IdentityPlatform:
         google_token = str(google.get("id_token") or "")
         if not google_token:
             raise IdentityError(REFUSED)
+        # Read, not verified: it came straight from Google over TLS, and the provider
+        # verifies it next. What is checked here is that it answers OUR request.
+        try:
+            import jwt
+
+            said = jwt.decode(google_token, options={"verify_signature": False})
+        except Exception:
+            raise IdentityError(REFUSED) from None
+        if not hmac.compare_digest(str(said.get("nonce") or "").encode(), nonce.encode()):
+            raise IdentityError(REFUSED)
+        if admit is not None and not admit(str(said.get("email") or "").strip().lower()):
+            raise IdentityError(NOT_ADMITTED)
         reply = self._toolkit(
             "accounts:signInWithIdp",
             {
@@ -260,6 +283,20 @@ class IdentityPlatform:
             raise
         except Exception:  # a timeout, a dropped connection, no route
             raise IdentityError(UNREACHABLE) from None
+
+
+def site_origin(public_url: str) -> str:
+    """The site's origin as a browser states it (`https://host`, lower case, no path, no
+    default port), from the configured address; anything else stops the start, because
+    requests are compared with it letter for letter and a near miss would refuse them all."""
+    parts = urllib.parse.urlsplit(public_url.strip())
+    bare = not (parts.path.strip("/") or parts.query or parts.fragment or parts.username)
+    if parts.scheme != "https" or not parts.hostname or not bare or parts.port == 443:
+        raise ValueError(
+            "AUTH_PUBLIC_URL must be the site's https address alone, like https://example.org"
+        )
+    port = f":{parts.port}" if parts.port else ""
+    return f"https://{parts.hostname.lower()}{port}"
 
 
 def _max_age(headers: dict[str, str]) -> float:

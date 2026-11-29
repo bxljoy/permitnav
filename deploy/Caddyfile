@@ -16,11 +16,15 @@
 	# the moment and address of the request that stored it would undo that.
 	@feedback path /feedback /feedback/*
 	log_skip @feedback
+	# The link in a sign-in email and Google's way back carry a one-time code in their
+	# address: a log line with it could be used to sign in as that person.
+	@sign_in_codes path /auth/email/finish /auth/google/callback
+	log_skip @sign_in_codes
 	# A failed request (the API restarting, a body too large) would otherwise be written to
 	# the error log with its address, whatever log_skip says: answer it here instead, and
 	# keep the cause in the access log line of every path but the feedback ones.
 	handle_errors {
-		@feedback_failed path /feedback /feedback/*
+		@feedback_failed path /feedback /feedback/* /auth/email/finish /auth/google/callback
 		log_skip @feedback_failed
 		log_append error {err.message}
 		respond "{err.status_code} {err.status_text}" {err.status_code}

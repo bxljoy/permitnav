@@ -44,7 +44,8 @@ def unseal(
     if not value or value.count(".") != 1:
         return None
     body, signature = value.split(".")
-    if not hmac.compare_digest(signature, _sign(secret, purpose, body)):
+    # As bytes: comparing text raises on a character outside ASCII, and this text is a client's.
+    if not hmac.compare_digest(signature.encode(), _sign(secret, purpose, body).encode()):
         return None
     try:
         payload = json.loads(_unb64(body))
