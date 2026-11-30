@@ -39,8 +39,9 @@ function Download({ doing }: { doing: Doing }) {
       <h2>A copy of your data</h2>
       <p>
         Everything in PermitNav's database about you, as one file: your account, your conversations with their
-        answers, the sources each answer quoted and the result of its automatic check, and how many questions you
-        asked each day. The file is in JSON, a format other programs can read.
+        answers, the sources each answer quoted and the result of its automatic check, how many questions you asked
+        each day, and when the operator read any of your conversations and for which purpose. The file is in JSON, a
+        format other programs can read.
       </p>
       <p className="muted">
         Not in it: the full text of the laws and web pages an answer was built from (it is public, and named in the
@@ -162,6 +163,7 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
+        {conversations && <li>If the operator read one of your conversations, the record of that reading (which conversation, when and why): one year.</li>}
       </ul>
       <h3>Not removed</h3>
       <ul>

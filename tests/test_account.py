@@ -272,10 +272,18 @@ def test_the_operator_exports_and_deletes_by_address_for_a_person_who_cannot_sig
 
     def run(action: str, email: str, **more) -> int:
         given = {"action": action, "email": email, "role": None, "out": None, "yes": True}
+        given |= {"reason": "she wrote in on 30 November asking for it", "operator": "the-operator"}
         return cli.cmd_users(argparse.Namespace(**{**given, **more}))
 
     out = tmp_path / "copy.json"
+    # A copy holds her conversations: not made without a reason and a name, and on record.
+    assert run("export", ANNA, out=str(out), reason=None) == 1
+    assert run("export", ANNA, out=str(out), operator="") == 1
+    assert not out.exists() and count(corpus, "content_access") == 0
     assert run("export", " Anna@Example.org ", out=str(out)) == 0
+    assert rows(corpus, "SELECT actor, command, purpose FROM content_access") == [
+        ("the-operator", "copy for the person", "request")
+    ]
     copy = json.loads(out.read_text(encoding="utf-8"))
     assert copy["account"]["email"] == ANNA and len(copy["conversations"]) == 1
     assert stat.S_IMODE(out.stat().st_mode) == 0o600  # a person's questions: the owner's alone
