@@ -2371,3 +2371,34 @@ The maintainer's account has the ordinary role. The maintainer's role (text trac
 **Tested:** every way of deleting reaches the list, and the list holds ids and times only; a copy of the database made before a conversation's and an account's deletion, with the list applied, holds neither, and the other person's data and session are untouched; a service started over such a copy has removed them before its first request is answered; with the list unreachable at the start no account is served, a token still is, and accounts are served again once it has been applied; a refused list stops the start; what replay removes is written afresh; entries are refreshed until 45 days and not after; unreadable entries are skipped and reported; more than one object's worth is written whole; the bucket is written with the machine's credential, add-only, and its error messages are our own words.
 
 **The restore procedure** (infra/README.md): hold the deploy lock and stop the backup timer and the API; check the setting; empty the database and restore the dump into it in one transaction; empty `user_session`; look at any account marked for deletion; start the API; read the log line that says what the list removed; answer the question about the list's end that a restore normally raises; start the timer again; remove the dump. Emptied first, because `pg_restore --clean` leaves tables the backup does not have; in one transaction, so that a service started by mistake finds the old database or the restored one, never half of each.
+
+
+### The restore drill on the production server (2026-12-01)
+
+Done once the list was configured, on a scratch database beside the live one, so that the protection was not called active on tests alone.
+
+1. A throwaway account (an example.org address, signed in with a link made by the admin API, so no mail) asked one question. `pg_dump` of the live database, in the format the nightly backup uses: 2 accounts, 3 conversations.
+2. The throwaway account deleted itself from the site. Its deletion was in the bucket, in a new object, within seconds.
+3. The dump was restored into `permitnav_drill` the way the procedure says (emptied database, one transaction). Before anything was applied, `permitnav review show` on the restored conversation answered "the deletion list has not been applied to this database", and `deletions status` showed one new object with two deletions.
+4. `permitnav deletions replay`: "1 new objects with 2 deletions; removed again: 1 conversations, 1 accounts". The other account and its conversations were untouched. Run twice more: nothing new, nothing removed.
+5. On a fresh restore of the same dump, with the setting pointed at a mistyped prefix of the real bucket: one open question (`absent:`, naming the object the database knew), the tools closed, nothing applied. At a bucket that does not exist: "the deletion list was not read (HTTP 404)". Back at the right place: the question closed by itself and the list was applied.
+6. The scratch database and the dump were removed.
+
+What this did not exercise in production, and rests on the tests: the service's own closing of accounts (every signed-in request answering 503) and its refusal to start on a wrong setting. Doing that for real would mean breaking the live site on purpose.
+
+### How long Langfuse keeps its records (2026-12-01)
+
+**What was found.** Langfuse's free plan never deletes: it stops showing records after 30 days, and past that they cannot even be listed, so they cannot be deleted either. "Viewable for 30 days" was true and was not a retention. The notice said so plainly once this was understood; this is the rule that replaces it (the maintainer's decision).
+
+**The rule** (`permitnav.retention`).
+- *By age.* Every record of the production site older than 21 days is deleted, every night (`permitnav traces prune`, in the nightly job before the refresh, so that a failing refresh does not skip it). Records are found by listing observations a day at a time from 29 days back to 21; the nine days between the rule and the limit of listing are the margin for nights it did not run, and a failure is reported as an error, which raises the refresh's alert.
+- *With the answer.* A stored answer names its record (`message.trace_id`), which is the one thing that ties a record to a person. When an answer is deleted, by whatever path, a trigger (migration 017) puts its trace id on a list in the same transaction, and the service works the list off at its next ten-minute round (and the nightly job does too). A trigger, so that no way of deleting an answer, present or future, can leave it out: one conversation, all of them, the account, an unfinished deletion completed by the service, the list of deletions applied after a restore.
+- *Never the kept ones.* The 33 records of the shadow-judge comparison of 28 November 2026 (`judge_shadow`) are evaluation material: the maintainer's own questions, asked for that purpose, with their text. They are exempt from both rules, and if that table cannot be read nothing is deleted at all. They were also copied out in full before any deletion ran (`private/langfuse/shadow-judge-2026-11-28/`, not in the repository), because on this plan they stop being listable on 28 December whatever is decided.
+- *Not touched.* Records of anything but the production site: evaluation runs on the golden set, made from a developer's machine. They hold no person's questions.
+
+**What it rests on, checked against the real service on 2026-12-01:** observations can be listed by start time with `fields=core,basic` (which gives each one's trace and environment), a thousand a page; the plan allows thirty requests a minute, so the job paces itself and waits when told to; deleting takes a list of trace ids and is carried out by Langfuse some minutes later (one throwaway test record was deleted with this code and watched until it was gone).
+
+**The notice** now says: deleted by us, 21 days, a deleted answer's record within about ten minutes (asked) and a quarter of an hour (done), and what is not deleted. Updated in the same change, to be true from its deployment.
+
+**Still the maintainer's to decide:** the maintainer's token and role record the operator's own questions at Langfuse in full text, which is what the 33 kept records are. Whether that is still needed now that answers can be read from PostgreSQL through the review tool is a separate change; it is not touched here.
+\n

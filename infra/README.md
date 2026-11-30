@@ -146,6 +146,12 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   and `log` still list ids and times). Start the backup timer again only
   after that line. By hand, with the API stopped:
   `sudo $C run --rm api sh -c "permitnav migrate && permitnav deletions replay"`.
+- **Langfuse's records** are removed by rule, not kept: the site's own after 21 days, every
+  night (the refresh logs "TRACES PRUNED: ..."; an error there means they were not, and they
+  can only be found for 30 days), and a deleted answer's record within about ten minutes.
+  `sudo $C exec api permitnav traces status` says how many wait and how many are kept as
+  evaluation material; `permitnav traces prune --dry-run` says what a run would delete. The
+  records of the shadow-judge comparison (`judge_shadow`) are never deleted.
 - **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
   every deletion of a conversation or an account is also written there, as an id and a time,
   so that a restore does not bring it back. `permitnav deletions status` says how many are

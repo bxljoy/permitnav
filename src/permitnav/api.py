@@ -59,6 +59,8 @@ from permitnav.feedback import (
     quiet_access_log,
 )
 from permitnav.quota import Quota
+from permitnav.retention import Retention, RetentionError
+from permitnav.retention import from_environment as retention_from_environment
 from permitnav.review import Review
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
@@ -458,6 +460,7 @@ def create_app(
     quota: Quota | None = None,
     account: Account | None = None,
     ledger: ledgers.Ledger | None = None,
+    keeper: Retention | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -470,7 +473,9 @@ def create_app(
     `account`: a person's copy of their data and the deletion of their account
     (permitnav.account); made over the accounts' own database when not given. `ledger`:
     the list of deletions kept outside the database (permitnav.ledger); with accounts from
-    the environment it is from the environment too (DELETION_LEDGER)."""
+    the environment it is from the environment too (DELETION_LEDGER). `keeper`: removes
+    Langfuse's records of deleted answers (permitnav.retention); likewise from the
+    environment (the Langfuse keys) when accounts are."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
     ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
@@ -485,6 +490,8 @@ def create_app(
         raise RuntimeError("conversations are kept for accounts: there are none")
     if ours and auth is not None and ledger is None:
         ledger = ledgers.from_environment(auth.accounts.connect)
+    if ours and auth is not None and keeper is None:
+        keeper = retention_from_environment(auth.accounts.connect)
     if auth is not None and ledger is not None:
         # Closed until the list has been applied, from the first moment: an app whose
         # start-up never ran (mounted inside another, or under a server that skips it)
@@ -634,6 +641,16 @@ def create_app(
         except Exception as error:
             log.error("unfinished deletions not looked for: %s", type(error).__name__)
         listed()
+        if keeper is not None:
+            # Langfuse's records of answers that were deleted here go too, within these
+            # ten minutes; what cannot be removed now stays on the list for the next round.
+            try:
+                gone = keeper.flush()
+                if gone:
+                    log.warning("records of %d deleted answers removed at Langfuse", gone)
+            except Exception as error:
+                said = str(error) if isinstance(error, RetentionError) else type(error).__name__
+                log.error("records of deleted answers not removed at Langfuse yet: %s", said)
         try:
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)

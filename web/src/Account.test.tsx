@@ -42,7 +42,8 @@ describe("the account page", () => {
       "the record of that reading (which conversation, when and why): one year",
       "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",
-      "Technical records of each question",
+      "Technical records of each question at Langfuse",
+      "those of your saved answers are deleted within minutes, any others after 21 days.",
       "A note that an account was deleted (an identifier and the time)",
     ]) {
       expect(words).toContain(said);

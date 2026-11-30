@@ -12,9 +12,22 @@ import psycopg
 import pytest
 
 from permitnav.account import Account
+from permitnav.api import create_app
 from permitnav.conversations import Conversations
 from permitnav.retention import KEEP_DAYS, Langfuse, Retention, RetentionError
-from tests.test_conversations import BERIT, FOLLOW_ON, QUESTION, answered, count, person, rows
+from tests.test_account import machine
+from tests.test_api import TOKEN
+from tests.test_auth import ANNA
+from tests.test_conversations import (
+    BERIT,
+    FOLLOW_ON,
+    QUESTION,
+    Site,
+    answered,
+    count,
+    person,
+    rows,
+)
 
 pytestmark = pytest.mark.db
 
@@ -178,3 +191,29 @@ def test_a_deleted_answers_record_goes_with_it_whichever_way_it_was_deleted(corp
     assert keeper.flush() == 1  # 'long-ago' is asked for once more, then dropped either way
     assert kept not in cloud.deleted and len(cloud.deleted) == before + 1
     assert count(corpus, "trace_removal") == 0
+
+
+def test_the_service_itself_removes_a_deleted_answers_record_at_its_next_round(
+    corpus: str, caplog
+) -> None:
+    """Not at night only: the service works the list off every ten minutes, and a Langfuse
+    that is away costs nothing but the wait."""
+    site = Site(corpus)
+    machine(site.provider)
+    cloud = Cloud()
+    site.app = create_app(
+        site.service, token=TOKEN, auth=site.auth, store=site.store, keeper=retention(corpus, cloud)
+    )
+    with site.browser(ANNA) as anna:
+        asked = anna.post("/ask", json={"question": QUESTION}).json()
+        assert asked["trace_id"]
+        assert anna.post("/account/delete", json={"confirm": ANNA}).status_code == 200
+        assert rows(corpus, "SELECT trace_id FROM trace_removal") == [(asked["trace_id"],)]
+        cloud.fail = 503
+        site.app.state.housekeeping()
+        assert count(corpus, "trace_removal") == 1 and cloud.deleted == []
+        assert "not removed at Langfuse yet: Langfuse answered HTTP 503" in caplog.text
+        cloud.fail = None
+        site.app.state.housekeeping()
+    assert cloud.deleted == [asked["trace_id"]] and count(corpus, "trace_removal") == 0
+    assert "records of 1 deleted answers removed at Langfuse" in caplog.text

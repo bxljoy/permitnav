@@ -163,12 +163,16 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
+        <li>
+          Technical records of each question at Langfuse (timings, cost, which passages were found; no text and
+          nothing that says whose they were):{" "}
+          {conversations ? "those of your saved answers are deleted within minutes, any others after 21 days." : "21 days."}
+        </li>
         {conversations && <li>If the operator read one of your conversations, the record of that reading (which conversation, when and why): one year.</li>}
       </ul>
       <h3>Not removed</h3>
       <ul>
         <li>Answers you saved for review: they are stored without your account. Withdraw them first, from the answer, if you want them gone.</li>
-        <li>Technical records of each question (timings, cost, which passages were found): they hold no text and nothing that says whose they were.</li>
         <li>A note that an account was deleted (an identifier and the time), and the public legal text answers were built from.</li>
       </ul>
       <form className="account-delete" onSubmit={remove}>

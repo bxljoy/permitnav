@@ -12,7 +12,7 @@ import { authConfig, type Operator } from "./api";
  * "the server did not say": the page must not report as missing what it has not been told. */
 export type Told = "loading" | "failed" | { operator: Operator | null; conversations: boolean; replayed?: boolean };
 
-export const UPDATED = "30 November 2026";
+export const UPDATED = "1 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -237,8 +237,12 @@ export function Privacy({ told }: { told: Told }) {
             what a question was about), what kind of answer it was, the result of the automatic check, a made-up label
             that groups the questions of one conversation, and your click on "Helpful?". No question or answer text,
             and no email address; the one exception is what the operator asks from their own maintainer account or
-            token, which is recorded in full. On our plan we can view these records for 30 days. Langfuse does not
-            delete them after that, and we do not remove them ourselves yet.
+            token, which is recorded in full. Langfuse does not remove these records by itself, so we delete them: every
+            night, those of this site that are more than 21 days old.{" "}
+            {kept &&
+              "When you delete an answer, its record is asked to be deleted within about ten minutes, which Langfuse then carries out, usually within a quarter of an hour. "}
+            Not deleted: the records of one test of the automatic check, made in November 2026 from the operator's
+            own questions, and records of test runs on made-up questions, which are nobody's.
           </li>
         </ul>
         <p>Nobody else receives your data, unless a law obliges us to hand something over.</p>
@@ -320,6 +324,11 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>Google's own records of sign-ins:</strong> for a time that is Google's to decide.
           </li>
+          <li>
+            <strong>The technical records at Langfuse:</strong>{" "}
+            {kept ? "21 days; the record of an answer you delete goes with it, within minutes." : "21 days."} They hold
+            no text and nothing that says whose they were.
+          </li>
           {kept && (
             <li>
               <strong>The record of a reading by the operator</strong>, if one of your conversations was read: one
@@ -380,10 +389,6 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>Answers you saved for review:</strong> they are stored without your account, so deleting it does
             not find them. Withdraw them first, from the answer, if you want them gone.
-          </li>
-          <li>
-            <strong>The technical records at Langfuse:</strong> they hold no text and nothing that says whose they
-            were, and as said above we do not remove them yet.
           </li>
         </ul>
 

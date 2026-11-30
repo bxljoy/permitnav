@@ -1482,6 +1482,7 @@ def cmd_deletions(args: argparse.Namespace) -> int:
     except Exception as error:  # an older database without the columns, the database away
         print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
         return 1
+    return 0
 
 
 def cmd_traces(args: argparse.Namespace) -> int:
