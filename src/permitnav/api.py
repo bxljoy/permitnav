@@ -41,7 +41,7 @@ from pydantic import (
 
 from permitnav import conversations, tracing
 from permitnav import quota as quotas
-from permitnav.account import Account, Unfinished
+from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
 from permitnav.auth.identity import IdentityError
@@ -85,6 +85,10 @@ NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. 
 NOT_FINISHED = (
     "Deleting your account did not finish. It will be completed automatically;"
     " you do not need to ask again."
+)
+DELETION_UNKNOWN = (
+    "We could not tell whether your account was deleted. Look again in a few minutes:"
+    " if you are signed out, it was."
 )
 FINISH_EVERY_S = 600.0  # how often deletions that did not finish are looked for
 EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later."
@@ -408,7 +412,9 @@ def _request_span(http: Request) -> Span | None:
 
 
 def _every(stop: threading.Event, run: Callable[[], None], seconds: float = FINISH_EVERY_S) -> None:
-    """Run something every so often until told to stop (a daemon thread's whole life)."""
+    """Run something now and then every so often until told to stop (a daemon thread's
+    whole life)."""
+    run()
     while not stop.wait(seconds):
         run()
 
@@ -456,15 +462,23 @@ def create_app(
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
 
-    def finish_deletions() -> None:
+    def housekeeping() -> None:
+        """What must happen whether or not anybody is using the site: deletions that did
+        not finish are completed, and counts of questions older than they are kept go."""
         assert auth is not None and account is not None
         try:
-            done, waiting = account.finish_pending(auth.identity.delete_account)
+            done, waiting = account.finish_pending(
+                auth.identity.delete_account, prepare=auth.identity.prepare_removal
+            )
+            if done or waiting:
+                log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
         except Exception as error:
             log.error("unfinished deletions not looked for: %s", type(error).__name__)
-            return
-        if done or waiting:
-            log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
+        try:
+            with auth.accounts.connect() as conn:
+                quotas.sweep(conn)
+        except Exception as error:
+            log.error("old usage not removed: %s", type(error).__name__)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -517,10 +531,11 @@ def create_app(
         stop = threading.Event()
         if auth is not None and account is not None:
             # Deletions that were asked for and did not finish (the process stopped, or
-            # the sign-in service gave no answer): completed now, and looked for again
-            # every so often, so that none waits for the person to come back.
-            finish_deletions()
-            threading.Thread(target=_every, args=(stop, finish_deletions), daemon=True).start()
+            # the sign-in service gave no answer): completed as the service starts, and
+            # looked for again every so often, so that none waits for the person to come
+            # back. On a thread of its own: a sign-in service that does not answer must
+            # not hold up the start.
+            threading.Thread(target=_every, args=(stop, housekeeping), daemon=True).start()
         yield
         stop.set()
         try:
@@ -653,9 +668,11 @@ def create_app(
 
     if auth is not None and account is not None:
 
-        @app.get("/account/export", dependencies=[Depends(authorised)])
+        @app.post("/account/export", dependencies=[Depends(authorised)])
         def export_account(http: Request) -> StreamingResponse:
-            """A copy of everything kept about the signed-in person, as a file."""
+            """A copy of everything kept about the signed-in person, as a file. A POST, so
+            that it comes only from our own pages: a link on another site must not be able
+            to make a signed-in browser save a person's whole history to its disk."""
             user = person(http)
             if not exports.allow(str(user.id)):
                 raise HTTPException(status_code=429, detail=EXPORT_TOO_OFTEN)
@@ -686,7 +703,15 @@ def create_app(
             if given.confirm.strip().lower() != user.email.strip().lower():
                 raise HTTPException(status_code=400, detail=WRONG_CONFIRMATION)
             try:
+                # The server's credential first: without it nothing can be asked of the
+                # sign-in service, and nothing has been touched yet.
+                auth.identity.prepare_removal()
                 account.delete(user.id, auth.identity.delete_account)
+            except Unsure as error:
+                # Not known whether the request was even written down: neither "deleted"
+                # nor "nothing was deleted" may be said.
+                log.error("account deletion: not known whether it was recorded: %s", error)
+                raise HTTPException(status_code=503, detail=DELETION_UNKNOWN) from None
             except Unfinished as error:
                 # Asked for and not complete (no answer from the sign-in service, or it
                 # removed its account and the commit here failed): the account is marked,

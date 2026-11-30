@@ -125,7 +125,7 @@ describe("the privacy notice", () => {
     expect(words).toContain("Langfuse does not delete them after that");
     expect(words).not.toMatch(/(deleted|removed|gone) after 30 days/i);
     // The logs have no removal time: the notice says that, not a number.
-    expect(words).toContain("each file is removed when it is 30 days old");
+    expect(words).toContain("each is removed within 30 days");
     expect(words).not.toContain("not yet removed after a fixed time");
     // The server's log holds more than an address: the browser's description of itself too.
     expect(words).toContain("what your browser says about itself");
@@ -159,7 +159,7 @@ describe("the privacy notice", () => {
     expect(words).toContain("either both are removed or neither is");
     expect(words).toContain("where it was left half done our server completes it by itself");
     expect(words).toContain("The count of your questions per day: 35 days");
-    expect(words).toContain("The web server's log: 30 days");
+    expect(words).toContain("The web server's log: at most 30 days");
     expect(words).toContain("A note that something was deleted: an identifier and the time, with no content and no address");
     expect(words).toContain("Public legal text: the passages of law and of Migrationsverket's pages");
     expect(words).toContain("are public, and say nothing about you");
@@ -210,7 +210,8 @@ describe("the privacy notice", () => {
     expect(words).toContain("Deleting your account is under Account when you are signed in");
     expect(words).toContain("Your account at Google's sign-in service, which holds your email address, is removed in the same step");
     expect(words).toContain("for a time that is Google's to decide");
-    expect(words).toContain("Everything we keep about you can be downloaded as one file, under Account");
+    expect(words).toContain("Everything in our database about you can be downloaded as one file, under Account");
+    expect(words).toContain("It does not hold the records kept outside the database");
     expect(words).toContain("If you cannot sign in, write to privacy@example.org");
     expect(html).toContain('<a href="/account">Account</a>');
     expect(words).not.toContain("cannot do either for you yet");

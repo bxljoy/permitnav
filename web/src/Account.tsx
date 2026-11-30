@@ -9,7 +9,7 @@ import { forgetAccount, saveTurns } from "./conversation";
 import { clearReports, loadReports } from "./feedback";
 
 /** What the page knows of who is signed in. "loading" and "failed" are not "nobody". */
-export type Who = "loading" | "failed" | "signed-out" | { email: string; conversations: boolean; open: boolean };
+export type Who = "loading" | "failed" | "signed-out" | "perhaps-deleted" | { email: string; conversations: boolean; open: boolean };
 
 /** What the page can ask of the server; given as a prop so that it can be shown without one. */
 export interface Doing {
@@ -38,13 +38,15 @@ function Download({ doing }: { doing: Doing }) {
     <section>
       <h2>A copy of your data</h2>
       <p>
-        Everything PermitNav keeps about you, as one file: your account, your conversations with their answers, the
-        sources each answer quoted and the result of its automatic check, and how many questions you asked each day.
-        The file is in JSON, a format other programs can read.
+        Everything in PermitNav's database about you, as one file: your account, your conversations with their
+        answers, the sources each answer quoted and the result of its automatic check, and how many questions you
+        asked each day. The file is in JSON, a format other programs can read.
       </p>
       <p className="muted">
         Not in it: the full text of the laws and web pages an answer was built from (it is public, and named in the
-        file), and answers you saved for review, which are stored without your account.
+        file); answers you saved for review, which are stored without your account; and records kept outside the
+        database, which are not filed under your account: the web server's log and the technical records of each
+        question.
       </p>
       <p>
         <button type="button" className="primary" onClick={fetchIt} disabled={state === "busy"}>
@@ -111,7 +113,7 @@ export function DeleteConversations({ doing, reports, start = "idle" }: { doing:
   );
 }
 
-function DeleteAccount({ email, conversations, open, doing, onDeleted }: { email: string; conversations: boolean; open: boolean; doing: Doing; onDeleted: () => void }) {
+function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps }: { email: string; conversations: boolean; open: boolean; doing: Doing; onDeleted: () => void; onPerhaps: () => void }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -126,10 +128,13 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted }: { email
       await doing.deleteAccount(typed);
       onDeleted();
     } catch (e) {
-      // Asked before without hearing back, and now there is no session: the first asking
-      // went through. The account is gone, and nothing of it must stay in this browser.
-      if (e instanceof ApiError && e.signedOut && unsure.current) return onDeleted();
-      if (e instanceof ApiError && e.status === undefined) unsure.current = true;
+      // Asked before without learning what the server did, and now there is no session:
+      // the deletion probably went through, but a session can end for other reasons too.
+      // Said as what is known: signed out, and how to find out. Nothing here is cleared.
+      if (e instanceof ApiError && e.signedOut && unsure.current) return onPerhaps();
+      // No status: the reply was lost or said nothing of what the server did. An answer
+      // from the server itself settles it again.
+      unsure.current = e instanceof ApiError && e.status === undefined;
       setError(said(e, "Your account could not be deleted just now. Try again later."));
       setBusy(false);
     }
@@ -146,13 +151,16 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted }: { email
       <ul>
         <li>Your account here: your email address, your sign-in identifier and your signed-in browsers.</li>
         {conversations && <li>Every conversation in it, with its questions, answers and what each answer was built from.</li>}
-        <li>Your account at Google's sign-in service, which holds your email address. Both are removed, or neither is.</li>
+        <li>
+          Your account at Google's sign-in service, which holds your email address. Both are removed, or neither is;
+          if that cannot be completed at once, this page says so and the server completes it by itself.
+        </li>
       </ul>
       <h3>Kept for a limited time, then removed</h3>
       <ul>
         <li>Nightly backups made before now: about 40 days.</li>
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
-        <li>The web server's log (the internet address, path and time of each request, never what you typed): 30 days.</li>
+        <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
       </ul>
       <h3>Not removed</h3>
@@ -181,7 +189,7 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted }: { email
   );
 }
 
-export function Account({ who, doing, deleted = false, reports = false, onDeleted = () => {} }: { who: Who; doing: Doing; deleted?: boolean; reports?: boolean; onDeleted?: () => void }) {
+export function Account({ who, doing, deleted = false, reports = false, onDeleted = () => {}, onPerhaps = () => {} }: { who: Who; doing: Doing; deleted?: boolean; reports?: boolean; onDeleted?: () => void; onPerhaps?: () => void }) {
   return (
     <main className="notice account">
       <article>
@@ -205,6 +213,13 @@ export function Account({ who, doing, deleted = false, reports = false, onDelete
           </p>
         ) : who === "failed" ? (
           <p className="notice-gap">Your account could not be loaded just now. Reload the page to try again.</p>
+        ) : who === "perhaps-deleted" ? (
+          <p role="status">
+            You are signed out. The deletion you asked for probably went through, but this page did not get the
+            server's answer. <a href="/">Sign in</a> to find out: if your conversations are gone, the account was
+            deleted and signing in has made a new, empty one; if they are still there, it was not, and you can ask
+            again.
+          </p>
         ) : who === "signed-out" ? (
           <p>
             You are not signed in. <a href="/">Sign in</a> to see your account. With an access token there is no
@@ -215,7 +230,7 @@ export function Account({ who, doing, deleted = false, reports = false, onDelete
             <p className="muted">Signed in as {who.email}</p>
             <Download doing={doing} />
             {who.conversations && <DeleteConversations doing={doing} reports={reports} />}
-            <DeleteAccount email={who.email} conversations={who.conversations} open={who.open} doing={doing} onDeleted={onDeleted} />
+            <DeleteAccount email={who.email} conversations={who.conversations} open={who.open} doing={doing} onDeleted={onDeleted} onPerhaps={onPerhaps} />
             <p className="muted">
               More about what is kept and who receives it: <a href="/privacy">Privacy and terms</a>.
             </p>
@@ -271,6 +286,7 @@ export default function AccountPage() {
       doing={SERVER}
       deleted={deleted}
       reports={Object.keys(loadReports()).length > 0}
+      onPerhaps={() => setWho("perhaps-deleted")}
       onDeleted={() => {
         // The account is gone: nothing of it stays in this browser either.
         saveTurns([]);

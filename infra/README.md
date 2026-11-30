@@ -145,7 +145,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     tokens keep working beside it. Set up once, in the Google Cloud console of the project:
     1. Enable **Identity Platform**; add the providers **Email/Password with email link
        (passwordless) sign-in** and **Google**.
-    2. Settings: keep **Link accounts that use the same email**; turn on **email
+    2. Settings: keep **Link accounts that use the same email** (never switch it off: when
+       an address signs in under a new id, the account here under its old id is deleted,
+       which is only right while one address has one account there); turn on **email
        enumeration protection**; add the site's domain to **Authorized domains**.
     3. A **billing account** on the project: without one the provider sends 5 sign-in
        emails a day (25,000 with one).

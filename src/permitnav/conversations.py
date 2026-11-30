@@ -273,14 +273,20 @@ class Conversations:
             if thread.new:
                 # Not when the person has deleted all their conversations since the
                 # question was asked (or their account): what they deleted stays deleted.
-                made = conn.execute(
-                    "INSERT INTO conversation (id, user_id, title) SELECT %s, id, %s"
-                    " FROM app_user WHERE id = %s AND (conversations_deleted_at IS NULL"
-                    " OR conversations_deleted_at < coalesce(%s, now()))",
-                    (thread.id, title_of(question), thread.user_id, asked[0]),
-                ).rowcount
-                if not made:
+                # The account's row is held (shared) while this is stored, so a "delete
+                # all" at the same moment either sees this conversation and removes it, or
+                # is seen here first.
+                allowed = conn.execute(
+                    "SELECT 1 FROM app_user WHERE id = %s AND (conversations_deleted_at IS NULL"
+                    " OR conversations_deleted_at < coalesce(%s, now())) FOR SHARE",
+                    (thread.user_id, asked[0]),
+                ).fetchone()
+                if allowed is None:
                     return None
+                conn.execute(
+                    "INSERT INTO conversation (id, user_id, title) VALUES (%s, %s, %s)",
+                    (thread.id, thread.user_id, title_of(question)),
+                )
                 position = 0
             else:
                 # Locked: two questions asked at once in one conversation take their turns.

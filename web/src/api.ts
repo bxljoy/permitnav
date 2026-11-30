@@ -503,6 +503,7 @@ export async function deleteConversation(id: string): Promise<void> {
 export const WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted.";
 export const NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later.";
 export const NOT_FINISHED = "Deleting your account did not finish. It will be completed automatically; you do not need to ask again.";
+export const DELETION_UNKNOWN = "We could not tell whether your account was deleted. Look again in a few minutes: if you are signed out, it was.";
 export const EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later.";
 const NOT_SIGNED_IN = "You have been signed out. Sign in again.";
 
@@ -520,20 +521,18 @@ export async function deleteAccount(confirm: string): Promise<void> {
   if (response.ok) return;
   if (response.status === 401) throw new ApiError(NOT_SIGNED_IN, true, 401);
   if (response.status === 400 || response.status === 422) throw new ApiError(WRONG_CONFIRMATION, false, response.status);
-  // The server says which: the sign-in service refused (nothing was deleted), or the
-  // deletion may be half done (asking again finishes it).
+  // Only the server's own words are repeated: that nothing was deleted, or that the
+  // deletion is written down and will be completed. Anything else (a gateway's error while
+  // the server was restarting, a reply that cannot be read) says nothing about what the
+  // server did, and is treated like a reply that never came: no status.
   const detail = await response.json().then((body: { detail?: unknown }) => body.detail, () => null);
-  throw new ApiError(detail === NOT_FINISHED ? NOT_FINISHED : NOT_DELETED, false, response.status);
+  if (detail === NOT_DELETED || detail === NOT_FINISHED) throw new ApiError(detail, false, response.status);
+  throw new ApiError(DELETION_UNKNOWN);
 }
 
 /** The copy of everything kept about the signed-in person, and the name the server gives the file. */
 export async function exportAccount(): Promise<{ blob: Blob; name: string }> {
-  let response: Response;
-  try {
-    response = await fetch("/account/export");
-  } catch {
-    throw new ApiError("Could not reach PermitNav. Check your connection and try again.");
-  }
+  const response = await post("/account/export", {}); // a POST: only our own pages can ask
   if (response.status === 401) throw new ApiError(NOT_SIGNED_IN, true);
   if (response.status === 429) throw new ApiError(EXPORT_TOO_OFTEN);
   if (!response.ok) throw new ApiError("The copy could not be made just now. Try again in a moment.");

@@ -116,6 +116,7 @@ class IdentityPlatform:
         self._fetch = fetch
         self._now = now
         self._credential = credential or self._machine_credential
+        self._machine: tuple[str, float] = ("", 0.0)  # the machine's credential, and until when
         self._certificates: dict[str, str] = {}
         self._certificates_until = 0.0
 
@@ -299,14 +300,26 @@ class IdentityPlatform:
         # and says nothing of the person.
         raise IdentityError(f"{NOT_REMOVED} (HTTP {status})")
 
+    def prepare_removal(self) -> None:
+        """Get the server's credential for removing accounts now, before anything is
+        deleted or any database row is held: if it cannot be got, nothing has happened
+        yet (IdentityError), and when it can, removing does not wait for it."""
+        self._credential()
+
     def _machine_credential(self) -> str:
+        token, until = self._machine
+        if token and self._now() < until:
+            return token
         status, _, raw = self._call(METADATA_TOKEN, None, {"Metadata-Flavor": "Google"})
         try:
-            token = json.loads(raw).get("access_token") if status == 200 else None
-        except (ValueError, AttributeError):
-            token = None
+            reply = json.loads(raw) if status == 200 else {}
+            token = reply.get("access_token")
+            lasts = float(reply.get("expires_in", 0))
+        except (ValueError, AttributeError, TypeError):
+            token, lasts = None, 0.0
         if not isinstance(token, str) or not token:
             raise IdentityError(UNREACHABLE)
+        self._machine = (token, self._now() + max(0.0, lasts - 120.0))  # not used to its end
         return token
 
     # --- calls ---------------------------------------------------------------------------

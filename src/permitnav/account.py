@@ -68,12 +68,25 @@ class Unfinished(Exception):
     or the name of an error's type: nothing of the person."""
 
 
-def remove(conn: psycopg.Connection, user_id: uuid.UUID) -> tuple[str, str] | None:
+class Unsure(Exception):
+    """A deletion was asked for and it is not known whether it was even written down (the
+    database went away as the mark was being committed, and could not be asked again).
+    Either nothing happened, or the account is marked and will be deleted: the person must
+    be told neither."""
+
+
+def remove(
+    conn: psycopg.Connection, user_id: uuid.UUID, marked: bool = False
+) -> tuple[str, str] | None:
     """Delete an account's row and everything it owns, in the caller's transaction, and
     record that it was deleted. Returns the sign-in service's name and its id for the
-    person (needed to remove the account there); None when there is no such account."""
+    person (needed to remove the account there); None when there is no such account.
+    `marked`: only an account that is still marked for deletion once its row is held (the
+    mark may have been taken off since the caller looked)."""
+    still = " AND deletion_requested_at IS NOT NULL" if marked else ""
     row = conn.execute(
-        "SELECT issuer, subject FROM app_user WHERE id = %s FOR UPDATE", (user_id,)
+        "SELECT issuer, subject FROM app_user WHERE id = %s" + still + " FOR UPDATE",  # noqa: S608
+        (user_id,),
     ).fetchone()
     if row is None:
         return None
@@ -138,34 +151,58 @@ class Account:
         The second case is raised as `Unfinished`. No path leaves an account here that
         nothing will remove, or a deletion reported as not having happened that later
         happens."""
-        with self._connect() as conn, conn.transaction():
-            marked = conn.execute(
-                "UPDATE app_user SET deletion_requested_at = now() WHERE id = %s", (user_id,)
-            ).rowcount
-        if not marked:
-            return False
+        # The mark is this request's own moment: only the request that set a mark may take
+        # it off again, and a mark an earlier, unfinished request left is never taken off.
+        stamp = self._now()
+        try:
+            with self._connect() as conn, conn.transaction():
+                mine = conn.execute(
+                    "UPDATE app_user SET deletion_requested_at = %s WHERE id = %s"
+                    " AND deletion_requested_at IS NULL",
+                    (stamp, user_id),
+                ).rowcount
+                if not mine:
+                    there = conn.execute(
+                        "SELECT 1 FROM app_user WHERE id = %s", (user_id,)
+                    ).fetchone()
+                    if there is None:
+                        return False
+        except Exception as error:
+            # Perhaps committed, perhaps not: taken off again if it can be (then nothing
+            # happened); if not even that is known, say so.
+            if not self._unmark(user_id, stamp):
+                raise Unsure(type(error).__name__) from error
+            raise
         try:
             return self._remove(user_id, at_provider)
         except IdentityError as error:
-            if error.reason == UNCONFIRMED:
-                raise Unfinished(error.reason) from None
-            try:  # certainly not removed there: nothing is deleted, and nothing is pending
-                with self._connect() as conn, conn.transaction():
-                    conn.execute(
-                        "UPDATE app_user SET deletion_requested_at = NULL WHERE id = %s",
-                        (user_id,),
-                    )
-            except Exception:  # the mark could not be taken off: it will be finished
-                raise Unfinished(error.reason) from None
-            raise
+            # Certainly not removed there. If the mark is this request's and comes off,
+            # nothing is deleted and nothing is pending. A mark from an earlier request
+            # that did not finish stays: that deletion is still owed.
+            if error.reason != UNCONFIRMED and mine and self._unmark(user_id, stamp):
+                raise
+            raise Unfinished(error.reason) from None
         except Exception as error:
             raise Unfinished(type(error).__name__) from error
 
+    def _unmark(self, user_id: uuid.UUID, stamp: datetime) -> bool:
+        """Take this request's own mark off; False when that could not be done."""
+        try:
+            with self._connect() as conn, conn.transaction():
+                conn.execute(
+                    "UPDATE app_user SET deletion_requested_at = NULL WHERE id = %s"
+                    " AND deletion_requested_at = %s",
+                    (user_id, stamp),
+                )
+            return True
+        except Exception:
+            return False
+
     def _remove(self, user_id: uuid.UUID, at_provider: Callable[[str, str], None] | None) -> bool:
         with self._connect() as conn, conn.transaction():
-            who = remove(conn, user_id)
+            who = remove(conn, user_id, marked=True)
             if who is None:
-                return False  # removed meanwhile by another asking
+                return False  # removed meanwhile, or no longer asked for
             if at_provider is not None:
                 # Last, and inside the transaction: unless the sign-in service has removed
                 # its account, nothing above is kept.
@@ -173,12 +210,16 @@ class Account:
         return True
 
     def finish_pending(
-        self, at_provider: Callable[[str, str], None] | None = None, older_than_s: float = 120.0
+        self,
+        at_provider: Callable[[str, str], None] | None = None,
+        older_than_s: float = 120.0,
+        prepare: Callable[[], None] | None = None,
     ) -> tuple[int, int]:
         """Complete the deletions that were asked for and did not finish (see `delete`).
         Returns how many were completed and how many are still waiting (the sign-in
         service could not be asked just now: tried again at the next call). `older_than_s`
-        leaves alone a deletion that is still under way."""
+        leaves alone a deletion that is still under way. `prepare`: called once when there
+        is anything to do (the sign-in service's credential, got ahead)."""
         with self._connect() as conn:
             waiting = [
                 row[0]
@@ -189,6 +230,11 @@ class Account:
                     (older_than_s,),
                 ).fetchall()
             ]
+        if waiting and prepare is not None:
+            try:
+                prepare()  # once, before any row is held: without it none can be asked
+            except IdentityError:
+                return 0, len(waiting)
         done = 0
         for user_id in waiting:
             try:
@@ -264,7 +310,7 @@ class Account:
                     (user_id,),
                 ).fetchall()
             ],
-            "questions_per_day": self._usage(conn, email),
+            "questions_per_day": self._usage(conn, email, created),
             "not_included": list(NOT_INCLUDED),
         }
         # The head without its closing brace, then the conversations one at a time.
@@ -285,14 +331,18 @@ class Account:
             yield ("," if index else "") + "\n" + _json(one)
         yield "\n ]\n}\n"
 
-    def _usage(self, conn: psycopg.Connection, email: str) -> list[dict[str, Any]]:
+    def _usage(self, conn: psycopg.Connection, email: str, since: datetime) -> list[dict[str, Any]]:
+        """The days' counts under the address's key, from the day this account was made:
+        counts are kept by address and outlast a deleted account for 35 days, and an
+        address can change hands, so earlier days may be somebody else's."""
         if self._usage_key is None:
             return []
         return [
             {"day": day, "questions": questions}
             for day, questions in conn.execute(
-                "SELECT day, questions FROM usage_day WHERE subject_key = %s ORDER BY day",
-                (self._usage_key(email),),
+                "SELECT day, questions FROM usage_day WHERE subject_key = %s"
+                " AND day >= (%s AT TIME ZONE 'Europe/Stockholm')::date ORDER BY day",
+                (self._usage_key(email), since),
             ).fetchall()
         ]
 

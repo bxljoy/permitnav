@@ -3,9 +3,11 @@
 #
 # Every log Caddy writes can hold the address a request came from, so none is kept
 # without end (docs/DESIGN.md, "The web server's log is kept for 30 days"): each goes to a
-# file that is closed at midnight (UTC) and removed once it is 30 days old. No line is
-# older than 31 days. The files are in the `caddy_logs` volume, not in the container's own
-# log, which has no way to remove by age.
+# file that is closed at midnight (UTC) and removed 27 days after it was closed, so that
+# no line is kept past 30 days: a file holds a day's lines (two, if Caddy started just
+# before a midnight and logged nothing until after it), and removal happens at the next
+# midnight after its time is up. The files are in the `caddy_logs` volume, not in the
+# container's own log, which has no way to remove by age.
 {
 	servers {
 		protocols h1 h2  # no HTTP/3: the firewall opens TCP 80/443 only
@@ -14,7 +16,7 @@
 	log {
 		output file /var/log/caddy/caddy.log {
 			roll_at 00:00
-			roll_keep_for 720h
+			roll_keep_for 648h
 			roll_keep 40
 		}
 		format json
@@ -26,7 +28,7 @@
 	log {
 		output file /var/log/caddy/access.log {
 			roll_at 00:00
-			roll_keep_for 720h
+			roll_keep_for 648h
 			roll_keep 40
 		}
 		format json

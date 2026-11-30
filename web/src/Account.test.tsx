@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Account, DeleteConversations, type Doing, type Who } from "./Account";
-import { EXPORT_TOO_OFTEN, NOT_DELETED, NOT_FINISHED, WRONG_CONFIRMATION } from "./api";
+import { DELETION_UNKNOWN, EXPORT_TOO_OFTEN, NOT_DELETED, NOT_FINISHED, WRONG_CONFIRMATION } from "./api";
 
 const doing: Doing = { download: async () => {}, deleteConversations: async () => 0, deleteAccount: async () => {} };
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
@@ -17,7 +17,9 @@ describe("the account page", () => {
   it("offers a copy of the data, and says what is and is not in it", () => {
     expect(words).toContain("Signed in as anna@example.org");
     expect(html).toContain("Download my data");
+    expect(words).toContain("Everything in PermitNav's database about you, as one file");
     expect(words).toContain("your account, your conversations with their answers");
+    expect(words).toContain("records kept outside the database, which are not filed under your account: the web server's log and the technical records");
     expect(words).toContain("Not in it: the full text of the laws and web pages");
     expect(words).toContain("answers you saved for review, which are stored without your account");
   });
@@ -30,11 +32,11 @@ describe("the account page", () => {
       "Removed at once",
       "Your account here: your email address, your sign-in identifier and your signed-in browsers",
       "Every conversation in it",
-      "Your account at Google's sign-in service, which holds your email address. Both are removed, or neither is.",
+      "Your account at Google's sign-in service, which holds your email address. Both are removed, or neither is; if that cannot be completed at once, this page says so and the server completes it by itself.",
       "Kept for a limited time, then removed",
       "Nightly backups made before now: about 40 days",
       "under a key that does not name you: 35 days",
-      "The web server's log (the internet address, path and time of each request, never what you typed): 30 days",
+      "The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days",
       "for a time that is Google's to decide",
       "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",
@@ -78,7 +80,7 @@ describe("the account page", () => {
   });
 
   it("offers nothing to someone who is not signed in, or not known yet", () => {
-    for (const who of ["loading", "failed", "signed-out"] as const) {
+    for (const who of ["loading", "failed", "signed-out", "perhaps-deleted"] as const) {
       const shown = page(who);
       for (const offered of ["Download my data", "Delete my account", "Delete all conversations"]) {
         expect(shown).not.toContain(offered);
@@ -89,6 +91,13 @@ describe("the account page", () => {
     expect(text(page("failed"))).toContain("could not be loaded just now");
     // Not known yet is not "nobody": it does not say the person is signed out.
     expect(text(page("loading"))).not.toContain("not signed in");
+  });
+
+  it("does not say the account is deleted when it only knows the person is signed out", () => {
+    const perhaps = text(page("perhaps-deleted"));
+    expect(perhaps).toContain("You are signed out. The deletion you asked for probably went through");
+    expect(perhaps).toContain("Sign in to find out");
+    expect(perhaps).not.toContain("Your account has been deleted");
   });
 
   it("says so when the account is gone, and offers nothing more", () => {
@@ -105,6 +114,9 @@ describe("the account page", () => {
     // A deletion that may be half done is not said to have deleted nothing.
     expect(NOT_FINISHED).not.toContain("Nothing was deleted");
     expect(NOT_FINISHED).toContain("completed automatically");
+    // Not knowing is said as not knowing: neither "deleted" nor "nothing was deleted".
+    expect(DELETION_UNKNOWN).toContain("could not tell");
+    expect(DELETION_UNKNOWN).not.toContain("Nothing was deleted");
     expect(EXPORT_TOO_OFTEN).toContain("this hour");
   });
 });

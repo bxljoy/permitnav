@@ -7,6 +7,8 @@ from __future__ import annotations
 import argparse
 import json
 import stat
+import threading
+import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -16,8 +18,9 @@ import pytest
 
 from permitnav import cli
 from permitnav import quota as quotas
-from permitnav.account import Account, Unfinished
+from permitnav.account import Account, Unfinished, Unsure, remove
 from permitnav.api import (
+    DELETION_UNKNOWN,
     EXPORT_TOO_OFTEN,
     NOT_DELETED,
     NOT_FINISHED,
@@ -158,6 +161,72 @@ def test_a_deletion_left_half_done_is_completed_without_the_person(corpus: str) 
     assert account.finish_pending(lambda *who: None, older_than_s=0) == (0, 0)
 
 
+def test_a_mark_is_taken_off_only_by_the_request_that_set_it(corpus: str) -> None:
+    """A first request did not finish (no answer from the sign-in service, which had in
+    fact removed its account). A second one is refused outright. The deletion is still
+    owed: the second failure must not take the first one's mark off and report that
+    nothing was deleted."""
+    _, anna, berit = filled(corpus)
+    account = Account(lambda: psycopg.connect(corpus))
+
+    def no_answer(issuer: str, subject: str) -> None:
+        raise IdentityError(UNCONFIRMED)
+
+    def refused(issuer: str, subject: str) -> None:
+        raise IdentityError(NOT_PERMITTED)
+
+    with pytest.raises(Unfinished):
+        account.delete(anna, no_answer)
+    with pytest.raises(Unfinished):  # not IdentityError: "nothing was deleted" is not said
+        account.delete(anna, refused)
+    assert pending(corpus) == [(ANNA,)]
+    # A request refused from the start leaves no mark, and its account is left alone by
+    # the routine even when it had read the list before the mark came off.
+    with pytest.raises(IdentityError):
+        account.delete(berit, refused)
+    with psycopg.connect(corpus) as conn:
+        assert remove(conn, berit, marked=True) is None  # no longer asked for: not removed
+    assert account.finish_pending(lambda *who: None, older_than_s=0) == (1, 0)
+    assert rows(corpus, "SELECT email FROM app_user") == [(BERIT,)]
+
+
+def test_when_it_is_not_known_whether_the_request_was_written_down_neither_is_said(
+    corpus: str,
+) -> None:
+    site = Site(corpus)
+    machine(site.provider)
+    real = site.auth.accounts.connect
+    state = {"fail": 0}
+
+    def connect() -> psycopg.Connection:
+        if state["fail"]:
+            state["fail"] -= 1
+            raise psycopg.OperationalError("the database went away")
+        return real()
+
+    with site.browser(ANNA) as anna:
+        site.app = create_app(
+            site.service,
+            token=TOKEN,
+            auth=site.auth,
+            store=site.store,
+            account=Account(connect),
+        )
+    with site.browser(ANNA) as anna:
+        # The mark could not be written, and could not be looked at again either.
+        state["fail"] = 2
+        unknown = anna.post("/account/delete", json={"confirm": ANNA})
+        assert (unknown.status_code, unknown.json()) == (503, {"detail": DELETION_UNKNOWN})
+        # The mark could not be written, and is known not to be there: nothing happened.
+        state["fail"] = 1
+        nothing = anna.post("/account/delete", json={"confirm": ANNA})
+        assert (nothing.status_code, nothing.json()) == (503, {"detail": NOT_DELETED})
+        assert pending(corpus) == [] and count(corpus, "app_user") == 1
+    with pytest.raises(Unsure):
+        state["fail"] = 2
+        Account(connect).delete(person(corpus, "uid-x", "x@example.org"), lambda *who: None)
+
+
 def test_a_deletion_cut_short_by_a_restart_is_completed_when_the_service_starts(
     corpus: str, caplog
 ) -> None:
@@ -174,9 +243,16 @@ def test_a_deletion_cut_short_by_a_restart_is_completed_when_the_service_starts(
             " WHERE email = %s",
             (ANNA,),
         )
+        conn.execute("INSERT INTO usage_day (subject_key, day) VALUES ('old', current_date - 90)")
     site.provider.calls.clear()
-    with site.browser() as nobody:  # the service starts
+    with site.browser() as nobody:  # the service starts, and does not wait for this
         assert nobody.get("/health").status_code == 200
+        deadline = time.monotonic() + 10
+        while count(corpus, "app_user") > 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        while count(corpus, "usage_day") and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert count(corpus, "usage_day") == 0  # old counts go without anybody asking anything
     assert ("accounts:delete", {"localId": f"uid-{ANNA}"}) in site.provider.calls
     assert rows(corpus, "SELECT email FROM app_user") == [(BERIT,)]
     assert count(corpus, "conversation") == 1
@@ -224,8 +300,12 @@ def test_the_operator_exports_and_deletes_by_address_for_a_person_who_cannot_sig
 def test_the_sign_in_service_is_asked_to_remove_the_account_with_the_machines_credential() -> None:
     provider = Provider()
     machine(provider)
-    platform(provider).delete_account(ISSUER, "uid-anna")
+    removing = platform(provider)
+    removing.delete_account(ISSUER, "uid-anna")
     assert provider.calls == [("token", ""), ("accounts:delete", {"localId": "uid-anna"})]
+    removing.prepare_removal()
+    removing.delete_account(ISSUER, "uid-berit")  # the credential is kept while it is valid
+    assert [name for name, _ in provider.calls].count("token") == 1
 
     seen: list[tuple[str, dict[str, str]]] = []
 
@@ -375,11 +455,14 @@ def test_an_account_is_not_deleted_from_another_site_or_with_an_access_token(cor
         assert sent.status_code == 403
         with_token = anna.post("/account/delete", json={"confirm": ANNA}, headers=AUTH)
         assert with_token.status_code == 403  # a token is nobody in particular
-        assert anna.get("/account/export", headers=AUTH).status_code == 403
+        assert anna.post("/account/export", headers=AUTH).status_code == 403
+        # Another site cannot make her browser save her history to its disk either.
+        assert anna.post("/account/export", headers=elsewhere).status_code == 403
+        assert anna.get("/account/export").status_code == 405
         assert anna.post("/conversations/delete-all", headers=AUTH).status_code == 403
     with site.browser() as nobody:
         assert nobody.post("/account/delete", json={"confirm": ANNA}).status_code == 401
-        assert nobody.get("/account/export").status_code == 401
+        assert nobody.post("/account/export").status_code == 401
     assert count(corpus, "app_user") == 1
 
 
@@ -466,6 +549,35 @@ def test_an_answer_still_being_written_does_not_bring_a_conversation_back(corpus
     assert store.save(store.thread(anna, None), QUESTION, answered(corpus), DAY, asked_at=after)
     assert store.save(store.thread(anna, None), QUESTION, answered(corpus), DAY)
     assert count(corpus, "conversation") == 2
+    # At the very same moment: the answer's saving waits for the deletion and then sees it.
+    asked = datetime.now(UTC)
+    waiting = store.thread(anna, None)
+    kept: list[object] = []
+    with psycopg.connect(corpus) as deleting:
+        deleting.execute(  # as things stand, the question was asked after the last deletion
+            "UPDATE app_user SET conversations_deleted_at = %s WHERE id = %s",
+            (asked - timedelta(seconds=10), anna),
+        )
+        deleting.commit()
+        deleting.execute(  # a "delete all" after the question, not committed yet
+            "UPDATE app_user SET conversations_deleted_at = %s WHERE id = %s",
+            (asked + timedelta(seconds=10), anna),
+        )
+        saving = threading.Thread(
+            target=lambda: kept.append(
+                store.save(waiting, QUESTION, answered(corpus), DAY, asked_at=asked)
+            )
+        )
+        saving.start()
+        saving.join(0.7)
+        assert saving.is_alive() and kept == []  # it takes its turn at the account
+        deleting.commit()
+    saving.join(10)
+    assert kept == [None] and count(corpus, "conversation") == 2
+    with psycopg.connect(corpus) as conn:  # put back: nothing was deleted "in the future"
+        conn.execute(
+            "UPDATE app_user SET conversations_deleted_at = %s WHERE id = %s", (asked, anna)
+        )
     # And the account's deletion: an answer for an account that is gone is not stored.
     gone = store.thread(anna, None)
     assert Account(lambda: psycopg.connect(corpus)).delete(anna)
@@ -492,6 +604,15 @@ def test_the_copy_holds_everything_kept_about_the_person_and_nothing_of_anyone_e
     assert copy["account"]["created_at"] and copy["account"]["role"] == "user"
     assert copy["account"]["all_conversations_deleted_at"] is None
     assert [day["questions"] for day in copy["questions_per_day"]] == [1]
+    # Counts are kept by address and outlast an account: a day before this account was
+    # made may be somebody else's who had the address, and is not in her copy.
+    with psycopg.connect(corpus) as conn:
+        conn.execute(
+            "INSERT INTO usage_day (subject_key, day, questions) VALUES (%s, current_date - 20, 9)",
+            (quotas.subject_key(SECRET, ANNA),),
+        )
+    again = json.loads("".join(account.export(anna)))
+    assert [day["questions"] for day in again["questions_per_day"]] == [1]
     assert len(copy["not_included"]) == 4
     first, second = copy["conversations"]
     assert first["title"] == QUESTION and second["title"] == FOLLOW_ON
@@ -570,7 +691,7 @@ def test_a_person_downloads_their_own_copy_and_only_so_often(corpus: str) -> Non
     with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
         assert anna.post("/ask", json={"question": QUESTION, "as_of": "2026-06-01"}).json()
         assert berit.post("/ask", json={"question": "Berits fråga?"}).status_code == 200
-        got = anna.get("/account/export")
+        got = anna.post("/account/export")
         assert got.status_code == 200
         assert got.headers["content-type"] == "application/json"
         assert got.headers["cache-control"] == "no-store"
@@ -584,15 +705,15 @@ def test_a_person_downloads_their_own_copy_and_only_so_often(corpus: str) -> Non
         assert [m["role"] for m in one["messages"]] == ["question", "answer"]
         assert "Berits fråga?" not in got.text and BERIT not in got.text
         for _ in range(4):
-            assert anna.get("/account/export").status_code == 200
-        often = anna.get("/account/export")
+            assert anna.post("/account/export").status_code == 200
+        often = anna.post("/account/export")
         assert (often.status_code, often.json()) == (429, {"detail": EXPORT_TOO_OFTEN})
-        assert berit.get("/account/export").status_code == 200  # her own hour
+        assert berit.post("/account/export").status_code == 200  # her own hour
 
 
 def test_the_page_knows_the_accounts_words() -> None:
     from pathlib import Path
 
     page = (Path(__file__).parents[1] / "web" / "src" / "api.ts").read_text(encoding="utf-8")
-    for said in (WRONG_CONFIRMATION, NOT_DELETED, NOT_FINISHED, EXPORT_TOO_OFTEN):
+    for said in (WRONG_CONFIRMATION, NOT_DELETED, NOT_FINISHED, DELETION_UNKNOWN, EXPORT_TOO_OFTEN):
         assert f'"{said}"' in page

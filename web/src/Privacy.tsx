@@ -264,7 +264,7 @@ export function Privacy({ told }: { told: Told }) {
           Our web server records, for each request, the internet address it came from, its path, the time, and what
           your browser says about itself (such as its type and language). It never records what you typed or were
           answered. The addresses of sign-in links are left out of these logs. A new log file is started every night
-          and each file is removed when it is 30 days old.
+          and each is removed within 30 days.
         </p>
 
         <h2>Deleting: what goes at once, and what does not</h2>
@@ -298,11 +298,11 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>The count of your questions per day:</strong> 35 days, under the key described above, which is made
             from your email address and cannot be turned back into it. It outlasts a deleted account so that a new
-            account does not start a new daily limit.
+            account for the same address does not start a new daily limit.
           </li>
           <li>
-            <strong>The web server's log:</strong> 30 days. It holds the internet address, path and time of each
-            request, never what you typed.
+            <strong>The web server's log:</strong> at most 30 days. It holds the internet address, path and time of
+            each request, never what you typed.
           </li>
           <li>
             <strong>Google's own records of sign-ins:</strong> for a time that is Google's to decide.
@@ -344,8 +344,10 @@ export function Privacy({ told }: { told: Told }) {
 
         <h3>A copy of your data</h3>
         <p>
-          Everything we keep about you can be downloaded as one file, under <a href="/account">Account</a>. If you
-          cannot sign in, write to {reach} and we will delete the account or send you the copy.
+          Everything in our database about you can be downloaded as one file, under <a href="/account">Account</a>:
+          your account, your conversations and your daily counts. It does not hold the records kept outside the
+          database, which are not filed under your account (the web server's log and the technical records at
+          Langfuse). If you cannot sign in, write to {reach} and we will delete the account or send you the copy.
         </p>
 
         <h2>Cookies and your browser's storage</h2>

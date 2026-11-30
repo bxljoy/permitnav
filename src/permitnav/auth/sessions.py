@@ -89,7 +89,13 @@ class Accounts:
         now = self._now()
         session = secrets.token_urlsafe(32)
         with self._connect() as conn, conn.transaction():
-            conn.execute("DELETE FROM user_session WHERE expires_at <= %s", (now,))
+            # Ended sessions go, but none that something else is holding (an account
+            # being deleted holds its own): signing in never waits for that.
+            conn.execute(
+                "DELETE FROM user_session WHERE id_hash IN (SELECT id_hash FROM user_session"
+                " WHERE expires_at <= %s FOR UPDATE SKIP LOCKED)",
+                (now,),
+            )
             row = conn.execute(
                 "UPDATE app_user SET email = %s, last_seen_at = %s"
                 " WHERE issuer = %s AND subject = %s RETURNING id, email, role, is_test",
