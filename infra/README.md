@@ -58,7 +58,9 @@ cd /opt/permitnav
 C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
 ```
 
-- **Logs:** `sudo $C logs -f api caddy` (Caddy's access logs: path, status, timing; no bodies).
+- **Logs:** `sudo $C logs -f api` for the API; `sudo $C exec caddy tail -f /var/log/caddy/access.log`
+  for the web server's access log (path, status, timing; no bodies). Caddy's logs are files in
+  the `caddy_logs` volume, a new one each midnight UTC, removed after 30 days (`deploy/Caddyfile`).
 - **Updates deploy themselves:** every 5 minutes the VM checks `main`; for a new commit whose
   required checks passed, it pulls the API image CI built (`ghcr.io/bxljoy/permitnav-api`,
   run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy
@@ -143,7 +145,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     tokens keep working beside it. Set up once, in the Google Cloud console of the project:
     1. Enable **Identity Platform**; add the providers **Email/Password with email link
        (passwordless) sign-in** and **Google**.
-    2. Settings: keep **Link accounts that use the same email**; turn on **email
+    2. Settings: keep **Link accounts that use the same email** (never switch it off: when
+       an address signs in under a new id, the account here under its old id is deleted,
+       which is only right while one address has one account there); turn on **email
        enumeration protection**; add the site's domain to **Authorized domains**.
     3. A **billing account** on the project: without one the provider sends 5 sign-in
        emails a day (25,000 with one).
@@ -173,6 +177,21 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     in a minute. The maintainer's role is not limited, and an access token is nobody in
     particular: for it, and for the site as a whole, `DAILY_SPEND_CAP_USD` is the limit.
     A person's count for today: `usage_day`, under a key that names nobody.
+  - **Deleting an account and exporting its data.** A signed-in person does both at
+    `/account`. For someone who writes in and cannot sign in:
+    `sudo $C exec api permitnav users export <address> --out /tmp/copy.json` (one file per account with that
+    address, readable by its owner only; `sudo docker cp` it out, send it to them and
+    remove it) and
+    `sudo $C exec api permitnav users delete <address>`. Deleting removes the account at the
+    sign-in service too, with the VM's own credential; that needs the one-permission role
+    in `infra/main.tf` (`firebaseauth.users.delete`), applied with
+    `terraform apply -target=google_project_iam_custom_role.delete_sign_in_accounts
+    -target=google_project_iam_member.vm_delete_sign_in_accounts` (applied 2026-11-30).
+    Without it, deleting answers "could not be deleted just now", deletes nothing, and the
+    API's log says "the server may not remove accounts at the identity provider". A deletion
+    that did not finish (the log says "account deletion not finished, will be completed")
+    is completed by the API itself at its next start and every ten minutes; nothing needs
+    doing by hand, and `sudo $C restart api` does it at once.
   - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, on in production
     since that day). With accounts
     on, a signed-in person's questions and answers are kept in PostgreSQL and come back on

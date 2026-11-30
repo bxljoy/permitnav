@@ -25,7 +25,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import anyio
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -41,9 +41,11 @@ from pydantic import (
 
 from permitnav import conversations, tracing
 from permitnav import quota as quotas
+from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
-from permitnav.auth.routes import Auth, add_routes
+from permitnav.auth.identity import IdentityError
+from permitnav.auth.routes import SESSION, Auth, Limiter, add_routes, clear_cookie
 from permitnav.auth.routes import from_environment as auth_from_environment
 from permitnav.auth.sessions import User
 from permitnav.conversations import Conversations, Stored, Thread
@@ -77,6 +79,20 @@ USER_DAILY_LIMIT = (
     "You have reached your limit of questions for today. It starts again at midnight, Swedish time."
 )
 TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and ask again."
+# About one's own account (the page shows these word for word):
+WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted."
+NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later."
+NOT_FINISHED = (
+    "Deleting your account did not finish. It will be completed automatically;"
+    " you do not need to ask again."
+)
+DELETION_UNKNOWN = (
+    "We could not tell whether your account was deleted. Look again in a few minutes:"
+    " if you are signed out, it was."
+)
+FINISH_EVERY_S = 600.0  # how often deletions that did not finish are looked for
+EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later."
+EXPORTS = (5, 3600.0)  # copies of one's data per account in so many seconds
 TOO_MANY_CONVERSATIONS = (
     "Your account holds as many conversations as it can keep. Delete one to start another."
 )
@@ -140,6 +156,13 @@ class AskRequest(BaseModel):
     # conversation holds another number (continued in another tab or on another device),
     # the question is refused and the page shows the conversation as it is first.
     turns_seen: Annotated[int, Field(ge=0)] | None = None
+
+
+class AccountDeletion(BaseModel):
+    """Deleting one's account: the account's own address, typed again, so that it cannot
+    happen by a slip of the hand."""
+
+    confirm: str = Field(min_length=1, max_length=320)
 
 
 class ConversationRef(BaseModel):
@@ -388,6 +411,14 @@ def _request_span(http: Request) -> Span | None:
     return getattr(http.state, "request_span", None)
 
 
+def _every(stop: threading.Event, run: Callable[[], None], seconds: float = FINISH_EVERY_S) -> None:
+    """Run something now and then every so often until told to stop (a daemon thread's
+    whole life)."""
+    run()
+    while not stop.wait(seconds):
+        run()
+
+
 def _user(http: Request) -> User | None:
     """The signed-in person, when the request was let through by a session (`authorised`
     puts them there); None for an access token."""
@@ -402,6 +433,7 @@ def create_app(
     auth: Auth | None = None,
     store: Conversations | None = None,
     quota: Quota | None = None,
+    account: Account | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -410,7 +442,9 @@ def create_app(
     signed-in people's conversations are kept (CONVERSATION_STORE, which needs accounts);
     None: nobody's are, and a conversation lives in its browser as before. `quota`: how
     much one signed-in person may ask (permitnav.quota); with accounts from the environment
-    it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given."""
+    it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given.
+    `account`: a person's copy of their data and the deletion of their account
+    (permitnav.account); made over the accounts' own database when not given."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
     ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
@@ -423,6 +457,28 @@ def create_app(
         store = Conversations()
     if store is not None and auth is None:
         raise RuntimeError("conversations are kept for accounts: there are none")
+    if auth is not None and account is None:
+        secret = auth.secret
+        account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
+    exports = Limiter(*EXPORTS)
+
+    def housekeeping() -> None:
+        """What must happen whether or not anybody is using the site: deletions that did
+        not finish are completed, and counts of questions older than they are kept go."""
+        assert auth is not None and account is not None
+        try:
+            done, waiting = account.finish_pending(
+                auth.identity.delete_account, prepare=auth.identity.prepare_removal
+            )
+            if done or waiting:
+                log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
+        except Exception as error:
+            log.error("unfinished deletions not looked for: %s", type(error).__name__)
+        try:
+            with auth.accounts.connect() as conn:
+                quotas.sweep(conn)
+        except Exception as error:
+            log.error("old usage not removed: %s", type(error).__name__)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -472,7 +528,16 @@ def create_app(
             keep = getattr(state["service"], "keep_judgements", None)
             if keep is not None:
                 keep(store.judged)
+        stop = threading.Event()
+        if auth is not None and account is not None:
+            # Deletions that were asked for and did not finish (the process stopped, or
+            # the sign-in service gave no answer): completed as the service starts, and
+            # looked for again every so often, so that none waits for the person to come
+            # back. On a thread of its own: a sign-in service that does not answer must
+            # not hold up the start.
+            threading.Thread(target=_every, args=(stop, housekeeping), daemon=True).start()
         yield
+        stop.set()
         try:
             close = getattr(state["service"], "close", None)
             if close is not None:
@@ -589,6 +654,79 @@ def create_app(
                 raise HTTPException(status_code=500, detail="not deleted") from None
             if not gone:
                 raise HTTPException(status_code=404, detail=NO_CONVERSATION)
+            return {"deleted": True}
+
+        @app.post("/conversations/delete-all", dependencies=[Depends(authorised)])
+        def delete_conversations(http: Request) -> dict[str, int]:
+            """Remove every conversation of the person's, and leave the account."""
+            user = person(http)
+            try:
+                return {"deleted": store.delete_all(user.id)}
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="not deleted") from None
+
+    if auth is not None and account is not None:
+
+        @app.post("/account/export", dependencies=[Depends(authorised)])
+        def export_account(http: Request) -> StreamingResponse:
+            """A copy of everything kept about the signed-in person, as a file. A POST, so
+            that it comes only from our own pages: a link on another site must not be able
+            to make a signed-in browser save a person's whole history to its disk."""
+            user = person(http)
+            if not exports.allow(str(user.id)):
+                raise HTTPException(status_code=429, detail=EXPORT_TOO_OFTEN)
+            try:
+                pieces = account.export(user.id)
+            except LookupError:
+                raise HTTPException(status_code=401, detail="not signed in") from None
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=503, detail="try again in a moment") from None
+            name = f"permitnav-my-data-{datetime.now(UTC):%Y-%m-%d}.json"
+            return StreamingResponse(
+                pieces,
+                media_type="application/json",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{name}"',
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        @app.post("/account/delete", dependencies=[Depends(authorised)])
+        def delete_account(
+            given: AccountDeletion, http: Request, response: Response
+        ) -> dict[str, bool]:
+            """Remove the signed-in person's account with everything in it, here and at the
+            sign-in service. All of it or none: a failure leaves the account as it was."""
+            user = person(http)
+            if given.confirm.strip().lower() != user.email.strip().lower():
+                raise HTTPException(status_code=400, detail=WRONG_CONFIRMATION)
+            try:
+                # The server's credential first: without it nothing can be asked of the
+                # sign-in service, and nothing has been touched yet.
+                auth.identity.prepare_removal()
+                account.delete(user.id, auth.identity.delete_account)
+            except Unsure as error:
+                # Not known whether the request was even written down: neither "deleted"
+                # nor "nothing was deleted" may be said.
+                log.error("account deletion: not known whether it was recorded: %s", error)
+                raise HTTPException(status_code=503, detail=DELETION_UNKNOWN) from None
+            except Unfinished as error:
+                # Asked for and not complete (no answer from the sign-in service, or it
+                # removed its account and the commit here failed): the account is marked,
+                # and it is completed without the person (`finish_deletions`).
+                log.error("account deletion not finished, will be completed: %s", error)
+                raise HTTPException(status_code=503, detail=NOT_FINISHED) from None
+            except IdentityError as error:
+                # The sign-in service certainly did not remove its account: nothing is
+                # deleted. One of a few fixed reasons, none of which says who.
+                log.error("account not deleted: %s", error.reason)
+                raise HTTPException(status_code=503, detail=NOT_DELETED) from None
+            except Exception as error:  # before anything was asked of anyone
+                _crashed(error)
+                raise HTTPException(status_code=503, detail=NOT_DELETED) from None
+            clear_cookie(response, SESSION)
             return {"deleted": True}
 
     @app.post("/source", dependencies=[Depends(authorised)])
@@ -996,6 +1134,12 @@ def create_app(
         def privacy_page() -> FileResponse:
             """The privacy notice and terms: the same page, which shows the notice at this
             address. Open to everyone, signed in or not."""
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+        @app.get("/account", include_in_schema=False)
+        def account_page() -> FileResponse:
+            """A person's own account (a copy of their data, deleting it): the same page,
+            which asks the server who is signed in before it shows anything."""
             return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
         icon = os.path.join(web_dir, "favicon.svg")

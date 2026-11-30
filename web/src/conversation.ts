@@ -58,6 +58,17 @@ export function claimConversation(owner: string): boolean {
   }
 }
 
+/** Forget whose conversation this browser held and how they left the list of conversations:
+ * for an account that has been deleted, of which nothing is to stay here. */
+export function forgetAccount(): void {
+  try {
+    storage()?.removeItem(STORED_OWNER);
+    storage()?.removeItem(STORED_SIDE);
+  } catch {
+    // storage blocked: nothing was kept
+  }
+}
+
 let idInMemory: string | null = null; // when storage is blocked: lasts until the tab closes
 
 /** A random id for this conversation, made on its first question and forgotten when the

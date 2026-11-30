@@ -5,15 +5,19 @@ person, one account could use that up for all the others. With accounts there is
 to count against: a number of questions per account and Stockholm day, and a short limit
 on how fast they may come.
 
-The day's count is kept in `usage_day` under a key made from the sign-in service's id for
-the person with the server's secret, not under the account: deleting an account and
-signing in again the same day must not start a new count, and the table holds nothing
-that says who the person is. A question is counted when it is asked, before any model is
-called, so questions sent at once cannot slip past the limit together; it is given back
-if the service then fails before or at its model calls. It stays counted when the person
-leaves while the answer is being written, and when the model answered and its reply could
-not be used: the calls were made for them, and neither leaving nor a question written to
-break the reply may be a way to spend the site's budget for nothing.
+The day's count is kept in `usage_day` under a key made from the person's email address
+with the server's secret, not under the account: deleting an account and signing in again
+the same day must not start a new count, and the table holds nothing that says who the
+person is. The address and not the sign-in service's id for the person, because deleting an
+account removes it at the sign-in service too, and the same person signing in again is
+given a new id there (one account per verified address is the service's setting).
+
+A question is counted when it is asked, before any model is called, so questions sent at
+once cannot slip past the limit together; it is given back if the service then fails before
+or at its model calls. It stays counted when the person leaves while the answer is being
+written, and when the model answered and its reply could not be used: the calls were made
+for them, and neither leaving nor a question written to break the reply may be a way to
+spend the site's budget for nothing.
 
 An access token is nobody in particular and is not counted here: the site's cap is its limit.
 """
@@ -61,6 +65,13 @@ def daily_from_environment() -> int | None:
     return number or None
 
 
+def subject_key(secret: str, email: str) -> str:
+    """The key a person's days are counted under: the same for the same address whatever
+    account holds it, and nothing that can be turned back into the address."""
+    made = hmac.new(secret.encode(), f"usage:{email.strip().lower()}".encode(), hashlib.sha256)
+    return made.hexdigest()
+
+
 class Quota:
     def __init__(
         self,
@@ -73,7 +84,7 @@ class Quota:
         if daily < 1:
             raise ValueError("a daily limit is at least one question")
         self.daily = daily
-        self._secret = secret.encode()
+        self._secret = secret
         self._connect = connect or (
             lambda: psycopg.connect(
                 database_url or db.database_url(), connect_timeout=CONNECT_TIMEOUT_S
@@ -90,13 +101,10 @@ class Quota:
             known = self._keys.get(user_id)
         if known is not None:
             return known
-        row = conn.execute(
-            "SELECT issuer, subject FROM app_user WHERE id = %s", (user_id,)
-        ).fetchone()
+        row = conn.execute("SELECT email FROM app_user WHERE id = %s", (user_id,)).fetchone()
         if row is None:
             return None
-        made = hmac.new(self._secret, f"usage:{row[0]}\n{row[1]}".encode(), hashlib.sha256)
-        key = made.hexdigest()
+        key = subject_key(self._secret, row[0])
         with self._lock:
             if len(self._keys) >= MOST_KEYS:
                 self._keys.clear()

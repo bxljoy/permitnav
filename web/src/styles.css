@@ -170,8 +170,10 @@ button:disabled { cursor: default; opacity: 0.55; }
 .row-delete:hover { color: var(--danger); }
 .row-confirm { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0 0.55rem 0.5rem; font-size: 0.85rem; }
 .row-confirm > span { flex: 1 1 100%; }
-.side-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; border-top: 1px solid var(--line); padding-top: 0.6rem; font-size: 0.85rem; }
-.side-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); padding-left: 0.55rem; }
+.side-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.15rem 0.5rem; border-top: 1px solid var(--line); padding-top: 0.6rem; font-size: 0.85rem; }
+/* The address on a line of its own, what can be done with the account under it. */
+.side-who { flex: 1 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); padding-left: 0.55rem; }
+.side-foot .quiet { white-space: nowrap; }
 @media (hover: none) { .row-delete { opacity: 1; } }
 /* Over the page: on a mid-width screen with a source open, and on a narrow screen always.
    There the list is put away until the button asks for it (`drawer-open`). */
@@ -306,12 +308,22 @@ button:disabled { cursor: default; opacity: 0.55; }
 .notice article { width: min(720px, 100%); margin-inline: auto; line-height: 1.65; }
 .notice h1 { font: 600 clamp(1.6rem, 4vw, 2.1rem)/1.2 var(--serif); margin: 0.6rem 0 0.2rem; text-wrap: balance; }
 .notice h2 { font: 600 1.15rem/1.3 var(--serif); margin: 2rem 0 0.4rem; text-wrap: balance; }
+.notice h3 { font-size: 1rem; font-weight: 600; line-height: 1.35; margin: 1.2rem 0 0.2rem; }
 .notice p { margin: 0.5rem 0; }
 .notice ul { margin: 0.5rem 0; padding-left: 1.2rem; display: grid; gap: 0.45rem; }
 .notice a { color: var(--accent); }
 .notice-back { margin: 0; font-size: 0.9rem; }
 .notice-gap { border: 1px dashed var(--line); border-radius: 8px; padding: 0.55rem 0.8rem; color: var(--muted); }
 .notice-link { color: var(--accent); white-space: nowrap; }
+/* A person's own account: the notice's page, with things to press. */
+.account section { border-top: 1px solid var(--line); margin-top: 1.6rem; }
+.account-done { color: var(--muted); }
+.outline-danger { background: none; color: var(--danger); border: 1px solid var(--danger); border-radius: 6px; padding: 0.4rem 0.8rem; }
+.account-delete { display: grid; gap: 0.5rem; justify-items: start; margin-top: 0.8rem; }
+.account-delete input { font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0.45rem 0.6rem; width: min(26rem, 100%); }
+.account-delete .danger { padding: 0.5rem 1rem; }
+.account .confirm { flex-wrap: wrap; }
+a.quiet { text-decoration: none; display: inline-block; }
 /* The page scrolls inside its own box on screen; on paper it must run on, or only the
    first screenful is printed. */
 @media print {

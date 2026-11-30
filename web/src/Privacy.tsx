@@ -144,8 +144,9 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           <li>
             <strong>How much you ask:</strong> the number of questions you ask each day, to keep to the daily limit. It
-            is kept apart from your account, under a key made from your sign-in identifier, so that deleting an account
-            does not start a new count. It says nothing about what you asked and is removed after 35 days.
+            is kept apart from your account, under a key made from your email address that cannot be turned back into
+            it, so that deleting an account does not start a new count. It says nothing about what you asked and is
+            removed after 35 days.
           </li>
           {kept && (
             <li>
@@ -160,7 +161,7 @@ export function Privacy({ told }: { told: Told }) {
         {kept ? (
           <p>
             Conversations are kept until you delete them. Nothing removes them by age today. You can delete any
-            conversation from the list beside it.
+            conversation from the list beside it, or all of them at once under <a href="/account">Account</a>.
           </p>
         ) : (
           <p>Your conversations are not stored on our server: see the next section.</p>
@@ -262,35 +263,91 @@ export function Privacy({ told }: { told: Told }) {
         <p>
           Our web server records, for each request, the internet address it came from, its path, the time, and what
           your browser says about itself (such as its type and language). It never records what you typed or were
-          answered. The addresses of sign-in links are left out of these logs. The logs stay on the server and are not
-          yet removed after a fixed time.
+          answered. The addresses of sign-in links are left out of these logs. A new log file is started every night
+          and each is removed within 30 days.
         </p>
 
-        <h2>Deleting, and backups</h2>
-        {kept && (
-          <p>
-            When you delete a conversation it is removed from our database at once, with its answers, the record of
-            what they were built from and the automatic check's result. What stays is that it was deleted (an
-            identifier and the time, with no content), and the passages of law an answer was shown, which are public
-            text and not yours.
-          </p>
-        )}
+        <h2>Deleting: what goes at once, and what does not</h2>
+        <p>
+          {kept
+            ? "You can delete one conversation, all of them, or your account. "
+            : "You can delete your account. "}
+          Deleting your account is under <a href="/account">Account</a> when you are signed in, and asks you to type
+          the account's address first. Deleting does not reach every place at the same moment, so here is each place
+          in turn.
+        </p>
+
+        <h3>Removed at once from our database</h3>
+        <ul>
+          {kept && (
+            <li>
+              <strong>A conversation, or all of them:</strong> the questions and answers, the quotations shown, the
+              record of what each answer was built from and the automatic check's result. Your account stays.
+            </li>
+          )}
+          <li>
+            <strong>Your account:</strong> your email address, the sign-in identifier and your signed-in browsers
+            {kept ? ", with every conversation in it" : ""}. Your account at Google's sign-in service, which holds
+            your email address, is removed in the same step: either both are removed or neither is. If that step
+            cannot be completed, the page says so, and where it was left half done our server completes it by itself.
+          </li>
+        </ul>
+
+        <h3>Kept for a limited time, then removed</h3>
+        <ul>
+          <li>
+            <strong>The count of your questions per day:</strong> 35 days, under the key described above, which is made
+            from your email address and cannot be turned back into it. It outlasts a deleted account so that a new
+            account for the same address does not start a new daily limit.
+          </li>
+          <li>
+            <strong>The web server's log:</strong> at most 30 days. It holds the internet address, path and time of
+            each request, never what you typed.
+          </li>
+          <li>
+            <strong>Google's own records of sign-ins:</strong> for a time that is Google's to decide.
+          </li>
+        </ul>
+
+        <h3>Still in backups for about 40 days</h3>
         <p>
           A backup of the database is made every night and stored within the EU. Each backup is removed 30 days after
           it is made and can still be recovered for 7 days after that. Google carries out the removal on its own
           schedule, without a guaranteed time
-          {kept ? ", so a deleted conversation remains in backups for about 40 days before it is gone for good" : ", so a backup is gone for good after about 40 days"}.
+          {kept ? ", so a deleted conversation or account remains in backups for about 40 days before it is gone for good" : ", so a deleted account remains in backups for about 40 days before it is gone for good"}.
         </p>
-        {kept && (
-          <p>
-            One limit to know about: if the database ever had to be restored from a backup, conversations deleted
-            after that backup was made would come back with it. The safeguard against this, a list of deletions kept
-            outside the database and applied again after a restore, is not built yet.
-          </p>
-        )}
         <p>
-          To delete your account with everything in it, or to get a copy of what we hold about you, write to {reach}.
-          The site cannot do either for you yet.
+          One limit to know about: if the database ever had to be restored from a backup, what was deleted after that
+          backup was made would come back with it. The safeguard against this, a list of deletions kept outside the
+          database and applied again after a restore, is not built yet.
+        </p>
+
+        <h3>Not removed</h3>
+        <ul>
+          <li>
+            <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
+            address. It is what the safeguard above will work from.
+          </li>
+          <li>
+            <strong>Public legal text:</strong> the passages of law and of Migrationsverket's pages that answers were
+            shown. They are kept once for everyone's answers, are public, and say nothing about you.
+          </li>
+          <li>
+            <strong>Answers you saved for review:</strong> they are stored without your account, so deleting it does
+            not find them. Withdraw them first, from the answer, if you want them gone.
+          </li>
+          <li>
+            <strong>The technical records at Langfuse:</strong> they hold no text and nothing that says whose they
+            were, and as said above we do not remove them yet.
+          </li>
+        </ul>
+
+        <h3>A copy of your data</h3>
+        <p>
+          Everything in our database about you can be downloaded as one file, under <a href="/account">Account</a>:
+          your account, your conversations and your daily counts. It does not hold the records kept outside the
+          database, which are not filed under your account (the web server's log and the technical records at
+          Langfuse). If you cannot sign in, write to {reach} and we will delete the account or send you the copy.
         </p>
 
         <h2>Cookies and your browser's storage</h2>
@@ -306,7 +363,8 @@ export function Privacy({ told }: { told: Told }) {
         <h2>Your rights</h2>
         <p>
           Under EU data protection law (the GDPR) you can ask for a copy of your data, have it corrected or deleted,
-          object to or restrict its use, and take it with you in a form another service can read. Write to {reach}.
+          object to or restrict its use, and take it with you in a form another service can read. The copy and the
+          deletion you can do yourself under <a href="/account">Account</a>; for anything else, write to {reach}.
           You can also complain to the Swedish Authority for Privacy Protection (Integritetsskyddsmyndigheten, imy.se).
         </p>
 

@@ -47,6 +47,14 @@ CONFIRM = "sign in with the email link first"  # the provider will not link an u
 UNREACHABLE = "the identity provider could not be reached"
 BAD_TOKEN = "the identity token was not accepted"  # noqa: S105
 NOT_ADMITTED = "registration is not open yet"  # refused before the provider made an account
+NOT_PERMITTED = "the server may not remove accounts at the identity provider"
+NOT_REMOVED = "the identity provider did not remove the account"  # with the status it gave
+# Asked to remove an account and no answer came (or a failure of its own): it may have.
+UNCONFIRMED = "the identity provider did not say whether it removed the account"
+
+# Where a server on Google Cloud asks for its own short-lived credential (by address: no
+# name to look up). Removing an account needs one: the API key alone may not.
+METADATA_TOKEN = "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"  # noqa: S105
 
 
 class IdentityError(Exception):
@@ -74,7 +82,7 @@ Fetch = Callable[[str, bytes | None, dict[str, str]], tuple[int, dict[str, str],
 def _fetch(
     url: str, body: bytes | None, headers: dict[str, str]
 ) -> tuple[int, dict[str, str], bytes]:
-    request = urllib.request.Request(url, data=body, headers=headers)  # noqa: S310  (https only)
+    request = urllib.request.Request(url, data=body, headers=headers)  # noqa: S310  (https, or the machine's own metadata address)
     context = ssl.create_default_context(cafile=certifi.where())
     try:
         with urllib.request.urlopen(request, timeout=15, context=context) as response:  # noqa: S310
@@ -93,7 +101,10 @@ class IdentityPlatform:
         google_client_secret: str = "",
         fetch: Fetch = _fetch,
         now: Callable[[], float] = time.time,
+        credential: Callable[[], str] | None = None,
     ) -> None:
+        """`credential`: gives the server's own access token for the provider's admin calls
+        (removing an account); by default the one Google Cloud gives the machine it runs on."""
         if not project_id or not api_key:
             raise ValueError("accounts need a project id and an API key")
         self.project_id = project_id
@@ -104,6 +115,8 @@ class IdentityPlatform:
         self._google_secret = google_client_secret
         self._fetch = fetch
         self._now = now
+        self._credential = credential or self._machine_credential
+        self._machine: tuple[str, float] = ("", 0.0)  # the machine's credential, and until when
         self._certificates: dict[str, str] = {}
         self._certificates_until = 0.0
 
@@ -253,6 +266,61 @@ class IdentityPlatform:
         if key_id not in self._certificates:
             raise IdentityError(BAD_TOKEN)  # signed with a key the provider does not publish
         return self._certificates[key_id]
+
+    # --- removing an account -------------------------------------------------------------
+
+    def delete_account(self, issuer: str, subject: str) -> None:
+        """Remove a person's account here at the provider, which holds their email address.
+        Already gone counts as removed, so it can be asked again after a failure. An account
+        another provider vouched for (a test's) is not ours to remove and is left alone.
+
+        Raises IdentityError when the account may still be there. Its reason tells two
+        cases apart, because what must happen next differs: `UNCONFIRMED` when the request
+        was sent and no clear answer came (the account may or may not be gone), and any
+        other reason when the provider certainly did not remove it."""
+        if issuer != self.issuer:
+            return
+        token = self._credential()  # not got: nothing was asked, nothing was removed
+        try:
+            project = urllib.parse.quote(self.project_id, safe="")
+            status, _, raw = self._call(
+                f"{TOOLKIT}/projects/{project}/accounts:delete",
+                json.dumps({"localId": subject}).encode(),
+                {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            )
+        except IdentityError:
+            raise IdentityError(UNCONFIRMED) from None  # sent, and the reply never came
+        if status == 200 or (status == 400 and b"USER_NOT_FOUND" in raw):
+            return
+        if status in (401, 403):
+            raise IdentityError(NOT_PERMITTED)
+        if status >= 500:
+            raise IdentityError(UNCONFIRMED)
+        # A wrong project, a limit, a request it did not understand: the status says which,
+        # and says nothing of the person.
+        raise IdentityError(f"{NOT_REMOVED} (HTTP {status})")
+
+    def prepare_removal(self) -> None:
+        """Get the server's credential for removing accounts now, before anything is
+        deleted or any database row is held: if it cannot be got, nothing has happened
+        yet (IdentityError), and when it can, removing does not wait for it."""
+        self._credential()
+
+    def _machine_credential(self) -> str:
+        token, until = self._machine
+        if token and self._now() < until:
+            return token
+        status, _, raw = self._call(METADATA_TOKEN, None, {"Metadata-Flavor": "Google"})
+        try:
+            reply = json.loads(raw) if status == 200 else {}
+            token = reply.get("access_token")
+            lasts = float(reply.get("expires_in", 0))
+        except (ValueError, AttributeError, TypeError):
+            token, lasts = None, 0.0
+        if not isinstance(token, str) or not token:
+            raise IdentityError(UNREACHABLE)
+        self._machine = (token, self._now() + max(0.0, lasts - 120.0))  # not used to its end
+        return token
 
     # --- calls ---------------------------------------------------------------------------
 

@@ -125,7 +125,8 @@ describe("the privacy notice", () => {
     expect(words).toContain("Langfuse does not delete them after that");
     expect(words).not.toMatch(/(deleted|removed|gone) after 30 days/i);
     // The logs have no removal time: the notice says that, not a number.
-    expect(words).toContain("not yet removed after a fixed time");
+    expect(words).toContain("each is removed within 30 days");
+    expect(words).not.toContain("not yet removed after a fixed time");
     // The server's log holds more than an address: the browser's description of itself too.
     expect(words).toContain("what your browser says about itself");
   });
@@ -143,10 +144,26 @@ describe("the privacy notice", () => {
       expect(words).toContain(held);
     }
     expect(words).toContain("removed 30 days after it is made and can still be recovered for 7 days after that");
-    expect(words).toContain("remains in backups for about 40 days");
-    expect(words).toContain("conversations deleted after that backup was made would come back with it");
+    expect(words).toContain("a deleted conversation or account remains in backups for about 40 days");
+    expect(words).toContain("what was deleted after that backup was made would come back with it");
     expect(words).toContain("is not built yet");
-    expect(words).toContain("What stays is that it was deleted (an identifier and the time, with no content)");
+    // The four things the notice keeps apart about deleting.
+    for (const heading of [
+      "Removed at once from our database",
+      "Kept for a limited time, then removed",
+      "Still in backups for about 40 days",
+      "Not removed",
+    ]) {
+      expect(html).toContain(`<h3>${heading}</h3>`);
+    }
+    expect(words).toContain("either both are removed or neither is");
+    expect(words).toContain("where it was left half done our server completes it by itself");
+    expect(words).toContain("The count of your questions per day: 35 days");
+    expect(words).toContain("The web server's log: at most 30 days");
+    expect(words).toContain("A note that something was deleted: an identifier and the time, with no content and no address");
+    expect(words).toContain("Public legal text: the passages of law and of Migrationsverket's pages");
+    expect(words).toContain("are public, and say nothing about you");
+    expect(words).not.toMatch(/(everything|all (of )?your data) (is|will be) (deleted|removed|erased) (immediately|at once|everywhere)/i);
     // With an access token nothing typed is kept, but for a report the person saves.
     expect(words).toContain("our server keeps nothing you type, unless you save an answer for review");
     expect(words).toContain("Nothing you type is stored on our server, unless you save an answer for review");
@@ -175,21 +192,30 @@ describe("the privacy notice", () => {
       "saved on our server",
       "Conversations are kept until you delete them",
       "The operator can also read",
-      "When you delete a conversation",
+      "A conversation, or all of them",
       "we keep your conversations ourselves",
       "keeping your conversations so that you can come back",
-      "would come back with it",
     ]) {
       expect(off).not.toContain(untrue);
     }
     expect(off).toContain("Each backup is removed 30 days after it is made"); // the account itself is in them
+    expect(off).toContain("a deleted account remains in backups for about 40 days");
+    expect(off).toContain("You can delete your account.");
     // Not told yet: described as kept, which tells a person more, never less.
     expect(text(page("loading"))).toContain("saved on our server in Sweden");
   });
 
   it("says how to exercise one's rights, and what the service is not", () => {
     expect(words).toContain("Integritetsskyddsmyndigheten");
-    expect(words).toContain("To delete your account with everything in it, or to get a copy");
+    expect(words).toContain("Deleting your account is under Account when you are signed in");
+    expect(words).toContain("Your account at Google's sign-in service, which holds your email address, is removed in the same step");
+    expect(words).toContain("for a time that is Google's to decide");
+    expect(words).toContain("Everything in our database about you can be downloaded as one file, under Account");
+    expect(words).toContain("It does not hold the records kept outside the database");
+    expect(words).toContain("If you cannot sign in, write to privacy@example.org");
+    expect(html).toContain('<a href="/account">Account</a>');
+    expect(words).not.toContain("cannot do either for you yet");
+    expect(words).toContain("under a key made from your email address that cannot be turned back into it");
     expect(words).toContain("not legal advice");
     expect(html).toContain(`href="${SOURCE_URL}"`);
     expect(html).toContain('<a href="/">'); // a way back

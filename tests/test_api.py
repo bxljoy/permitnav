@@ -319,6 +319,8 @@ def test_the_built_ui_is_served_and_the_api_still_wins(tmp_path) -> None:
         notice = c.get("/privacy")  # the privacy notice: the same page, open without a token
         assert "PermitNav" in notice.text and notice.headers["cache-control"] == "no-cache"
         assert c.get("/privacy/x").status_code == 404
+        mine = c.get("/account")  # a person's own account: the page asks who is signed in
+        assert "PermitNav" in mine.text and mine.headers["cache-control"] == "no-cache"
         assert c.get("/assets/app.js").status_code == 200
         assert c.get("/health").json() == {"status": "ok"}
         assert c.post("/ask", json={"question": "q?"}).status_code == 401  # still protected

@@ -190,7 +190,7 @@ def _set(response: Response, name: str, value: str, max_age: int) -> None:
     )
 
 
-def _clear(response: Response, name: str) -> None:
+def clear_cookie(response: Response, name: str) -> None:
     response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
@@ -260,8 +260,8 @@ def add_routes(
 
     def signed_in(response: Response, user_session: str) -> None:
         _set(response, SESSION, user_session, SESSION_MAX_AGE)
-        _clear(response, PENDING)
-        _clear(response, STATE)
+        clear_cookie(response, PENDING)
+        clear_cookie(response, STATE)
 
     def send_link(email: str) -> None:
         """After the answer has gone out: whether a link is sent, and how long that takes,
@@ -352,7 +352,7 @@ def add_routes(
 
             def back(outcome: str) -> RedirectResponse:
                 response = RedirectResponse(f"/?signin={outcome}", status_code=303)
-                _clear(response, STATE)
+                clear_cookie(response, STATE)
                 return response
 
             kept = sealed.unseal(auth.secret, STATE, request.cookies.get(STATE))
@@ -380,7 +380,7 @@ def add_routes(
     def logout(request: Request, response: Response) -> dict[str, bool]:
         auth.same_origin(request)
         auth.accounts.sign_out(request.cookies.get(SESSION))
-        _clear(response, SESSION)
+        clear_cookie(response, SESSION)
         return {"signed_out": True}
 
     @app.post("/auth/logout-all")
@@ -390,7 +390,7 @@ def add_routes(
         if user is None:
             raise HTTPException(status_code=401, detail="not signed in")
         auth.accounts.sign_out_everywhere(user.id)
-        _clear(response, SESSION)
+        clear_cookie(response, SESSION)
         return {"signed_out": True}
 
     @app.get("/me")

@@ -1135,16 +1135,81 @@ def _stored_file(path: str) -> Path | None:
 
 
 def cmd_users(args: argparse.Namespace) -> int:
-    """Give an account a role, by its email address. The maintainer's role is what lets an
-    account's own questions be traced with their text, so it is given here, on the server,
-    never through the website. The account's sessions end: sign in again for it to apply."""
+    """Accounts, by email address, from the server (never through the website).
+
+    `role`: give an account a role. The maintainer's role is what lets an account's own
+    questions be traced with their text. The account's sessions end: sign in again for it
+    to apply.
+    `export`: write the copy of everything kept about a person (permitnav.account) to a
+    file, for someone who asked for it and cannot sign in.
+    `delete`: remove the account with everything in it, here and at the sign-in service,
+    for someone who asked for it and cannot sign in. Asks for the address again first."""
+    from permitnav import quota
+    from permitnav.account import Account, Unfinished
+    from permitnav.auth.identity import IdentityError
+    from permitnav.auth.routes import from_environment
     from permitnav.auth.sessions import Accounts
 
-    changed = Accounts().set_role(args.email, args.role)
-    if not changed:
-        print("no account has that address (sign in once first, then run this again)")
+    if args.action == "role":
+        if args.role is None:
+            print("users role <email> <user|maintainer>")
+            return 2
+        changed = Accounts().set_role(args.email, args.role)
+        if not changed:
+            print("no account has that address (sign in once first, then run this again)")
+            return 1
+        many = "s" if changed != 1 else ""
+        print(f"{changed} account{many} now {args.role}; signed out everywhere")
+        return 0
+    auth = from_environment()
+    if auth is None:
+        print("accounts are switched off here (AUTH_ENABLED)")
         return 1
-    print(f"{changed} account{'s' if changed != 1 else ''} now {args.role}; signed out everywhere")
+    secret = auth.secret
+    account = Account(auth.accounts.connect, lambda email: quota.subject_key(secret, email))
+    ids = account.ids_for(args.email)
+    if not ids:
+        print("no account has that address")
+        return 1
+    if args.action == "export":
+        if not args.out:
+            print("users export <email> --out <file>")
+            return 2
+        # One file per account with the address (usually one): never a part of the whole.
+        first = Path(args.out)
+        outs = [first, *(first.with_name(f"{first.name}.{n}") for n in range(2, len(ids) + 1))]
+        for user_id, out in zip(ids, outs, strict=True):
+            # Readable by its owner alone from the first byte, never over a file that is
+            # there, and not left half written: it holds a person's questions.
+            handle = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as file:
+                    for piece in account.export(user_id):
+                        file.write(piece)
+            except BaseException:
+                out.unlink(missing_ok=True)
+                raise
+            print(f"written to {out}")
+        print("these hold a person's questions: send them to the person and remove them")
+        return 0
+    if not args.yes and input("type the address again to delete the account: ") != args.email:
+        print("not the same address; nothing deleted")
+        return 1
+    gone = 0
+    for user_id in ids:  # each is its own deletion: say how far it got if one fails
+        try:
+            gone += account.delete(user_id, auth.identity.delete_account)
+        except IdentityError as error:
+            left = len(ids) - gone
+            print(f"{gone} deleted, {left} not: {error.reason}. Run it again to finish.")
+            return 1
+        except Unfinished as error:
+            print(
+                f"{gone} deleted; one did not finish ({error}) and is marked: the service"
+                " completes it by itself within minutes, or run this again."
+            )
+            return 1
+    print(f"{gone} account{'s' if gone != 1 else ''} deleted, here and at the sign-in service")
     return 0
 
 
@@ -2395,10 +2460,14 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
-    us = sub.add_parser("users", help="accounts: give one a role (user | maintainer)")
-    us.add_argument("action", choices=["role"])
+    us = sub.add_parser(
+        "users", help="accounts: give one a role, export what is kept about one, delete one"
+    )
+    us.add_argument("action", choices=["role", "export", "delete"])
     us.add_argument("email")
-    us.add_argument("role", choices=["user", "maintainer"])
+    us.add_argument("role", nargs="?", choices=["user", "maintainer"])
+    us.add_argument("--out", help="export: the file to write (must not exist)")
+    us.add_argument("--yes", action="store_true", help="delete: do not ask again")
     us.set_defaults(run=cmd_users)
     rr = sub.add_parser(
         "reread-pages",
