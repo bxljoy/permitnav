@@ -502,7 +502,7 @@ export async function deleteConversation(id: string): Promise<void> {
 
 export const WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted.";
 export const NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later.";
-export const NOT_FINISHED = "Deleting your account did not finish. Try again: asking twice does no harm.";
+export const NOT_FINISHED = "Deleting your account did not finish. It will be completed automatically; you do not need to ask again.";
 export const EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later.";
 const NOT_SIGNED_IN = "You have been signed out. Sign in again.";
 

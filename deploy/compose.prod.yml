@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
 
   caddy:
-    image: caddy:2.10.2
+    image: caddy:2.11.9   # 2.11 is the first that closes a log file by the clock (roll_at)
     ports:
       - "80:80"
       - "443:443"
@@ -36,6 +36,7 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data      # certificates
       - caddy_config:/config
+      - caddy_logs:/var/log/caddy   # access logs: 30 days (deploy/Caddyfile)
     depends_on:
       - api
     restart: unless-stopped
@@ -44,3 +45,4 @@ volumes:
   raw:
   caddy_data:
   caddy_config:
+  caddy_logs:

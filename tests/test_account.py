@@ -16,7 +16,7 @@ import pytest
 
 from permitnav import cli
 from permitnav import quota as quotas
-from permitnav.account import Account
+from permitnav.account import Account, Unfinished
 from permitnav.api import (
     EXPORT_TOO_OFTEN,
     NOT_DELETED,
@@ -27,6 +27,7 @@ from permitnav.api import (
 from permitnav.auth.identity import (
     NOT_PERMITTED,
     NOT_REMOVED,
+    UNCONFIRMED,
     UNREACHABLE,
     IdentityError,
 )
@@ -104,6 +105,83 @@ def test_an_account_the_sign_in_service_could_not_remove_is_not_deleted_at_all(
     with pytest.raises(IdentityError):
         Account(lambda: psycopg.connect(corpus)).delete(anna, refused)
     assert {table: count(corpus, table) for table in before} == before
+    # Certainly not removed there: nothing is left waiting to be deleted later.
+    assert rows(
+        corpus, "SELECT count(*) FROM app_user WHERE deletion_requested_at IS NOT NULL"
+    ) == [(0,)]
+    account = Account(lambda: psycopg.connect(corpus))
+    assert account.finish_pending(lambda *who: None, older_than_s=0) == (0, 0)
+    assert count(corpus, "app_user") == before["app_user"]
+
+
+def pending(url: str) -> list[tuple]:
+    return rows(url, "SELECT email FROM app_user WHERE deletion_requested_at IS NOT NULL")
+
+
+def test_a_deletion_left_half_done_is_completed_without_the_person(corpus: str) -> None:
+    """Both directions of a failure between the two systems, and the process stopping in
+    between: each leaves the account marked, and the service completes it by itself."""
+    _, anna, berit = filled(corpus)
+    account = Account(lambda: psycopg.connect(corpus))
+    asked: list[str] = []
+
+    # 1. The sign-in service removed its account, then the database went away.
+    def removes_then_the_database_goes(issuer: str, subject: str) -> None:
+        asked.append(subject)
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    with pytest.raises(Unfinished) as first:
+        account.delete(anna, removes_then_the_database_goes)
+    assert str(first.value) == "OperationalError"  # the kind of failure, nothing of her
+    assert pending(corpus) == [(ANNA,)] and count(corpus, "conversation") == 3  # still here
+
+    # 2. No answer came from the sign-in service: not known whether it removed it.
+    def no_answer(issuer: str, subject: str) -> None:
+        raise IdentityError(UNCONFIRMED)
+
+    with pytest.raises(Unfinished):
+        account.delete(berit, no_answer)
+    assert sorted(pending(corpus)) == [(ANNA,), (BERIT,)]
+
+    # A deletion still under way is left alone; one that has waited is completed. The
+    # service is asked again, which does no harm: already gone counts as removed.
+    assert account.finish_pending(lambda *who: asked.append(who[1])) == (0, 0)
+    still_down = account.finish_pending(no_answer, older_than_s=0)
+    assert still_down == (0, 2) and count(corpus, "app_user") == 2  # tried again next time
+    assert account.finish_pending(lambda *who: asked.append(who[1]), older_than_s=0) == (2, 0)
+    assert sorted(asked) == ["uid-anna", "uid-anna", "uid-berit"]
+    assert count(corpus, "app_user") == 0 and count(corpus, "message") == 0
+    assert {kind for kind, _ in rows(corpus, "SELECT kind, id FROM deletion_record")} == {
+        "user",
+        "conversation",
+    }
+    assert account.finish_pending(lambda *who: None, older_than_s=0) == (0, 0)
+
+
+def test_a_deletion_cut_short_by_a_restart_is_completed_when_the_service_starts(
+    corpus: str, caplog
+) -> None:
+    """The process stopped between asking the sign-in service and committing: all that is
+    left is the mark. Starting the service completes it, here and at the sign-in service."""
+    site = Site(corpus)
+    machine(site.provider)
+    with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
+        for one in (anna, berit):
+            assert one.post("/ask", json={"question": QUESTION}).status_code == 200
+    with psycopg.connect(corpus) as conn:
+        conn.execute(
+            "UPDATE app_user SET deletion_requested_at = now() - interval '10 minutes'"
+            " WHERE email = %s",
+            (ANNA,),
+        )
+    site.provider.calls.clear()
+    with site.browser() as nobody:  # the service starts
+        assert nobody.get("/health").status_code == 200
+    assert ("accounts:delete", {"localId": f"uid-{ANNA}"}) in site.provider.calls
+    assert rows(corpus, "SELECT email FROM app_user") == [(BERIT,)]
+    assert count(corpus, "conversation") == 1
+    assert "account deletions completed: 1; still waiting: 0" in caplog.text
+    assert ANNA not in caplog.text
 
 
 def test_the_operator_exports_and_deletes_by_address_for_a_person_who_cannot_sign_in(
@@ -174,7 +252,7 @@ def test_the_sign_in_service_is_asked_to_remove_the_account_with_the_machines_cr
         ((429, {}), f"{NOT_REMOVED} (HTTP 429)"),
         ((401, {}), NOT_PERMITTED),
         ((403, {"error": {"status": "PERMISSION_DENIED"}}), NOT_PERMITTED),
-        ((503, {}), UNREACHABLE),
+        ((503, {}), UNCONFIRMED),  # its own failure: it may or may not have removed it
     ],
 )
 def test_only_an_account_known_to_be_gone_counts_as_removed(
@@ -201,8 +279,15 @@ def test_without_the_machines_credential_nothing_is_asked_and_nothing_counts_as_
         assert [name for name, _ in provider.calls] == ["token"]
     provider = Provider()
     provider.down = True
-    with pytest.raises(IdentityError):
+    with pytest.raises(IdentityError) as never_asked:
         platform(provider).delete_account(ISSUER, "uid-anna")
+    assert never_asked.value.reason == UNREACHABLE  # no credential: certainly not removed
+    # Asked, and the reply never came: not known, which is said as such.
+    asked = platform(provider)
+    asked._credential = lambda: "machine-token"  # type: ignore[attr-defined]
+    with pytest.raises(IdentityError) as no_reply:
+        asked.delete_account(ISSUER, "uid-anna")
+    assert no_reply.value.reason == UNCONFIRMED
     # An account another provider vouched for is not this one's to remove: left alone.
     other = Provider()
     platform(other).delete_account("https://idp", "uid-anna")
@@ -229,6 +314,7 @@ def test_a_deletion_that_did_not_finish_here_is_finished_and_never_handed_on(cor
         assert (failed.status_code, failed.json()) == (503, {"detail": NOT_FINISHED})
         assert "Nothing was deleted" not in NOT_FINISHED
         assert removed == [f"uid-{ANNA}"] and count(corpus, "conversation") == 1
+        assert pending(corpus) == [(ANNA,)]  # written down: it will be completed
     (old,) = rows(corpus, "SELECT id FROM app_user")
     (kept,) = rows(corpus, "SELECT id FROM conversation")
     # She signs in again instead of asking twice: a new id for the same address.
@@ -314,7 +400,13 @@ def test_when_the_sign_in_service_fails_the_account_stays_and_the_person_is_told
         site.provider.replies["accounts:delete"] = (403, {"error": {"message": ANNA}})
         assert anna.post("/account/delete", json={"confirm": ANNA}).status_code == 503
         assert NOT_PERMITTED in caplog.text and ANNA not in caplog.text
-        # Removed there on an earlier try that failed here afterwards: asked again, done.
+        assert pending(corpus) == []  # refused twice: nothing waits to be deleted later
+        # No answer from the service: not said to have deleted nothing, and written down.
+        site.provider.replies["accounts:delete"] = (503, {})
+        unsure = anna.post("/account/delete", json={"confirm": ANNA})
+        assert (unsure.status_code, unsure.json()) == (503, {"detail": NOT_FINISHED})
+        assert pending(corpus) == [(ANNA,)] and anna.get("/me").status_code == 200
+        # Removed there on that try after all: she asks again, and it is done.
         site.provider.replies["accounts:delete"] = (400, {"error": {"message": "USER_NOT_FOUND"}})
         assert anna.post("/account/delete", json={"confirm": ANNA}).status_code == 200
     assert count(corpus, "app_user") == 0

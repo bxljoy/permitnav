@@ -76,8 +76,9 @@ export function DeleteConversations({ doing, reports, start = "idle" }: { doing:
     <section>
       <h2>Delete all conversations</h2>
       <p>
-        Removes every conversation in your account, with its answers. Your account stays, and you can go on asking.
-        This cannot be undone.
+        Empties your account and keeps it. Every conversation goes, with its questions and answers; your account
+        stays, you stay signed in and you can go on asking. To remove the account itself, use "Delete your account"
+        below. Deleted conversations cannot be brought back.
       </p>
       {state === "idle" ? (
         <p>
@@ -137,16 +138,28 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted }: { email
     <section>
       <h2>Delete your account</h2>
       <p>
-        Removes your account{conversations ? ", every conversation in it," : ""} and your account at the sign-in
-        service, which holds your email address. It happens at once and cannot be undone.
-        {open && " You can sign in again afterwards: that makes a new, empty account."}
+        <strong>This one is permanent.</strong>{" "}
+        {conversations ? "It removes the account itself, not only what is in it, and it cannot be undone." : "It removes the account itself, and it cannot be undone."}
+        {open && " You can sign in again afterwards, which makes a new, empty account."}
       </p>
-      <p>What is not removed with it:</p>
+      <h3>Removed at once</h3>
       <ul>
-        <li>Nightly backups made before today, which are gone for good after about 40 days.</li>
-        <li>How many questions you asked on each of the last 35 days, kept under a key that does not name you, so that a new account does not start a new daily limit.</li>
+        <li>Your account here: your email address, your sign-in identifier and your signed-in browsers.</li>
+        {conversations && <li>Every conversation in it, with its questions, answers and what each answer was built from.</li>}
+        <li>Your account at Google's sign-in service, which holds your email address. Both are removed, or neither is.</li>
+      </ul>
+      <h3>Kept for a limited time, then removed</h3>
+      <ul>
+        <li>Nightly backups made before now: about 40 days.</li>
+        <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
+        <li>The web server's log (the internet address, path and time of each request, never what you typed): 30 days.</li>
+        <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
+      </ul>
+      <h3>Not removed</h3>
+      <ul>
         <li>Answers you saved for review: they are stored without your account. Withdraw them first, from the answer, if you want them gone.</li>
-        <li>Technical records of each question (timings, cost, which passages were found), which hold no text and nothing that says whose they were.</li>
+        <li>Technical records of each question (timings, cost, which passages were found): they hold no text and nothing that says whose they were.</li>
+        <li>A note that an account was deleted (an identifier and the time), and the public legal text answers were built from.</li>
       </ul>
       <form className="account-delete" onSubmit={remove}>
         <label htmlFor="confirm-address">To confirm, type the address of this account ({email}):</label>

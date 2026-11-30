@@ -30,6 +30,7 @@ from typing import IO, Any
 import psycopg
 
 from permitnav import db
+from permitnav.auth.identity import UNCONFIRMED, IdentityError
 
 FORMAT = 1  # the shape of the copy; raised when a field changes its meaning
 SPOOL_BYTES = 2_000_000  # a copy larger than this is written to a temporary file, not memory
@@ -59,6 +60,12 @@ def _plain(value: Any) -> Any:
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=_plain, indent=1)
+
+
+class Unfinished(Exception):
+    """A deletion that was asked for and is not complete: the account is still here and
+    marked, and `Account.finish_pending` will complete it. Its message is a fixed reason
+    or the name of an error's type: nothing of the person."""
 
 
 def remove(conn: psycopg.Connection, user_id: uuid.UUID) -> tuple[str, str] | None:
@@ -112,23 +119,83 @@ class Account:
     ) -> bool:
         """Remove the account and everything it owns; False when there is no such account.
         `at_provider(issuer, subject)` removes the person's account at the sign-in service
-        and raises when it could not: nothing is deleted here then.
+        and raises IdentityError when it did not.
 
-        One failure leaves the two places apart: the service removed its account and the
-        commit here did not happen (the database or the process went away in between).
-        Asking again finishes it (the service answers that its account is gone). If the
-        person signs in again instead, the service gives them a new id, and signing in
-        removes the account left behind under the old one (permitnav.auth.sessions): what
-        they asked to have deleted is deleted, and never handed to a new account."""
+        Two systems cannot be changed in one step, so the request is written down first:
+        1. The account is marked as being deleted, and that is committed.
+        2. Its rows are deleted and the sign-in service is asked to remove its account,
+           inside one transaction that is committed only when the service has.
+
+        What can go wrong, and where it leaves things:
+        - The service certainly did not remove its account (it refused, or could not be
+          asked): the rows come back, the mark is taken off, IdentityError. Nothing was
+          deleted anywhere; the person is told so and can ask again.
+        - It is not known whether the service removed it (no answer came), or it did and
+          the commit here failed, or the process died in between: the rows are still here
+          and the mark stays. `finish_pending` completes such a deletion by itself (asking
+          the service again does no harm: already gone counts as removed). The person
+          asking again, or signing in again, completes it too.
+        The second case is raised as `Unfinished`. No path leaves an account here that
+        nothing will remove, or a deletion reported as not having happened that later
+        happens."""
+        with self._connect() as conn, conn.transaction():
+            marked = conn.execute(
+                "UPDATE app_user SET deletion_requested_at = now() WHERE id = %s", (user_id,)
+            ).rowcount
+        if not marked:
+            return False
+        try:
+            return self._remove(user_id, at_provider)
+        except IdentityError as error:
+            if error.reason == UNCONFIRMED:
+                raise Unfinished(error.reason) from None
+            try:  # certainly not removed there: nothing is deleted, and nothing is pending
+                with self._connect() as conn, conn.transaction():
+                    conn.execute(
+                        "UPDATE app_user SET deletion_requested_at = NULL WHERE id = %s",
+                        (user_id,),
+                    )
+            except Exception:  # the mark could not be taken off: it will be finished
+                raise Unfinished(error.reason) from None
+            raise
+        except Exception as error:
+            raise Unfinished(type(error).__name__) from error
+
+    def _remove(self, user_id: uuid.UUID, at_provider: Callable[[str, str], None] | None) -> bool:
         with self._connect() as conn, conn.transaction():
             who = remove(conn, user_id)
             if who is None:
-                return False
+                return False  # removed meanwhile by another asking
             if at_provider is not None:
-                # Last, and inside the transaction: if the sign-in service cannot remove
-                # its account, nothing above is kept and the person can try again.
+                # Last, and inside the transaction: unless the sign-in service has removed
+                # its account, nothing above is kept.
                 at_provider(*who)
         return True
+
+    def finish_pending(
+        self, at_provider: Callable[[str, str], None] | None = None, older_than_s: float = 120.0
+    ) -> tuple[int, int]:
+        """Complete the deletions that were asked for and did not finish (see `delete`).
+        Returns how many were completed and how many are still waiting (the sign-in
+        service could not be asked just now: tried again at the next call). `older_than_s`
+        leaves alone a deletion that is still under way."""
+        with self._connect() as conn:
+            waiting = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM app_user WHERE deletion_requested_at IS NOT NULL"
+                    " AND deletion_requested_at < now() - make_interval(secs => %s)"
+                    " ORDER BY deletion_requested_at",
+                    (older_than_s,),
+                ).fetchall()
+            ]
+        done = 0
+        for user_id in waiting:
+            try:
+                done += self._remove(user_id, at_provider)
+            except IdentityError:
+                continue  # still marked: the next call tries again
+        return done, len(waiting) - done
 
     def ids_for(self, email: str) -> list[uuid.UUID]:
         """Every account with this address, the oldest first (the operator's way in, for a

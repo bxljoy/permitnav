@@ -41,7 +41,7 @@ from pydantic import (
 
 from permitnav import conversations, tracing
 from permitnav import quota as quotas
-from permitnav.account import Account
+from permitnav.account import Account, Unfinished
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
 from permitnav.auth.identity import IdentityError
@@ -82,7 +82,11 @@ TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and a
 # About one's own account (the page shows these word for word):
 WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted."
 NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later."
-NOT_FINISHED = "Deleting your account did not finish. Try again: asking twice does no harm."
+NOT_FINISHED = (
+    "Deleting your account did not finish. It will be completed automatically;"
+    " you do not need to ask again."
+)
+FINISH_EVERY_S = 600.0  # how often deletions that did not finish are looked for
 EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later."
 EXPORTS = (5, 3600.0)  # copies of one's data per account in so many seconds
 TOO_MANY_CONVERSATIONS = (
@@ -403,6 +407,12 @@ def _request_span(http: Request) -> Span | None:
     return getattr(http.state, "request_span", None)
 
 
+def _every(stop: threading.Event, run: Callable[[], None], seconds: float = FINISH_EVERY_S) -> None:
+    """Run something every so often until told to stop (a daemon thread's whole life)."""
+    while not stop.wait(seconds):
+        run()
+
+
 def _user(http: Request) -> User | None:
     """The signed-in person, when the request was let through by a session (`authorised`
     puts them there); None for an access token."""
@@ -445,6 +455,16 @@ def create_app(
         secret = auth.secret
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
+
+    def finish_deletions() -> None:
+        assert auth is not None and account is not None
+        try:
+            done, waiting = account.finish_pending(auth.identity.delete_account)
+        except Exception as error:
+            log.error("unfinished deletions not looked for: %s", type(error).__name__)
+            return
+        if done or waiting:
+            log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -494,7 +514,15 @@ def create_app(
             keep = getattr(state["service"], "keep_judgements", None)
             if keep is not None:
                 keep(store.judged)
+        stop = threading.Event()
+        if auth is not None and account is not None:
+            # Deletions that were asked for and did not finish (the process stopped, or
+            # the sign-in service gave no answer): completed now, and looked for again
+            # every so often, so that none waits for the person to come back.
+            finish_deletions()
+            threading.Thread(target=_every, args=(stop, finish_deletions), daemon=True).start()
         yield
+        stop.set()
         try:
             close = getattr(state["service"], "close", None)
             if close is not None:
@@ -659,15 +687,20 @@ def create_app(
                 raise HTTPException(status_code=400, detail=WRONG_CONFIRMATION)
             try:
                 account.delete(user.id, auth.identity.delete_account)
+            except Unfinished as error:
+                # Asked for and not complete (no answer from the sign-in service, or it
+                # removed its account and the commit here failed): the account is marked,
+                # and it is completed without the person (`finish_deletions`).
+                log.error("account deletion not finished, will be completed: %s", error)
+                raise HTTPException(status_code=503, detail=NOT_FINISHED) from None
             except IdentityError as error:
-                # One of a few fixed reasons, none of which says anything of the person.
+                # The sign-in service certainly did not remove its account: nothing is
+                # deleted. One of a few fixed reasons, none of which says who.
                 log.error("account not deleted: %s", error.reason)
                 raise HTTPException(status_code=503, detail=NOT_DELETED) from None
-            except Exception as error:
-                # Perhaps after the sign-in service removed its account (the commit failed):
-                # not "nothing was deleted". Asked again, it finishes.
+            except Exception as error:  # before anything was asked of anyone
                 _crashed(error)
-                raise HTTPException(status_code=503, detail=NOT_FINISHED) from None
+                raise HTTPException(status_code=503, detail=NOT_DELETED) from None
             clear_cookie(response, SESSION)
             return {"deleted": True}
 

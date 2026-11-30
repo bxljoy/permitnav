@@ -49,6 +49,8 @@ BAD_TOKEN = "the identity token was not accepted"  # noqa: S105
 NOT_ADMITTED = "registration is not open yet"  # refused before the provider made an account
 NOT_PERMITTED = "the server may not remove accounts at the identity provider"
 NOT_REMOVED = "the identity provider did not remove the account"  # with the status it gave
+# Asked to remove an account and no answer came (or a failure of its own): it may have.
+UNCONFIRMED = "the identity provider did not say whether it removed the account"
 
 # Where a server on Google Cloud asks for its own short-lived credential (by address: no
 # name to look up). Removing an account needs one: the API key alone may not.
@@ -270,21 +272,29 @@ class IdentityPlatform:
         """Remove a person's account here at the provider, which holds their email address.
         Already gone counts as removed, so it can be asked again after a failure. An account
         another provider vouched for (a test's) is not ours to remove and is left alone.
-        Raises IdentityError when the account may still be there."""
+
+        Raises IdentityError when the account may still be there. Its reason tells two
+        cases apart, because what must happen next differs: `UNCONFIRMED` when the request
+        was sent and no clear answer came (the account may or may not be gone), and any
+        other reason when the provider certainly did not remove it."""
         if issuer != self.issuer:
             return
-        token = self._credential()
-        status, _, raw = self._call(
-            f"{TOOLKIT}/projects/{urllib.parse.quote(self.project_id, safe='')}/accounts:delete",
-            json.dumps({"localId": subject}).encode(),
-            {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
-        )
+        token = self._credential()  # not got: nothing was asked, nothing was removed
+        try:
+            project = urllib.parse.quote(self.project_id, safe="")
+            status, _, raw = self._call(
+                f"{TOOLKIT}/projects/{project}/accounts:delete",
+                json.dumps({"localId": subject}).encode(),
+                {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            )
+        except IdentityError:
+            raise IdentityError(UNCONFIRMED) from None  # sent, and the reply never came
         if status == 200 or (status == 400 and b"USER_NOT_FOUND" in raw):
             return
         if status in (401, 403):
             raise IdentityError(NOT_PERMITTED)
         if status >= 500:
-            raise IdentityError(UNREACHABLE)
+            raise IdentityError(UNCONFIRMED)
         # A wrong project, a limit, a request it did not understand: the status says which,
         # and says nothing of the person.
         raise IdentityError(f"{NOT_REMOVED} (HTTP {status})")

@@ -22,29 +22,48 @@ describe("the account page", () => {
     expect(words).toContain("answers you saved for review, which are stored without your account");
   });
 
-  it("says what deleting the account does and what it does not remove, before anything is pressed", () => {
-    expect(words).toContain("Removes your account, every conversation in it, and your account at the sign-in service");
+  it("says what deleting the account removes at once, what stays for a time and what is not removed, before anything is pressed", () => {
+    expect(words).toContain("This one is permanent.");
     expect(words).toContain("cannot be undone");
-    expect(words).toContain("You can sign in again afterwards: that makes a new, empty account.");
-    for (const stays of [
-      "Nightly backups made before today, which are gone for good after about 40 days",
-      "How many questions you asked on each of the last 35 days",
+    expect(words).toContain("You can sign in again afterwards, which makes a new, empty account.");
+    for (const said of [
+      "Removed at once",
+      "Your account here: your email address, your sign-in identifier and your signed-in browsers",
+      "Every conversation in it",
+      "Your account at Google's sign-in service, which holds your email address. Both are removed, or neither is.",
+      "Kept for a limited time, then removed",
+      "Nightly backups made before now: about 40 days",
+      "under a key that does not name you: 35 days",
+      "The web server's log (the internet address, path and time of each request, never what you typed): 30 days",
+      "for a time that is Google's to decide",
+      "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",
       "Technical records of each question",
+      "A note that an account was deleted (an identifier and the time)",
     ]) {
-      expect(words).toContain(stays);
+      expect(words).toContain(said);
     }
+    // It does not say that everything is gone everywhere at once.
+    expect(words).not.toMatch(/(everything|all (of )?your data) (is|will be) (deleted|removed|erased) (immediately|at once|everywhere)/i);
     // The address must be typed: the button cannot be pressed until it has been.
     expect(html).toMatch(/<button type="submit" class="danger" disabled="">Delete my account<\/button>/);
     expect(words).toContain("type the address of this account (anna@example.org)");
+  });
+
+  it("tells deleting conversations apart from deleting the account", () => {
+    expect(words).toContain("Empties your account and keeps it.");
+    expect(words).toContain("your account stays, you stay signed in and you can go on asking");
+    expect(words).toContain('To remove the account itself, use "Delete your account" below.');
+    expect(words).toContain("It removes the account itself, not only what is in it");
   });
 
   it("offers deleting all conversations only where conversations are kept", () => {
     expect(html).toContain("Delete all conversations");
     const off = text(page({ email: "anna@example.org", conversations: false, open: false }));
     expect(off).not.toContain("Delete all conversations");
-    expect(off).toContain("Removes your account and your account at the sign-in service");
-    expect(off).not.toContain("every conversation in it");
+    expect(off).toContain("It removes the account itself, and it cannot be undone.");
+    expect(off).not.toContain("Every conversation in it");
+    expect(off).not.toContain("not only what is in it");
     // Where new accounts are not being made, it does not say one can be.
     expect(off).not.toContain("makes a new, empty account");
   });
@@ -85,7 +104,7 @@ describe("the account page", () => {
     expect(NOT_DELETED).toContain("Nothing was deleted");
     // A deletion that may be half done is not said to have deleted nothing.
     expect(NOT_FINISHED).not.toContain("Nothing was deleted");
-    expect(NOT_FINISHED).toContain("Try again");
+    expect(NOT_FINISHED).toContain("completed automatically");
     expect(EXPORT_TOO_OFTEN).toContain("this hour");
   });
 });

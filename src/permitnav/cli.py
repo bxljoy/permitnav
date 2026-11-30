@@ -1145,7 +1145,7 @@ def cmd_users(args: argparse.Namespace) -> int:
     `delete`: remove the account with everything in it, here and at the sign-in service,
     for someone who asked for it and cannot sign in. Asks for the address again first."""
     from permitnav import quota
-    from permitnav.account import Account
+    from permitnav.account import Account, Unfinished
     from permitnav.auth.identity import IdentityError
     from permitnav.auth.routes import from_environment
     from permitnav.auth.sessions import Accounts
@@ -1202,6 +1202,12 @@ def cmd_users(args: argparse.Namespace) -> int:
         except IdentityError as error:
             left = len(ids) - gone
             print(f"{gone} deleted, {left} not: {error.reason}. Run it again to finish.")
+            return 1
+        except Unfinished as error:
+            print(
+                f"{gone} deleted; one did not finish ({error}) and is marked: the service"
+                " completes it by itself within minutes, or run this again."
+            )
             return 1
     print(f"{gone} account{'s' if gone != 1 else ''} deleted, here and at the sign-in service")
     return 0

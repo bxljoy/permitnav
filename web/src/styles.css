@@ -308,6 +308,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 .notice article { width: min(720px, 100%); margin-inline: auto; line-height: 1.65; }
 .notice h1 { font: 600 clamp(1.6rem, 4vw, 2.1rem)/1.2 var(--serif); margin: 0.6rem 0 0.2rem; text-wrap: balance; }
 .notice h2 { font: 600 1.15rem/1.3 var(--serif); margin: 2rem 0 0.4rem; text-wrap: balance; }
+.notice h3 { font-size: 1rem; font-weight: 600; line-height: 1.35; margin: 1.2rem 0 0.2rem; }
 .notice p { margin: 0.5rem 0; }
 .notice ul { margin: 0.5rem 0; padding-left: 1.2rem; display: grid; gap: 0.45rem; }
 .notice a { color: var(--accent); }

@@ -1,15 +1,34 @@
 # HTTPS in front of the API (phase 3). Caddy gets and renews a Let's Encrypt certificate for
 # DOMAIN (set in /opt/permitnav/.env; the DNS record must point here, without a proxy).
+#
+# Every log Caddy writes can hold the address a request came from, so none is kept
+# without end (docs/DESIGN.md, "The web server's log is kept for 30 days"): each goes to a
+# file that is closed at midnight (UTC) and removed once it is 30 days old. No line is
+# older than 31 days. The files are in the `caddy_logs` volume, not in the container's own
+# log, which has no way to remove by age.
 {
 	servers {
 		protocols h1 h2  # no HTTP/3: the firewall opens TCP 80/443 only
+	}
+	# Caddy's own messages, and requests no site block below answers (they carry addresses too).
+	log {
+		output file /var/log/caddy/caddy.log {
+			roll_at 00:00
+			roll_keep_for 720h
+			roll_keep 40
+		}
+		format json
 	}
 }
 
 {$DOMAIN} {
 	# Access logs: method, path, status and timing, never request bodies (questions).
 	log {
-		output stdout
+		output file /var/log/caddy/access.log {
+			roll_at 00:00
+			roll_keep_for 720h
+			roll_keep 40
+		}
 		format json
 	}
 	# Saved feedback is stored without anything that ties it to a request; a log line with

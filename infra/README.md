@@ -58,7 +58,9 @@ cd /opt/permitnav
 C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
 ```
 
-- **Logs:** `sudo $C logs -f api caddy` (Caddy's access logs: path, status, timing; no bodies).
+- **Logs:** `sudo $C logs -f api` for the API; `sudo $C exec caddy tail -f /var/log/caddy/access.log`
+  for the web server's access log (path, status, timing; no bodies). Caddy's logs are files in
+  the `caddy_logs` volume, a new one each midnight UTC, removed after 30 days (`deploy/Caddyfile`).
 - **Updates deploy themselves:** every 5 minutes the VM checks `main`; for a new commit whose
   required checks passed, it pulls the API image CI built (`ghcr.io/bxljoy/permitnav-api`,
   run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy
@@ -182,9 +184,12 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     sign-in service too, with the VM's own credential; that needs the one-permission role
     in `infra/main.tf` (`firebaseauth.users.delete`), applied with
     `terraform apply -target=google_project_iam_custom_role.delete_sign_in_accounts
-    -target=google_project_iam_member.vm_delete_sign_in_accounts`. Without it, deleting
-    answers "could not be deleted just now", deletes nothing, and the API's log says
-    "the server may not remove accounts at the identity provider".
+    -target=google_project_iam_member.vm_delete_sign_in_accounts` (applied 2026-11-30).
+    Without it, deleting answers "could not be deleted just now", deletes nothing, and the
+    API's log says "the server may not remove accounts at the identity provider". A deletion
+    that did not finish (the log says "account deletion not finished, will be completed")
+    is completed by the API itself at its next start and every ten minutes; nothing needs
+    doing by hand, and `sudo $C restart api` does it at once.
   - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, on in production
     since that day). With accounts
     on, a signed-in person's questions and answers are kept in PostgreSQL and come back on
