@@ -51,8 +51,7 @@ STATE_TTL = 10 * 60
 CLOSED = "registration is not open yet"
 # While the service is making sure it holds nothing that was deleted (permitnav.ledger).
 PAUSED = (
-    "Signed-in use is paused for a moment while the service finishes starting."
-    " Try again in a few minutes."
+    "Signed-in use is paused while the service checks its record of deletions. Try again later."
 )
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
@@ -333,6 +332,9 @@ def add_routes(
         return _finish(response, lambda: auth.identity.finish_email_link(email, given.code))
 
     def _finish(response: Response, identify: Callable[[], Any]) -> dict[str, bool]:
+        if auth.paused():
+            # No account is made, found or signed in to while none may be served.
+            raise HTTPException(status_code=503, detail=PAUSED)
         try:
             _, user_session = auth.accounts.sign_in(identify())
         except IdentityError as error:

@@ -1183,6 +1183,10 @@ def cmd_users(args: argparse.Namespace) -> int:
             return 2
         from permitnav.review import Refused, Review
 
+        closed = _not_applied()
+        if closed:
+            print(f"not made: {closed} (permitnav deletions status)")
+            return 1
         operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
         try:
             for user_id in ids:
@@ -1237,6 +1241,25 @@ def cmd_users(args: argparse.Namespace) -> int:
     return 0
 
 
+def _not_applied() -> str | None:
+    """Why nothing of anyone's may be read just now, or None. Where deletions are listed
+    outside the database, a database that has not taken in the whole list may be a
+    restored one, holding what its owner deleted: the operator's tools read nothing from
+    it either, until the list has been applied."""
+    from permitnav import ledger
+
+    kept = ledger.from_environment()
+    if kept is None:
+        return None
+    try:
+        found = kept.inspect()
+    except ledger.LedgerError as error:
+        return f"the deletion list could not be read ({error})"
+    if found.objects or not found.verified:
+        return "the deletion list has not been applied to this database"
+    return None
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     """Reading a stored conversation as the operator (permitnav.review): only for one of the
     purposes the privacy notice gives, with a reason, and on record before anything is shown.
@@ -1255,6 +1278,11 @@ def cmd_review(args: argparse.Namespace) -> int:
     from permitnav.review import NEEDS_AGREEMENT, PURPOSES, Refused, Review
 
     review = Review()
+    if args.action in ("show", "find"):
+        closed = _not_applied()
+        if closed:
+            print(f"not shown: {closed} (permitnav deletions status)")
+            return 1
     if args.action == "flagged":
         found = review.flagged(args.days)
         for one in found:
@@ -1353,7 +1381,18 @@ def _unverified(found: Replayed) -> None:
     for name in found.unreadable:
         print(f"NOT VERIFIED: {name} could not be read in full")
     for name in found.missing:
-        print(f"NOT VERIFIED: {name} is named by the list and is not there")
+        print(
+            f"NOT VERIFIED: {name} should be on the list and is not there. What it held, and"
+            " whether objects before it are gone too, cannot be known from here: recover it"
+            " from the bucket's soft delete, or restore a newer backup. Accepting it means"
+            " accepting that deletions may be back."
+        )
+    if found.ends:
+        print(
+            f"NOT VERIFIED: the list's newest object, {found.ends[0]}, was written"
+            f" {found.ends[1]}; one is written every day. Either the end of the list is lost"
+            " or the service was down since then (then: deletions accept-end)."
+        )
     if not found.verified:
         print("no account is served until this is resolved (see infra/README.md)")
 
@@ -1366,7 +1405,11 @@ def cmd_deletions(args: argparse.Namespace) -> int:
     `push`: write the ones that are not.
     `accept <object> --reason <why>`: the operator's decision about an object that cannot
     be read, or one that is missing, after looking into it: taken as dealt with, so that
-    the list can be verified again and accounts served. Kept with its reason.
+    the list can be verified again and accounts served. Kept with its reason. For an
+    object that is gone and cannot be recovered, this accepts that whatever it listed as
+    deleted may be back.
+    `accept-end <object> --reason <why>`: the list's newest object is old, and that is
+    right (the service was down since then): it really is the end.
     `replay`: remove from the database whatever the list says was deleted. The service
     does this by itself each time it starts; this is for doing it by hand after a restore,
     before the service is started (run `permitnav migrate` first: an older backup does not
@@ -1387,12 +1430,15 @@ def cmd_deletions(args: argparse.Namespace) -> int:
                 f" {found.conversations} conversations, {found.accounts} accounts"
             )
             _unverified(found)
-        elif args.action == "accept":
+        elif args.action in ("accept", "accept-end"):
             if not args.name or not args.reason:
-                print("deletions accept <object name> --reason <why>")
+                print(f"deletions {args.action} <object name> --reason <why>")
                 return 2
-            kept.accept(args.name, args.reason)
-            print(f"{args.name} is taken as dealt with; the list is checked again at the next try")
+            if args.action == "accept":
+                kept.accept(args.name, args.reason)
+            else:
+                kept.accept_end(args.name, args.reason)
+            print(f"{args.name}: noted; the list is checked again at the next try")
         else:
             print(f"{kept.waiting()} deletions not on the list yet")
             found = kept.inspect()
@@ -2659,7 +2705,7 @@ def main(argv: list[str] | None = None) -> int:
     dl = sub.add_parser(
         "deletions", help="the list of deletions outside the database: status, push, replay"
     )
-    dl.add_argument("action", choices=["status", "push", "replay", "accept"])
+    dl.add_argument("action", choices=["status", "push", "replay", "accept", "accept-end"])
     dl.add_argument("name", nargs="?", help="accept: the object's name")
     dl.add_argument("--reason", help="accept: why it is taken as dealt with")
     dl.set_defaults(run=cmd_deletions)

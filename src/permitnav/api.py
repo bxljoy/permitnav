@@ -25,6 +25,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import anyio
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from opentelemetry import context as otel_context
@@ -363,11 +364,17 @@ def _first_part(error: Exception) -> str:
 
 
 def _has_kept_a_list(connect: Callable[[], Any]) -> bool:
+    """Whether this database has ever kept or applied a list of deletions. A database from
+    before the list has no such table: no. Anything else that goes wrong is not "no": the
+    start stops, because not knowing must not be taken for nothing to worry about."""
     try:
         return ledgers.Ledger(ledgers.Directory("/nonexistent"), connect).used()
-    except Exception as error:  # the database away, or from before the list: not known
-        log.error("whether a deletion list was kept is not known: %s", type(error).__name__)
+    except psycopg.errors.UndefinedTable:
         return False
+    except Exception as error:
+        raise RuntimeError(
+            f"whether this database kept a list of deletions is not known ({type(error).__name__})"
+        ) from None
 
 
 def _said(error: BaseException) -> str:
@@ -478,10 +485,16 @@ def create_app(
         raise RuntimeError("conversations are kept for accounts: there are none")
     if ours and auth is not None and ledger is None:
         ledger = ledgers.from_environment(auth.accounts.connect)
+    if auth is not None and ledger is not None:
+        # Closed until the list has been applied, from the first moment: an app whose
+        # start-up never ran (mounted inside another, or under a server that skips it)
+        # serves no account, instead of serving a database nobody checked.
+        auth.paused = lambda: not state.get("replayed", False)
     if auth is not None and account is None:
         secret = auth.secret
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
+    stopping = threading.Event()  # set when the service stops: its threads end
 
     def listed() -> None:
         """Write the deletions just made to the list outside the database. Never the
@@ -530,10 +543,11 @@ def create_app(
             # be short of a deletion. Not served on that footing; the operator decides
             # (`permitnav deletions status`, then `deletions accept`).
             log.error(
-                "the deletion list could not be verified: %d objects unreadable, %d missing;"
-                " no account is served until it is",
+                "the deletion list could not be verified: %d objects unreadable, %d missing,"
+                " end old: %s; no account is served until it is",
                 len(found.unreadable),
                 len(found.missing),
+                found.ends is not None,
             )
             return False
         return True
@@ -552,6 +566,37 @@ def create_app(
         not finish are completed, deletions are written to the list outside the database,
         and counts of questions older than they are kept go."""
         assert auth is not None and account is not None
+        if not state.get("replayed", False):
+            # A database whose list of deletions has not been applied may be a restored
+            # one: nothing is completed from its marks and nothing is written to the list
+            # from its records until it is known to be whole.
+            return
+        if ledger is not None:
+            # Looked at again every time, not only at the start: a restore made under a
+            # running service, or a list that has lost a part since, closes accounts too.
+            # A list that merely cannot be reached just now does not (it was applied).
+            try:
+                found = ledger.replay()
+                if found.conversations or found.accounts:
+                    log.warning(
+                        "the deletion list removed %d conversations and %d accounts"
+                        " that were back in the database",
+                        found.conversations,
+                        found.accounts,
+                    )
+                if not found.verified:
+                    log.error(
+                        "the deletion list can no longer be verified: %d objects unreadable,"
+                        " %d missing, end old: %s; no account is served until it is",
+                        len(found.unreadable),
+                        len(found.missing),
+                        found.ends is not None,
+                    )
+                    state["replayed"] = False
+                    threading.Thread(target=until_replayed, args=(stopping,), daemon=True).start()
+                    return
+            except Exception as error:
+                log.error("the deletion list was not looked at this time: %s", _said(error))
         try:
             done, waiting = account.finish_pending(
                 auth.identity.delete_account, prepare=auth.identity.prepare_removal
@@ -616,7 +661,8 @@ def create_app(
             keep = getattr(state["service"], "keep_judgements", None)
             if keep is not None:
                 keep(store.judged)
-        stop = threading.Event()
+        stop = stopping
+        stop.clear()
         if auth is not None and ledger is None and ours:
             # A database that has kept a list, started without one (a rebuilt server whose
             # settings were written again without it): not served as if nothing were
@@ -633,8 +679,6 @@ def create_app(
         # had been deleted. If the list cannot be read now, the service starts, but nobody's
         # account is served until it has been (answering questions with a token goes on).
         state["replayed"] = replayed(starting=True)
-        if auth is not None:
-            auth.paused = lambda: not state["replayed"]
         if not state["replayed"]:
             threading.Thread(target=until_replayed, args=(stop,), daemon=True).start()
         if auth is not None and account is not None:

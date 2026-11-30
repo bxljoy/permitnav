@@ -97,27 +97,45 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   indexes the new one, all in one transaction, and logs each as `reread` (never `changed`).
 - **Backups:** nightly at 03:30 UTC (`systemctl list-timers permitnav-backup.timer`), kept
   30 days. The VM can create, list and read backups, but not delete or overwrite them. Restore
-  on the VM. Nobody may be served from the restored data, and no backup taken of it, before
-  the deletions made since the backup have been applied to it again:
+  on the VM. Nobody may be served from the restored data, no backup taken of it and no deploy
+  run over it before the deletions made since the backup have been applied to it again. As
+  root, holding the deploy lock for the whole of it:
   ```
-  grep -q '^DELETION_LEDGER=' .env || echo "DELETION_LEDGER is not set: stop and set it first"
-  sudo systemctl stop permitnav-backup.timer
-  gcloud storage cp gs://<bucket>/db/<file>.dump /tmp/restore.dump
-  sudo $C stop api
-  sudo $C exec -T db pg_restore --clean --if-exists -U permitnav -d permitnav < /tmp/restore.dump
-  sudo $C exec -T db psql -U permitnav -d permitnav -c 'TRUNCATE user_session'
-  sudo $C up -d api
+  sudo flock /run/permitnav-deploy.lock bash -s <<'RESTORE'
+  set -euo pipefail
+  cd /opt/permitnav
+  C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
+  # The list must be the one the service has been writing to: a place that holds nothing
+  # would be found out only if this database had used the list before its backup.
+  grep -qx 'DELETION_LEDGER=gs://<backup bucket>/deletions' .env || { echo "check DELETION_LEDGER"; exit 1; }
+  systemctl stop permitnav-backup.timer
+  gcloud storage cp gs://<backup bucket>/db/<file>.dump /tmp/restore.dump
+  $C stop api
+  # Into an emptied database, in one transaction: --clean would leave tables the backup
+  # does not have (the list's own bookkeeping among them), and a half-restored database
+  # must never be what a start finds.
+  $C exec -T db psql -U permitnav -d permitnav -v ON_ERROR_STOP=1 \
+    -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public' -c 'CREATE EXTENSION IF NOT EXISTS vector'
+  $C exec -T db pg_restore --single-transaction --no-owner -U permitnav -d permitnav < /tmp/restore.dump
+  $C exec -T db psql -U permitnav -d permitnav -c 'TRUNCATE user_session'
+  $C exec -T db psql -U permitnav -d permitnav \
+    -c 'SELECT id, deletion_requested_at FROM app_user WHERE deletion_requested_at IS NOT NULL'
+  $C up -d api
+  rm /tmp/restore.dump
+  RESTORE
   sudo $C logs api | grep -i "deletion list"
   sudo systemctl start permitnav-backup.timer
-  rm /tmp/restore.dump
   ```
   `TRUNCATE user_session` signs everyone out: a restore brings back sessions that had been
-  ended since the backup. The API applies the list of deletions (`DELETION_LEDGER`, below)
-  each time it starts and logs "the deletion list was applied: N new objects, M deletions on
-  them; removed what a restore brought back: X conversations, Y accounts". If it logs "the
-  deletion list was not applied", the list could not be read: the API then serves no account
-  (signed-in requests answer 503) and tries again every thirty seconds. By hand, with the
-  API stopped: `sudo $C run --rm api sh -c "permitnav migrate && permitnav deletions replay"`.
+  ended since the backup. An account the last query lists was being deleted when the backup
+  was made; the service completes that deletion ten minutes after it has applied the list
+  (if that is wrong for one of them, clear its mark before starting the API). The API applies
+  the list of deletions each time it starts and logs "the deletion list was applied: N new
+  objects, M deletions on them; removed what a restore brought back: X conversations, Y
+  accounts". Until it has, it serves no account (signed-in requests answer 503), and
+  `permitnav review` and `users export` read nothing. Start the backup timer again only
+  after that line. By hand, with the API stopped:
+  `sudo $C run --rm api sh -c "permitnav migrate && permitnav deletions replay"`.
 - **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
   every deletion of a conversation or an account is also written there, as an id and a time,
   so that a restore does not bring it back. `permitnav deletions status` says how many are
@@ -129,10 +147,17 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   **If accounts answer 503 "signed-in use is paused"**, the list could not be applied or
   verified: `sudo $C logs api | grep -i "deletion list"` says which. Unreachable mends
   itself. "could not be verified" needs you: `sudo $C exec api permitnav deletions status`
-  names each object that cannot be read in full or is missing. Look at it
-  (`gcloud storage cat gs://<bucket>/deletions/<name>`, or restore a removed one from the
-  bucket's 7 days of soft delete), make sure what it held is deleted, then
-  `sudo $C exec api permitnav deletions accept <name> --reason "<what you found and did>"`.
+  says what is wrong, one line each:
+  - *could not be read in full*: look at it (`gcloud storage cat gs://<bucket>/deletions/<name>`),
+    make sure what it lists is deleted, then `deletions accept <name> --reason "..."`.
+  - *should be on the list and is not there*: first check `DELETION_LEDGER` names the right
+    bucket and prefix. If it does, recover the object from the bucket's 7 days of soft delete
+    (`gcloud storage restore`), or restore a newer backup. Only if neither is possible:
+    `deletions accept <name> --reason "..."`, which accepts that whatever it listed as
+    deleted, and anything on objects lost before it, may be back. Say so in the reason.
+  - *the list's newest object was written days ago*: if the service was down since then,
+    `deletions accept-end <name> --reason "down from ... to ..."`; if it was not, the end of
+    the list is lost: treat it as the case above.
   Accounts are served again at the next try (within ten minutes; `sudo $C restart api` at
   once).
 - **Daily spend cap:** the site declines questions once a day's model spend reaches

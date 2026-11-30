@@ -10,6 +10,11 @@ CREATE INDEX ON deletion_record (deleted_at) WHERE ledgered_at IS NULL;
 -- to it): the service reads only the others when it starts. A restore brings back the
 -- backup's copy of this table, so exactly the objects written since that backup are read
 -- again, which are the ones that hold what the backup does not know was deleted.
+-- Dropped first, and never "IF NOT EXISTS": a restore with `pg_restore --clean` of a backup
+-- from before this migration leaves a table the backup does not have. Kept, it would still
+-- "know" every object, nothing would be read again, and everything deleted since the
+-- backup would stay. Made anew and empty, every object of the list is read again.
+DROP TABLE IF EXISTS ledger_object;
 CREATE TABLE ledger_object (
   name        text        PRIMARY KEY,
   applied_at  timestamptz NOT NULL DEFAULT now()
