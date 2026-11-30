@@ -511,7 +511,7 @@ def create_app(
         if ledger is not None:
             threading.Thread(target=listed, daemon=True).start()
 
-    def replayed(starting: bool = False) -> bool:
+    def replayed(starting: bool = False, ask_end: bool = True) -> bool:
         """Remove again whatever the list outside the database says was deleted (after a
         restore, that is what a backup brought back). True when it was done. Until it is,
         nobody's account is served (`auth.paused`). `starting`: a list that is refused or
@@ -519,7 +519,7 @@ def create_app(
         if ledger is None:
             return True
         try:
-            found = ledger.replay()
+            found = ledger.replay(ask_end=ask_end)
         except ledgers.LedgerError as error:
             if starting and error.misconfigured:
                 raise RuntimeError(f"DELETION_LEDGER cannot be used: {error}") from None
@@ -551,11 +551,14 @@ def create_app(
             return False
         return True
 
-    def until_replayed(stop: threading.Event, every_s: float = 30.0) -> None:
-        """The list could not be read or verified at the start: tried again until it is
-        (every half minute at first, then less often), and signed-in use waits for that."""
+    def until_replayed(stop: threading.Event, ask_end: bool = True, every_s: float = 30.0) -> None:
+        """The list could not be read or verified: tried again until it is (every half
+        minute at first, then less often), and signed-in use waits for that. `ask_end`: as
+        at a start. Not when a running service closed itself over a question: nothing is
+        written to the list while it is closed, so its end grows old for that reason
+        alone, and asking about that as well would only teach the operator to wave it by."""
         while not stop.wait(every_s):
-            if replayed():
+            if replayed(ask_end=ask_end):
                 state["replayed"] = True
                 return
             every_s = min(every_s * 2, FINISH_EVERY_S)
@@ -601,16 +604,23 @@ def create_app(
                         ", ".join(one.id for one in found.open),
                     )
                     state["replayed"] = False
-                    threading.Thread(target=until_replayed, args=(stopping,), daemon=True).start()
+                    threading.Thread(
+                        target=until_replayed, args=(stopping, False), daemon=True
+                    ).start()
                     return
             except Exception as error:
                 log.error("the deletion list was not looked at this time: %s", _said(error))
+        # Not on the first pass after a start: a deletion left unfinished in a restored
+        # backup is completed ten minutes after the start, not at it, so that whoever
+        # restored has the time the procedure gives them to look at the accounts marked.
+        state["passes"] = state.get("passes", 0) + 1
         try:
-            done, waiting = account.finish_pending(
-                auth.identity.delete_account, prepare=auth.identity.prepare_removal
-            )
-            if done or waiting:
-                log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
+            if state["passes"] > 1:
+                done, waiting = account.finish_pending(
+                    auth.identity.delete_account, prepare=auth.identity.prepare_removal
+                )
+                if done or waiting:
+                    log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
         except Exception as error:
             log.error("unfinished deletions not looked for: %s", type(error).__name__)
         listed()
@@ -671,6 +681,7 @@ def create_app(
                 keep(store.judged)
         stop = stopping
         stop.clear()
+        state["passes"] = 0
         if auth is not None and ledger is None and ours:
             # A database that has kept a list, started without one (a rebuilt server whose
             # settings were written again without it): not served as if nothing were
@@ -706,6 +717,8 @@ def create_app(
             tracing.flush()  # send the last traces
 
     app = FastAPI(title="PermitNav", version="0.0.1", lifespan=lifespan)
+    if auth is not None and account is not None:
+        app.state.housekeeping = housekeeping  # what runs every ten minutes, for tests to run
     app.add_middleware(_RequestSpan)
     quiet_access_log()
 

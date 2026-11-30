@@ -128,8 +128,17 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   ```
   `TRUNCATE user_session` signs everyone out: a restore brings back sessions that had been
   ended since the backup. An account the last query lists was being deleted when the backup
-  was made; the service completes that deletion ten minutes after it has applied the list
-  (if that is wrong for one of them, clear its mark before starting the API). The API applies
+  was made; the service completes that deletion ten minutes after it has started and applied
+  the list. If that is wrong for one of them (the person was told nothing was deleted), clear
+  its mark within those ten minutes:
+  `sudo $C exec -T db psql -U permitnav -d permitnav -c "UPDATE app_user SET deletion_requested_at = NULL WHERE id = '<id>'"`.
+  **After a restore the API normally asks one question before it serves any account**: the
+  list's newest object is older than two hours, because the service was down that long.
+  `sudo $C exec api permitnav deletions status` shows it with the time that object was
+  written. If that time is when the service stopped (within the hour before), the list is
+  whole: `sudo $C exec api permitnav deletions accept 'end:<object>' --reason "the service
+  stopped at ..."`. If the service ran on after that time, deletions made since are not on
+  the list: see the `end:` case below before accepting. The API applies
   the list of deletions each time it starts and logs "the deletion list was applied: N new
   objects, M deletions on them; removed what a restore brought back: X conversations, Y
   accounts". Until it has, it serves no account (signed-in requests answer 503), and
@@ -155,10 +164,16 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     it does, recover the missing objects from the bucket's 7 days of soft delete
     (`gcloud storage ls --soft-deleted`, `gcloud storage restore`), or restore a newer
     backup.
-  - `end:<object>`: the list's newest object is more than a day old. If the service was
-    simply down since then, that is the answer. If it was running, writing to the list had
-    failed (the API's log says "deletions not written to the list yet") and the deletions
-    made since are on no list.
+  - `end:<object>`: the list's newest object is more than two hours old, and one is written
+    every hour while the service runs. First check `DELETION_LEDGER` (a wrong place can end
+    here too). If the service stopped at about the time shown, that is the list's end and
+    nothing is missing. If it was running after that time, writing to the list had failed
+    (the API's log says "deletions not written to the list yet"; the nightly job reports it)
+    and the deletions made since are on no list: accepting means they may be back. The
+    answer holds for two hours; if the list still ends there at a later start, it is asked
+    again.
+  - `foreign:<object>`: the place named holds another list than this database's. Check
+    `DELETION_LEDGER`; do not accept this unless you know why that object is there.
   When a question cannot be put right:
   `sudo $C exec api permitnav deletions accept '<question id>' --reason "<what you found>"`.
   That accepts the list as it is in that respect, including that deletions it no longer

@@ -1396,18 +1396,23 @@ def _unverified(found: Replayed) -> None:
         print(f"IN QUESTION  {one.id}\n    {one.said}.")
     if not found.verified:
         print(
-            "No account is served while a question is open. Recover what is missing (the"
-            " bucket keeps removed objects 7 days) or restore a newer backup; if that cannot"
-            " be done: permitnav deletions accept <question> --reason <why>, which accepts"
-            " that deletions the list no longer shows may be back. See infra/README.md."
+            "While a question is open the service serves no account (one about the list's"
+            " end is asked when the service starts, not while it runs). Recover what is"
+            " missing (the bucket keeps removed objects 7 days) or restore a newer backup;"
+            " if that cannot be done: permitnav deletions accept <question> --reason <why>,"
+            " which accepts that deletions the list no longer shows may be back. See"
+            " infra/README.md."
         )
 
 
 def cmd_deletions(args: argparse.Namespace) -> int:
     """The list of deletions kept outside the database (permitnav.ledger; DELETION_LEDGER).
 
-    `status`: how many deletions are not on the list yet, and whether the list can be
-    verified: every object new to this database read in full, and none missing.
+    `status`: how many deletions are not on the list yet, and what, if anything, is in
+    question about the list.
+    `check`: the same in one line, for the nightly job: exits 1 when something needs a
+    person (a question open, deletions waiting for more than an hour, a list not written
+    to for hours).
     `push`: write the ones that are not.
     `accept <question> --reason <why>`: the operator's decision on one open question
     (`status` lists them, each with its id), after looking into it: the list is taken as
@@ -1445,6 +1450,23 @@ def cmd_deletions(args: argparse.Namespace) -> int:
                 return 2
             kept.accept(args.name, args.reason)
             print(f"{args.name}: accepted; the list is looked at again at the next try")
+        elif args.action == "check":
+            found = kept.inspect()
+            with db.connect() as conn:
+                late = conn.execute(
+                    "SELECT count(*) FROM deletion_record WHERE ledgered_at IS NULL"
+                    " AND deleted_at < now() - interval '1 hour'"
+                ).fetchone()
+            waiting = late[0] if late else 0
+            wrong = [one.id for one in found.open]
+            if waiting:
+                wrong.append(f"{waiting} deletions not written to the list for over an hour")
+            if found.stale_h is not None and not any(w.startswith("end:") for w in wrong):
+                wrong.append(f"the list not written to for {found.stale_h:.0f} hours")
+            if wrong:
+                print(f"DELETION LIST NEEDS ATTENTION: {'; '.join(wrong)}")
+                return 1
+            print("DELETION LIST OK: applied, nothing in question, written to within the hour")
         else:
             print(f"{kept.waiting()} deletions not on the list yet")
             found = kept.inspect()
@@ -2711,7 +2733,7 @@ def main(argv: list[str] | None = None) -> int:
     dl = sub.add_parser(
         "deletions", help="the list of deletions outside the database: status, push, replay"
     )
-    dl.add_argument("action", choices=["status", "push", "replay", "accept"])
+    dl.add_argument("action", choices=["status", "check", "push", "replay", "accept"])
     dl.add_argument("name", nargs="?", help="accept: the question's id, as `status` prints it")
     dl.add_argument("--reason", help="accept: why the list is taken as it is")
     dl.set_defaults(run=cmd_deletions)

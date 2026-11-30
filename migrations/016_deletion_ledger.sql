@@ -39,3 +39,13 @@ CREATE TABLE ledger_question (
   closed_at   timestamptz,
   note        text
 );
+
+-- Which list this database's deletions are on: a random id made when the list is first
+-- written to, kept here and in the first line of every object. A place that holds some
+-- other list (another deployment's, an older copy under another name) is then not taken
+-- for this one. One row at most.
+DROP TABLE IF EXISTS ledger_list;
+CREATE TABLE ledger_list (
+  single   boolean PRIMARY KEY DEFAULT true CHECK (single),
+  list_id  text    NOT NULL
+);

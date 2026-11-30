@@ -98,6 +98,13 @@ class Outside(Directory):
     external = True
 
 
+class Unwritable(Outside):
+    """The bucket as it is when writing to it fails and reading still works."""
+
+    def put(self, name: str, body: bytes) -> None:
+        raise LedgerError("the deletion list was not written (HTTP 503)", 503)
+
+
 def outside(url: str, where: Path) -> Ledger:
     return Ledger(Outside(where), lambda: psycopg.connect(url))
 
@@ -156,9 +163,8 @@ def NOW() -> str:  # noqa: N802
 
 
 def head(seq: int, previous: str | None = None, written_at: str | None = None) -> str:
-    return json.dumps(
-        {"ledger": 2, "seq": seq, "previous": previous, "written_at": written_at or NOW()}
-    )
+    first_line = {"ledger": 3, "list": "the-list", "seq": seq, "previous": previous}
+    return json.dumps({**first_line, "written_at": written_at or NOW()})
 
 
 def questions(kept: Ledger) -> list[str]:
@@ -183,9 +189,10 @@ def test_every_deletion_reaches_the_list_and_the_list_names_nobody(
     assert kept.push() == 0
     (alive,) = Directory(tmp_path).names()
     (first_line,) = lines_of(tmp_path, alive)
-    assert set(first_line) == {"ledger", "seq", "previous", "written_at"}
+    assert set(first_line) == {"ledger", "list", "seq", "previous", "written_at"}
+    assert len(first_line["list"]) == 32  # this list's own id, made at its first object
     assert (first_line["seq"], first_line["previous"]) == (1, None)
-    assert kept.push() == 0 and Directory(tmp_path).names() == [alive]  # one a day, not one a call
+    assert kept.push() == 0 and Directory(tmp_path).names() == [alive]  # one an hour, not a call
 
     Conversations(corpus).delete(ids["anna"], ids["first"])
     assert Account(lambda: psycopg.connect(corpus)).delete(ids["berit"])
@@ -654,6 +661,16 @@ def test_a_list_that_cannot_be_read_in_full_serves_no_account_until_the_operator
     assert served(site) == 503  # one is still open
     kept.accept("unreadable:z.jsonl", "written by hand in a test; its one entry is applied")
     assert questions(kept) == [] and served(site) == 401  # accounts are served again
+    # Decided about, they are not read again: nothing is "new", and the operator's tools
+    # are not kept closed by them. The one whose first line could be read holds its number.
+    assert kept.inspect().objects == 0
+    assert rows(corpus, "SELECT name, seq FROM ledger_object ORDER BY seq") == [
+        ("x.jsonl", 1),
+        ("y.jsonl", 2),
+    ]
+    assert soon(lambda: kept.waiting() == 0)  # and the service, open again, writes on
+    newest = max(Directory(tmp_path).names(), key=lambda n: len(n))
+    assert lines_of(tmp_path, newest)[0]["seq"] == 3 and questions(kept) == []
     assert rows(corpus, "SELECT id, note FROM ledger_question ORDER BY id") == [
         (
             "unreadable:x.jsonl",
@@ -852,13 +869,13 @@ def test_a_list_that_stopped_being_written_is_asked_about_at_the_next_start(
         back = outside(restored, tmp_path)
         looked = back.inspect()
         assert looked.objects == 0 and [one.id for one in looked.open] == [f"end:{name}"]
-        assert "Deletions made after that time are not on it" in looked.open[0].said
+        assert "deletions made after that time are not on it" in looked.open[0].said
         again = Site(restored)
         app_with(again, back)
         assert served(again) == 503
         assert f"end:{name}" in caplog.text
         cli._unverified(back.inspect())
-        assert "one is written every day" in capsys.readouterr().out
+        assert "one is written every hour" in capsys.readouterr().out
         back.accept(f"end:{name}", "writing had failed since 28 November; three days are lost")
         assert served(again) == 401
     # The same age of the list on a service that is running and was verified when it
@@ -881,6 +898,208 @@ def test_an_object_taken_in_when_already_old_is_not_missed_when_the_bucket_remov
     assert kept.replay().verified and count(restored, "ledger_object") == 2
     (tmp_path / old).unlink()  # the bucket removes it at thirty days
     assert questions(kept) == []
+
+
+def test_an_answer_about_the_lists_end_does_not_hold_for_ever(corpus: str, tmp_path: Path) -> None:
+    """Writing to the list fails; the service is restarted; the operator answers that the
+    list ends where it does. Writing goes on failing, a backup is made with that answer in
+    it, someone deletes a conversation (on no list), and the backup is restored. The
+    answer was about a moment: at this start the same question is asked again."""
+    site = Site(corpus)
+    machine(site.provider)
+    mine = three_conversations(site)
+    assert at(ledger(corpus, tmp_path), 0.2).push() == 0  # the last object written: hours ago
+    (name,) = Directory(tmp_path).names()
+    kept = Ledger(Unwritable(tmp_path), lambda: psycopg.connect(corpus))  # and writing fails
+    app_with(site, kept)
+    assert served(site) == 503 and questions(kept) == [f"end:{name}"]
+    kept.accept(f"end:{name}", "writing to the bucket is failing; looking into it")
+    assert served(site) == 401
+    with copy_of(corpus) as backup:  # the nightly backup, the answer in it
+        Conversations(corpus).delete(person_id(corpus), uuid.UUID(mine[0]))  # reaches no list
+        with psycopg.connect(backup) as conn:  # restored a day later
+            conn.execute("UPDATE ledger_question SET closed_at = closed_at - interval '1 day'")
+            conn.execute("UPDATE ledger_object SET written_at = written_at - interval '1 day'")
+        back = Ledger(Unwritable(tmp_path), lambda: psycopg.connect(backup))
+        assert questions(back) == [f"end:{name}"]
+        again = Site(backup)
+        app_with(again, back)
+        assert served(again) == 503  # asked again, not found answered
+        assert rows(backup, "SELECT closed_at IS NULL, note FROM ledger_question") == [(True, None)]
+        back.accept(f"end:{name}", "restored from the backup of 2 December; a day may be lost")
+        assert served(again) == 401
+    # Within the time the end is allowed to be old, the answer stands (a second start
+    # minutes later does not ask again).
+    assert served(site) == 401
+
+
+def test_a_gap_is_never_closed_by_its_objects_growing_old(corpus: str, tmp_path: Path) -> None:
+    """The list lost everything below an object that is young. Nobody answers for weeks.
+    The question must still be there: it is closed by the missing objects coming back, or
+    by the operator, and by nothing else."""
+    site = Site(corpus)
+    machine(site.provider)
+    mine = three_conversations(site)
+    with copy_of(corpus) as restored:
+        written = deleted_one_by_one(site, corpus, tmp_path, mine)
+        (tmp_path / written[0]).unlink()
+        (tmp_path / written[1]).unlink()  # only the third is left: number 3, the oldest there
+        kept = outside(restored, tmp_path)
+        again = Site(restored)
+        app_with(again, kept)
+        gap = f"gap:{written[2]}"
+        assert served(again) == 503 and questions(kept) == [gap]
+        for days in (23.5, 24.5, 26, 40):  # it ages past every threshold the look has
+            with psycopg.connect(restored) as conn:
+                conn.execute(
+                    "UPDATE ledger_object SET written_at = now() - make_interval(secs => %s)",
+                    (days * 86400,),
+                )
+            assert gap in questions(kept), days
+            kept.replay(ask_end=False)
+            assert rows(restored, "SELECT closed_at FROM ledger_question WHERE id = %s", gap) == [
+                (None,)
+            ], days
+
+
+def test_another_list_found_where_ours_should_be_is_not_taken_for_it(
+    corpus: str, tmp_path: Path, caplog
+) -> None:
+    """The setting names a place where some other list lives (another deployment's prefix).
+    It is whole, numbered and written to every hour, and nothing of ours is young enough to
+    be missed there. It is still not our list, and nothing on it is applied."""
+    site = Site(corpus)
+    machine(site.provider)
+    mine = three_conversations(site)
+    ours = ledger(corpus, tmp_path / "ours")
+    assert at(ours, 27).push() == 0  # all this database knows of its list is weeks old
+    with copy_of(corpus) as restored, copy_of(corpus) as another:
+        with psycopg.connect(another) as conn:  # some other deployment, with a list of its own
+            conn.execute("DELETE FROM ledger_object")
+            conn.execute("DELETE FROM ledger_list")
+        theirs = ledger(another, tmp_path / "theirs")
+        Conversations(another).delete(person_id(another), uuid.UUID(mine[0]))
+        assert theirs.push() == 1
+        (name,) = Directory(tmp_path / "theirs").names()
+        kept = outside(restored, tmp_path / "theirs")  # ours, looking in their place
+        assert f"foreign:{name}" in questions(kept)
+        again = Site(restored)
+        app_with(again, kept)
+        assert served(again) == 503
+        assert count(restored, "conversation") == 3  # nothing of their list was applied to ours
+        assert f"foreign:{name}" in caplog.text
+
+
+def test_nothing_is_written_past_an_object_the_database_has_not_taken_in(
+    corpus: str, tmp_path: Path
+) -> None:
+    """An upload reached the bucket and its answer was lost, so the database does not know
+    the object. The next thing written must not take the same number: the object is taken
+    in first."""
+    ids = filled(corpus)
+    kept = ledger(corpus, tmp_path)
+    Conversations(corpus).delete(ids["anna"], ids["first"])
+    assert kept.push() == 1
+    with psycopg.connect(corpus) as conn:  # the answer to the upload never came
+        conn.execute("DELETE FROM ledger_object")
+        conn.execute("UPDATE deletion_record SET ledgered_at = NULL")
+    Conversations(corpus).delete(ids["anna"], ids["second"])
+    with pytest.raises(LedgerError, match="has not taken in"):
+        kept.push()
+    assert len(Directory(tmp_path).names()) == 1
+    assert kept.replay().verified  # looked at first: taken in, nothing wrong
+    assert kept.push() == 2
+    numbers = sorted(lines_of(tmp_path, n)[0]["seq"] for n in Directory(tmp_path).names())
+    assert numbers == [1, 2] and questions(kept) == []
+
+
+def test_two_objects_with_one_number_are_a_question(corpus: str, tmp_path: Path) -> None:
+    ids = filled(corpus)
+    (tmp_path / "a.jsonl").write_text(head(1), encoding="utf-8")
+    (tmp_path / "b.jsonl").write_text(
+        "\n".join([head(2, "a.jsonl"), entry("conversation", ids["first"])]), encoding="utf-8"
+    )
+    (tmp_path / "c.jsonl").write_text(head(2, "a.jsonl"), encoding="utf-8")
+    kept = ledger(corpus, tmp_path)
+    (asked,) = kept.replay().open
+    assert asked.id == "gap:c.jsonl" and "both number 2: two writers" in asked.said
+    assert count(corpus, "conversation") == 2  # what could be read was applied
+
+
+def test_a_service_that_is_running_closes_when_its_list_loses_a_part(
+    corpus: str, tmp_path: Path, caplog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Looked at every ten minutes, not only at the start. And when it closes itself over
+    that, it does not also ask about the list's end, which grows old only because nothing
+    is written while it is closed."""
+    site = Site(corpus)
+    machine(site.provider)
+    three_conversations(site)
+    kept = outside(corpus, tmp_path)
+    app = app_with(site, kept)
+    start(site)
+    go = quick_retries(monkeypatch)
+    with site.browser(ANNA) as anna:
+        assert soon(lambda: len(Directory(tmp_path).names()) == 1)  # its first object
+        (name,) = Directory(tmp_path).names()
+        assert anna.get("/me").status_code == 200
+        body = (tmp_path / name).read_bytes()
+        (tmp_path / name).unlink()  # the bucket has lost it
+        app.state.housekeeping()
+        assert anna.get("/me").status_code == 503
+        assert f"can no longer be verified: 1 open question(s) (absent:{name})" in caplog.text
+        with psycopg.connect(corpus) as conn:  # hours pass while it is closed
+            conn.execute("UPDATE ledger_object SET written_at = written_at - interval '5 hours'")
+        (tmp_path / name).write_bytes(body)  # recovered from the bucket's soft delete
+        go.set()
+        assert soon(lambda: anna.get("/me").status_code == 200)  # open again, nothing asked
+        assert questions(Ledger(Outside(tmp_path), kept._connect)) != []  # a start would ask
+        assert rows(corpus, "SELECT id FROM ledger_question WHERE closed_at IS NULL") == []
+
+
+def test_an_entry_that_was_not_here_is_listed_as_of_its_object_not_of_now(
+    backup: tuple[str, dict[str, uuid.UUID], str], tmp_path: Path
+) -> None:
+    """A deletion the restored database never had the row of is noted as listed when its
+    object was written: it is due to be written again counting from then, not from the
+    restore, or the object could leave the bucket before the entry is renewed."""
+    live, ids, restored = backup
+    extra = Conversations(live).thread(ids["anna"], None)
+    Conversations(live).save(extra, QUESTION, answered(live), DAY)  # made after the backup
+    Conversations(live).delete(ids["anna"], extra.id)
+    assert at(ledger(live, tmp_path), 19).push() == 1
+    assert ledger(live, tmp_path).push() == 0
+    found = ledger(restored, tmp_path).replay()
+    assert (found.conversations, found.verified) == (0, True)
+    ((age,),) = rows(
+        restored,
+        "SELECT extract(day FROM now() - ledgered_at)::int FROM deletion_record WHERE id = %s",
+        extra.id,
+    )
+    assert age == 19
+
+
+def test_the_nightly_check_says_when_the_list_needs_a_person(
+    corpus: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    ids = filled(corpus)
+    monkeypatch.setenv("DATABASE_URL", corpus)
+    monkeypatch.setenv("DELETION_LEDGER", str(tmp_path))
+    check = argparse.Namespace(action="check", name=None, reason=None)
+    kept = ledger(corpus, tmp_path)
+    assert kept.push() == 0 and cli.cmd_deletions(check) == 0
+    assert "DELETION LIST OK" in capsys.readouterr().out
+    Conversations(corpus).delete(ids["anna"], ids["first"])
+    with psycopg.connect(corpus) as conn:
+        conn.execute("UPDATE deletion_record SET deleted_at = now() - interval '3 hours'")
+    assert cli.cmd_deletions(check) == 1
+    assert "1 deletions not written to the list for over an hour" in capsys.readouterr().out
+    assert kept.push() == 1 and cli.cmd_deletions(check) == 0
+    capsys.readouterr()
+    with psycopg.connect(corpus) as conn:
+        conn.execute("UPDATE ledger_object SET written_at = written_at - interval '9 hours'")
+    assert cli.cmd_deletions(check) == 1
+    assert "DELETION LIST NEEDS ATTENTION: end:" in capsys.readouterr().out
 
 
 def test_the_operators_own_tools_read_nothing_before_the_list_is_applied(
