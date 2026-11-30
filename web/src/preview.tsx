@@ -3,7 +3,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AskResponse, Citation, Source } from "./api";
-import { Answer, FinishScreen, SignInScreen, SourcePanel } from "./App";
+import { Answer, Conversations, FinishScreen, SignInScreen, SourcePanel } from "./App";
 import "./styles.css";
 
 const LAW: Citation = {
@@ -70,20 +70,37 @@ function Preview() {
   }
   if (screen === "finish") return <FinishScreen code="preview-code" onSignedIn={() => {}} onGiveUp={() => {}} />;
   const response = CASES[params.get("case") ?? "answered"] ?? CASES.answered;
+  const kept = params.get("kept") === "1"; // as in an account that keeps conversations
   const [open, setOpen] = useState<Citation | null>(response.citations.find((c) => c.marker === params.get("panel")) ?? null);
   return (
     <div className={open ? "app with-panel" : "app"}>
+      <div className="top">
       <header className="bar">
         <div className="brand">
           <span className="mark" aria-hidden="true">P</span>
           <span>PermitNav</span>
         </div>
       </header>
+      {kept && (
+        <Conversations
+          list={[
+            { id: "a", title: "Can Migrationsverket refuse my seasonal work permit because it doubts that my employer can pay my salary?", updated_at: "2026-11-30T10:00:00Z" },
+            { id: "b", title: "Vilket lönekrav gäller för arbetstillstånd?", updated_at: "2026-11-29T10:00:00Z" },
+          ]}
+          current="a" busy={false} started onShow={() => {}} onNew={() => {}} />
+      )}
+      </div>
       <main className="thread">
+        {kept && (
+          <p className="ai-notice kept">
+            Your questions and the answers are saved to your account, so you can come back to them. You can delete a
+            conversation at any time.
+          </p>
+        )}
         <div className="question">
           <p>Can Migrationsverket refuse my seasonal work permit because it doubts that my employer can pay my salary?</p>
         </div>
-        <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" onRate={nothing} onReport={nothing} onWithdraw={nothing}
+        <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" kept={kept} unsaved={params.get("unsaved") === "1"} onRate={nothing} onReport={nothing} onWithdraw={nothing}
           onDiscard={nothing} onSignedOut={() => {}} onOpen={setOpen} active={open ?? undefined} />
       </main>
       <div />

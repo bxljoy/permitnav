@@ -18,9 +18,10 @@ import logging
 import os
 import threading
 import traceback
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import anyio
@@ -29,13 +30,22 @@ from fastapi.responses import StreamingResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Span
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictBool,
+    StringConstraints,
+    field_validator,
+)
 
-from permitnav import tracing
+from permitnav import conversations, tracing
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
 from permitnav.auth.routes import Auth, add_routes
 from permitnav.auth.routes import from_environment as auth_from_environment
+from permitnav.auth.sessions import User
+from permitnav.conversations import Conversations, Stored, Thread
 from permitnav.feedback import (
     MAX_CITED,
     MAX_COMMENT_CHARS,
@@ -57,6 +67,12 @@ log = logging.getLogger("permitnav.api")
 
 MIN_MAINTAINER_TOKEN_CHARS = 32
 SPEND_CAP_MESSAGE = "PermitNav has reached its limit for today. Try again tomorrow."
+NO_CONVERSATION = "no such conversation"
+FULL_CONVERSATION = "This conversation is full. Start a new one to go on."
+CHANGED_CONVERSATION = "This conversation was continued somewhere else. It is shown as it is now."
+TOO_MANY_CONVERSATIONS = (
+    "Your account holds as many conversations as it can keep. Delete one to start another."
+)
 
 
 class Service(Protocol):
@@ -78,8 +94,17 @@ class Service(Protocol):
     def healthy(self) -> bool: ...
 
 
+def _without_nul(value: object) -> object:
+    """A NUL character is nobody's question and cannot be stored: taken out before the
+    question is measured, searched with, shown to a model or kept."""
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
+# The validator is named last so that it runs first: the limits are then on what is left.
 Question = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS),
+    BeforeValidator(_without_nul),
 ]
 
 
@@ -100,6 +125,21 @@ class AskRequest(BaseModel):
     # groups the conversation's traces (Langfuse's Sessions); it is tied to no person, is
     # never stored by the server, and a client may leave it out.
     conversation: ConversationId | None = None
+    # For a signed-in person whose conversations the server keeps: the stored conversation
+    # this question continues; none starts a new one. `history` and `conversation` are then
+    # not used: the earlier questions are the stored ones, never what a client sends.
+    conversation_id: uuid.UUID | None = None
+    # ... and how many of its stored turns the page has on its screen. When the stored
+    # conversation holds another number (continued in another tab or on another device),
+    # the question is refused and the page shows the conversation as it is first.
+    turns_seen: Annotated[int, Field(ge=0)] | None = None
+
+
+class ConversationRef(BaseModel):
+    """A stored conversation, named in a body and never in a URL: which conversation a
+    person opens must not reach an access log."""
+
+    id: uuid.UUID
 
 
 class RatingIn(BaseModel):
@@ -107,6 +147,8 @@ class RatingIn(BaseModel):
 
     helpful: StrictBool
     trace_id: TraceId | None = None  # absent when the answer was not traced
+    # A stored answer of the person's own: the click is then kept with it as well.
+    message_id: uuid.UUID | None = None
 
 
 class CitationOut(BaseModel):
@@ -191,12 +233,38 @@ class AskResponse(BaseModel):
     trace_id: str | None = None
     # This question was traced with its text (the maintainer's own): the page says so.
     recorded: bool = False
+    # The stored conversation this question and answer were saved to. None: not saved
+    # (no account, conversations not kept, or the saving failed: the page then says so).
+    conversation_id: uuid.UUID | None = None
+    # The stored answer's own id: what the page knows a saved answer by on every visit.
+    message_id: uuid.UUID | None = None
+
+
+class ConversationOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    updated_at: datetime
+
+
+class TurnOut(BaseModel):
+    """One stored question, or one stored answer as the page showed it."""
+
+    role: Literal["user", "assistant"]
+    at: datetime
+    text: str | None = None  # a question's words
+    as_of: date | None = None  # ... and the date it asked about, when the person chose one
+    response: AskResponse | None = None  # an answer
+    rated: bool | None = None  # the person's click under it, when there was one
+
+
+class StoredConversation(BaseModel):
+    id: uuid.UUID
+    title: str
+    turns: list[TurnOut]
 
 
 def to_response(answer: Answer, as_of: date) -> AskResponse:
-    credits = list(
-        dict.fromkeys(CREDITS[c.authority] for c in answer.citations if c.authority in CREDITS)
-    )
+    credits = _credits([c.authority for c in answer.citations])
     return AskResponse(
         kind=answer.kind,
         text=answer.text,
@@ -220,6 +288,35 @@ def to_response(answer: Answer, as_of: date) -> AskResponse:
         understood_as=answer.intake.question if answer.intake and answer.intake.rewritten else None,
         situation=dict(answer.intake.situation) if answer.intake else {},
     )
+
+
+def _credits(authorities: list[str]) -> list[str]:
+    return list(dict.fromkeys(CREDITS[a] for a in authorities if a in CREDITS))
+
+
+def stored_out(stored: Stored) -> StoredConversation:
+    """A stored conversation in the shapes the page already shows: each answer as the
+    response it was sent as (its sources under the headings and dates they had then)."""
+    turns = []
+    for turn in stored.turns:
+        if turn.role == "user":
+            turns.append(TurnOut(role="user", at=turn.at, text=turn.text, as_of=turn.asked_as_of))
+            continue
+        response = AskResponse(
+            kind=turn.kind or "answered",
+            text=turn.text,
+            citations=[CitationOut(**vars(c)) for c in turn.citations],
+            credits=_credits([c.authority for c in turn.citations]),
+            as_of=turn.as_of or turn.at.date(),
+            notice=NOTICE,
+            understood_as=turn.understood_as,
+            situation=turn.situation,
+            trace_id=turn.trace_id,
+            conversation_id=stored.id,
+            message_id=turn.id,
+        )
+        turns.append(TurnOut(role="assistant", at=turn.at, response=response, rated=turn.rated))
+    return StoredConversation(id=stored.id, title=stored.title, turns=turns)
 
 
 def _first_part(error: Exception) -> str:
@@ -279,20 +376,35 @@ def _request_span(http: Request) -> Span | None:
     return getattr(http.state, "request_span", None)
 
 
+def _user(http: Request) -> User | None:
+    """The signed-in person, when the request was let through by a session (`authorised`
+    puts them there); None for an access token."""
+    return getattr(http.state, "user", None)
+
+
 def create_app(
     service: Service | None = None,
     token: str | None = None,
     web_dir: str | None = WEB_DIR,
     maintainer_token: str | None = None,
     auth: Auth | None = None,
+    store: Conversations | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
     with a session cookie), from the environment when not given; None while they are
-    switched off, and the API is then what it was before accounts existed."""
+    switched off, and the API is then what it was before accounts existed. `store`: where
+    signed-in people's conversations are kept (CONVERSATION_STORE, which needs accounts);
+    None: nobody's are, and a conversation lives in its browser as before."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
     if auth is None:
         auth = auth_from_environment()
+    if store is None and conversations.enabled():
+        if auth is None:
+            raise RuntimeError("CONVERSATION_STORE is set and AUTH_ENABLED is not")
+        store = Conversations()
+    if store is not None and auth is None:
+        raise RuntimeError("conversations are kept for accounts: there are none")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -319,14 +431,18 @@ def create_app(
 
         model = os.environ.get("ANSWER_MODEL", "").strip()
         translate = os.environ.get("TRANSLATE_MODEL", "").strip() or model  # as build_service
-        tracing.set_versions(
-            release=versions.release(),
-            version=versions.answer_version(model, translate) if model else None,
-        )
+        state["release"] = versions.release()
+        state["version"] = versions.answer_version(model, translate) if model else None
+        tracing.set_versions(release=state["release"], version=state["version"])
         if state["service"] is None:
             from permitnav.service import build_service
 
             state["service"] = build_service()
+        if store is not None:
+            # The live judge's words quote the answer: kept with it, in the store.
+            keep = getattr(state["service"], "keep_judgements", None)
+            if keep is not None:
+                keep(store.judged)
         yield
         try:
             close = getattr(state["service"], "close", None)
@@ -381,16 +497,70 @@ def create_app(
         return {"ok": True, "recorded": maintainer}
 
     @app.post("/rating", dependencies=[Depends(authorised)])
-    def rating(given: RatingIn) -> dict[str, bool]:
+    def rating(given: RatingIn, http: Request) -> dict[str, bool]:
         """A person's click under an answer: helpful or not. Counted per day, and put on
         the answer's trace as a score. No text is sent or stored. `saved` is false when
-        the click could not be counted: the page then keeps its buttons."""
+        the click could not be counted: the page then keeps its buttons. For a stored
+        answer of the person's own, the click is kept with it, so the page shows it again."""
         try:
             saved = bool(state["service"].rate(given.trace_id, given.helpful))
         except Exception as error:  # a rating is not worth an error page
             log.error("rating not recorded: %s", type(error).__name__)
             saved = False
+        user = _user(http)
+        if store is not None and user is not None:
+            try:  # kept with the answer whether or not it was counted or traced
+                saved = store.rated(user.id, given.message_id, given.helpful) or saved
+            except Exception as error:
+                log.error("rating not kept with its answer: %s", type(error).__name__)
         return {"saved": saved}
+
+    def person(http: Request) -> User:
+        """The signed-in person a request is from (after `authorised`). An access token is
+        nobody in particular: it has no conversations."""
+        user = _user(http)
+        if user is None:
+            raise HTTPException(status_code=403, detail="sign in to keep conversations")
+        return user
+
+    if store is not None:
+
+        @app.get("/conversations", dependencies=[Depends(authorised)])
+        def list_conversations(http: Request) -> dict[str, list[ConversationOut]]:
+            """The person's own conversations, the most recently used first."""
+            user = person(http)
+            try:
+                listed = store.listed(user.id)
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="the list failed") from None
+            return {"conversations": [ConversationOut(**vars(one)) for one in listed]}
+
+        @app.post("/conversations/open", dependencies=[Depends(authorised)])
+        def open_conversation(ref: ConversationRef, http: Request) -> StoredConversation:
+            """One of the person's own conversations. Somebody else's is not found, in the
+            same words as one that never existed."""
+            user = person(http)
+            try:
+                return stored_out(store.open(user.id, ref.id))
+            except conversations.NotFound:
+                raise HTTPException(status_code=404, detail=NO_CONVERSATION) from None
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="the conversation failed") from None
+
+        @app.post("/conversations/delete", dependencies=[Depends(authorised)])
+        def delete_conversation(ref: ConversationRef, http: Request) -> dict[str, bool]:
+            """Remove one of the person's own conversations with everything said in it."""
+            user = person(http)
+            try:
+                gone = store.delete(user.id, ref.id)
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="not deleted") from None
+            if not gone:
+                raise HTTPException(status_code=404, detail=NO_CONVERSATION)
+            return {"deleted": True}
 
     @app.post("/source", dependencies=[Depends(authorised)])
     def source(request: SourceRequest) -> SourceOut:
@@ -439,7 +609,7 @@ def create_app(
         request: AskRequest, http: Request, maintainer: bool = Depends(authorised)
     ) -> AskResponse:
         try:
-            return _traced_ask(request, maintainer, top=_request_span(http))
+            return _traced_ask(request, maintainer, top=_request_span(http), user=_user(http))
         except HTTPException:
             raise
         except Exception as error:
@@ -462,6 +632,7 @@ def create_app(
         instead of paying for model calls nobody will read."""
         context = otel_context.get_current()  # the request's trace, carried into the worker
         top = _request_span(http)
+        user = _user(http)
         gone = threading.Event()
 
         async def stream() -> AsyncIterator[str]:
@@ -475,7 +646,7 @@ def create_app(
             def work() -> tuple[str, dict[str, Any]] | None:
                 token = otel_context.attach(context)
                 try:
-                    response = _traced_ask(request, maintainer, progress, top)
+                    response = _traced_ask(request, maintainer, progress, top, user)
                     return ("answer", response.model_dump(mode="json"))
                 except HTTPException as error:
                     return ("error", {"status": error.status_code, "message": error.detail})
@@ -523,16 +694,43 @@ def create_app(
         maintainer: bool,
         progress: Callable[[str], None] | None = None,
         top: Span | None = None,
+        user: User | None = None,
     ) -> AskResponse:
         """`top`: the HTTP request's own span, the first row of the trace. It gets the
         conversation and user as the other spans do, and, for the maintainer's own question
-        only, the question and the answer, so a list of traces shows them."""
+        only, the question and the answer, so a list of traces shows them. `user`: the
+        signed-in person asking, if any: with a store, their conversation is kept."""
         as_of = request.as_of or date.today()
+        asked_at = datetime.now(UTC)
+        # Where the question is kept. A refusal (not the person's conversation, a full one,
+        # the database away) is raised further down, inside the trace, so that it is
+        # labelled and counted like any other question that got no answer.
+        thread, refused = None, None
+        try:
+            thread = _thread(request, user)
+        except HTTPException as error:
+            refused = error
+        # Whose question it is, as a label and never as a person: the maintainer's own, an
+        # account made for testing, an account, or the shared access token.
+        traffic = (
+            "maintainer"
+            if maintainer
+            else "token"
+            if user is None
+            else "test"
+            if user.is_test
+            else "account"
+        )
+        # A stored conversation is called by a name made from its id (see session_name);
+        # a browser's own conversation by the random id the browser made for it.
+        session = request.conversation
+        if thread is not None and auth is not None:
+            session = conversations.session_name(auth.secret, thread.id)
         # The maintainer's own question is recorded with its text; nobody else's is.
         with (
             tracing.request(
                 full=maintainer,
-                session=request.conversation,
+                session=session,
                 user="maintainer" if maintainer else None,
             ),
             tracing.span(
@@ -542,7 +740,10 @@ def create_app(
                     "langfuse.trace.name": "ask",
                     "langfuse.environment": os.environ.get("PERMITNAV_ENV", "development"),
                     "permitnav.question_chars": len(request.question),
-                    "permitnav.history_turns": len(request.history),  # how many, never what
+                    # How many earlier questions the answer is built with, never what.
+                    "permitnav.history_turns": len(
+                        thread.history if thread is not None else request.history
+                    ),
                     "permitnav.streamed": progress is not None,
                 },
             ) as current,
@@ -556,12 +757,32 @@ def create_app(
                 not a score), and what became of the live judge for it."""
                 for one in (current, top):
                     if one is not None:
-                        tracing.tag(one, f"kind:{kind}")
+                        tracing.tag(one, f"kind:{kind}", f"traffic:{traffic}")
                 if judge:
                     current.set_attribute("permitnav.judge", judge)
 
             try:
-                response = _ask(request, as_of, progress, tracing.trace_id(current), describe)
+                if refused is not None:
+                    unavailable = refused.status_code >= 500
+                    describe("error" if unavailable else "declined")
+                    if unavailable:  # an outage must not look like a day without questions
+                        try:
+                            state["service"].record_failure(tracing.trace_id(current))
+                        except Exception as failure:
+                            log.error(
+                                "failure not recorded for online evals: %s",
+                                type(failure).__name__,
+                            )
+                    raise refused
+                response = _ask(
+                    request,
+                    as_of,
+                    progress,
+                    tracing.trace_id(current),
+                    describe,
+                    thread,
+                    asked_at,
+                )
             except HTTPException as error:
                 if top is not None:
                     # Our own fixed wording (never a provider's message): so a question that
@@ -589,12 +810,16 @@ def create_app(
         progress: Callable[[str], None] | None,
         trace_id: str | None,
         describe: Callable[..., None],
+        thread: Thread | None = None,
+        asked_at: datetime | None = None,
     ) -> AskResponse:
         from permitnav.llm.port import LLMError
         from permitnav.spend import SpendCapReached
 
+        # A stored conversation's earlier questions are the stored ones.
+        history = thread.history if thread is not None else request.history
         try:
-            answer = state["service"].answer(request.question, as_of, request.history, progress)
+            answer = state["service"].answer(request.question, as_of, history, progress)
         except SpendCapReached as reached:
             # Usually a leaked access token: an error in the log, a plain message to the person.
             log.error("question declined: %s", reached)
@@ -621,9 +846,26 @@ def create_app(
             except Exception as failure:
                 log.error("failure not recorded for online evals: %s", type(failure).__name__)
             raise error
+        # Stored before the judge is asked: its judgement is kept with the stored answer.
+        kept = None  # the stored answer's id
+        if thread is not None and store is not None and answer.kind != "failed":
+            try:
+                kept = store.save(
+                    thread,
+                    request.question,
+                    answer,
+                    as_of,
+                    trace_id,
+                    state.get("version"),
+                    state.get("release"),
+                    asked_at,
+                    request.as_of,  # only a date the person chose
+                )
+            except Exception as error:  # the answer is still shown; the page says it is not kept
+                log.error("answer not stored: %s at %s", type(error).__name__, _place(error))
         judge = None
         try:  # counts, scores, perhaps the live judge: never worth losing the answer over
-            judge = state["service"].record(answer, request.question, request.history, trace_id)
+            judge = state["service"].record(answer, request.question, history, trace_id)
         except Exception as error:
             log.error("answer not recorded for online evals: %s", type(error).__name__)
         describe(answer.kind, judge if isinstance(judge, str) else None)
@@ -637,10 +879,36 @@ def create_app(
             log.warning("answer read from a reply that was not valid JSON")
         response = to_response(answer, as_of)
         response.trace_id = trace_id
+        if thread is not None and kept is not None:
+            response.conversation_id, response.message_id = thread.id, kept
         return response
 
+    def _thread(request: AskRequest, user: User | None) -> Thread | None:
+        """Where a signed-in person's question is kept (None: nowhere). A conversation that
+        is not theirs is refused before anything is asked of a model."""
+        if store is None or user is None:
+            return None
+        try:
+            return store.thread(user.id, request.conversation_id, request.turns_seen)
+        except conversations.Changed:
+            raise HTTPException(status_code=409, detail=CHANGED_CONVERSATION) from None
+        except conversations.NotFound:
+            raise HTTPException(status_code=404, detail=NO_CONVERSATION) from None
+        except conversations.Full:
+            raise HTTPException(status_code=409, detail=FULL_CONVERSATION) from None
+        except conversations.TooMany:
+            raise HTTPException(status_code=409, detail=TOO_MANY_CONVERSATIONS) from None
+        except Exception as error:
+            _crashed(error)
+            raise HTTPException(status_code=503, detail="try again in a moment") from None
+
     built = bool(web_dir) and os.path.isfile(os.path.join(web_dir or "", "index.html"))
-    add_routes(app, auth, os.path.join(web_dir or "", "index.html") if built else None)
+    add_routes(
+        app,
+        auth,
+        os.path.join(web_dir or "", "index.html") if built else None,
+        conversations=store is not None,
+    )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so
     # every other path still gets the API's 404 or trailing-slash redirect. The page holds no

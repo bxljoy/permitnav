@@ -220,8 +220,12 @@ def _client(request: Request) -> str:
     return forwarded or (request.client.host if request.client else "unknown")
 
 
-def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> None:
-    """`/auth/config` always (the page asks it what to show); the rest only with accounts."""
+def add_routes(
+    app: FastAPI, auth: Auth | None, index: str | None = None, conversations: bool = False
+) -> None:
+    """`/auth/config` always (the page asks it what to show); the rest only with accounts.
+    `conversations`: a signed-in person's conversations are kept on the server, which the
+    page must know before it shows or keeps one."""
 
     @app.get("/auth/config")
     def config() -> dict[str, Any]:
@@ -231,6 +235,7 @@ def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> Non
             "enabled": True,
             "google": auth.identity.google,
             "registration": auth.accounts.registration,
+            "conversations": conversations,
         }
 
     if auth is None:

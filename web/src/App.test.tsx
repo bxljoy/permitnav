@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, FinishScreen, SignInScreen, SourcePanel } from "./App";
+import { Answer, Conversations, FinishScreen, SignInScreen, SourcePanel, UNSAVED_NOTE } from "./App";
 
 const LAW: Citation = {
   marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
@@ -187,3 +187,48 @@ describe("the page a sign-in link opens", () => {
     expect(html).not.toContain('type="email"'); // asked only when the link was opened elsewhere
   });
 });
+
+describe("a conversation kept in an account", () => {
+  const list = [
+    { id: "a", title: "Lönekrav för arbetstillstånd?", updated_at: "2026-11-30T10:00:00Z" },
+    { id: "b", title: "", updated_at: "2026-11-29T10:00:00Z" },
+  ];
+  const bar = (current: string | null, started: boolean, some = list, busy = false) =>
+    renderToStaticMarkup(<Conversations list={some} current={current} busy={busy} started={started} onShow={() => {}} onNew={() => {}} />);
+  const kept = (more: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" kept onRate={nothing} onReport={nothing} onWithdraw={nothing} onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} {...more} />,
+    );
+
+  it("offers nothing to choose between before there is a conversation", () => {
+    expect(bar(null, false, [])).toBe("");
+  });
+
+  it("lists the account's conversations by their first question, with the one shown selected", () => {
+    const html = bar("a", true);
+    expect(html).toContain('<option value="a" selected="">Lönekrav för arbetstillstånd?</option>');
+    expect(html).toContain('<option value="b">Untitled</option>');
+    expect(html).not.toContain('<option value="">'); // no "new" entry while one is shown
+    expect(html).toContain('aria-label="New conversation"');
+  });
+
+  it("shows a conversation not yet saved as a new one, and holds still while something is under way", () => {
+    expect(bar(null, false)).toContain('<option value="" selected="">New conversation</option>');
+    expect(bar(null, false)).not.toContain("</button>"); // already on a new one
+    expect(bar("a", true, list, true)).toMatch(/<select[^>]* disabled/);
+  });
+
+  it("does not claim that no text is saved, where the conversation is", () => {
+    const html = kept();
+    expect(html).not.toContain("No question or answer text is saved");
+    expect(html).toContain("Saves your click with this answer in your account.");
+    expect(kept({ rated: "helpful" })).not.toContain("Only your click was saved");
+    expect(card(response())).toContain("No question or answer text is saved"); // in a browser's own, as before
+  });
+
+  it("says so under an answer that could not be saved to the account", () => {
+    expect(kept({ unsaved: true })).toContain(UNSAVED_NOTE);
+    expect(kept()).not.toContain("could not be saved");
+  });
+});
+

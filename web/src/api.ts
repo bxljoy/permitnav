@@ -25,6 +25,10 @@ export interface AskResponse {
   situation: Record<string, string>;
   trace_id?: string | null; // the answer's technical record, when there is one (for a rating)
   recorded?: boolean; // this question was kept with its text (the maintainer's own)
+  // The conversation in the person's account this answer was saved to. Null or absent: it
+  // was not saved there (no account, or the saving failed).
+  conversation_id?: string | null;
+  message_id?: string | null; // the saved answer's own id, the same on every visit
 }
 
 export interface Source {
@@ -41,6 +45,9 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly signedOut = false,
+    // What the server answered with, when it answered. Absent: the request or its reply was
+    // lost on the way, and whether the server acted on it is not known.
+    readonly status?: number,
   ) {
     super(message);
   }
@@ -73,10 +80,22 @@ const WITHDRAW: Messages = {
 /** The site's daily spend cap was reached (the server's 429): trying again today won't help. */
 export const DAILY_LIMIT = "PermitNav has reached its limit for today. Try again tomorrow.";
 
-/** What to tell the person when a question fails with this status. */
-export function messageFor(status: number | undefined): string {
+/** A question for a conversation in the person's account that is not there any more
+ * (deleted, perhaps in another tab), and for one that holds as many questions as it may. */
+export const CONVERSATION_GONE = "This conversation no longer exists. Start a new one.";
+export const CONVERSATION_FULL = "This conversation is full. Start a new one to go on.";
+/** The account keeps no more conversations: the server's own words for it (api.py). */
+export const TOO_MANY_CONVERSATIONS = "Your account holds as many conversations as it can keep. Delete one to start another.";
+/** The conversation holds other turns than this page shows (another tab, another device). */
+export const CONVERSATION_CHANGED = "This conversation was continued somewhere else. It is shown as it is now.";
+
+/** What to tell the person when a question fails with this status. `kept`: it was asked
+ * in a conversation kept in their account, where "not found" means the conversation.
+ * `said`: the server's message, shown only when it is one this page knows word for word. */
+export function messageFor(status: number | undefined, kept = false, said?: string): string {
   if (status === 422) return QUESTION.invalid;
-  if (status === 404) return QUESTION.missing;
+  if (status === 404) return kept ? CONVERSATION_GONE : QUESTION.missing;
+  if (status === 409 && kept) return said === TOO_MANY_CONVERSATIONS || said === CONVERSATION_CHANGED ? said : CONVERSATION_FULL;
   if (status === 429) return DAILY_LIMIT;
   return QUESTION.failed;
 }
@@ -123,11 +142,12 @@ export function checkToken(token: string): Promise<{ ok: boolean; recorded?: boo
 
 /** A click under an answer: helpful or not. Only the click is sent, never any text.
  * Resolves with whether the server counted it. */
-export async function rate(token: string, traceId: string | null | undefined, helpful: boolean): Promise<boolean> {
+export async function rate(token: string, traceId: string | null | undefined, helpful: boolean, messageId?: string | null): Promise<boolean> {
   const reply = await call<{ saved?: boolean }>(token, "/rating", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ helpful, trace_id: traceId ?? null }),
+    // `message_id`: an answer saved in the person's account, where the click is kept with it.
+    body: JSON.stringify({ helpful, trace_id: traceId ?? null, ...(messageId ? { message_id: messageId } : {}) }),
   });
   return reply.saved === true;
 }
@@ -223,13 +243,24 @@ export function parseEvents(buffer: string): { events: { event: string; data: un
   return { events, rest };
 }
 
+/** Where a question belongs. In this browser: the earlier questions travel with it, under
+ * the browser's own id for the conversation. In the person's account (`kept`): only which
+ * stored conversation it continues (null: a new one); the server has the earlier questions. */
+export type Place = { kept: false; history: string[]; conversation: string } | { kept: true; id: string | null; seen: number };
+
+/** `seen`: how many of the stored conversation's turns this page shows, so the server can
+ * refuse a question from a page that is behind (the conversation continued elsewhere). */
+export function askBody(question: string, asOf: string | null, place: Place): Record<string, unknown> {
+  if (!place.kept) return { question, as_of: asOf, history: place.history, conversation: place.conversation };
+  return { question, as_of: asOf, conversation_id: place.id, ...(place.id ? { turns_seen: place.seen } : {}) };
+}
+
 /** /ask/stream: calls `onStage` as the answer is prepared, resolves with the answer. */
 export async function askStream(
   token: string,
   question: string,
   asOf: string | null,
-  history: string[],
-  conversation: string,
+  place: Place,
   onStage: (stage: Stage) => void,
   signal?: AbortSignal,
 ): Promise<AskResponse> {
@@ -238,18 +269,20 @@ export async function askStream(
     response = await fetch("/ask/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authorization(token) },
-      body: JSON.stringify({ question, as_of: asOf, history, conversation }),
+      body: JSON.stringify(askBody(question, asOf, place)),
       signal,
     });
   } catch (e) {
     if (signal?.aborted) throw e;
     throw new ApiError("Could not reach PermitNav. Check your connection and try again.");
   }
-  if (response.status === 401) throw new ApiError(signedOutMessage(token), true);
-  if (response.status === 422) throw new ApiError(QUESTION.invalid);
-  if (response.status === 404) throw new ApiError(QUESTION.missing);
-  if (response.status === 429) throw new ApiError(DAILY_LIMIT);
-  if (!response.ok || !response.body) throw new ApiError(QUESTION.failed);
+  // With the status: the server answered, so it is known that nothing was asked or kept.
+  if (response.status === 401) throw new ApiError(signedOutMessage(token), true, 401);
+  if (response.status === 422) throw new ApiError(QUESTION.invalid, false, 422);
+  if (response.status === 404) throw new ApiError(QUESTION.missing, false, 404);
+  if (response.status === 429) throw new ApiError(DAILY_LIMIT, false, 429);
+  if (!response.ok) throw new ApiError(QUESTION.failed, false, response.status);
+  if (!response.body) throw new ApiError(QUESTION.failed);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -264,8 +297,8 @@ export async function askStream(
         void reader.cancel().catch(() => {}); // done: release the connection
         return data as AskResponse;
       } else if (event === "error") {
-        const status = (data as { status?: number }).status;
-        throw new ApiError(messageFor(status));
+        const { status, message } = data as { status?: number; message?: string };
+        throw new ApiError(messageFor(status, place.kept, message), false, status ?? 500);
       }
     }
     if (done) throw new ApiError(QUESTION.failed); // ended without an answer
@@ -278,6 +311,7 @@ export interface AuthConfig {
   enabled: boolean;
   google?: boolean;
   registration?: "open" | "closed";
+  conversations?: boolean; // a signed-in person's conversations are kept on the server
 }
 
 const UNREACHABLE = "PermitNav could not be reached just now. Try again in a moment.";
@@ -394,3 +428,59 @@ export async function signOut(): Promise<boolean> {
     return false;
   }
 }
+
+// --- conversations kept in the person's account (only when the server says it keeps them) ---
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  updated_at: string;
+}
+
+/** One stored question, or one stored answer in the shape it was first sent. */
+export interface StoredTurn {
+  role: "user" | "assistant";
+  at: string;
+  text?: string | null;
+  as_of?: string | null; // the date the person asked about, when they chose one
+  response?: AskResponse | null;
+  rated?: boolean | null;
+}
+
+const CONVERSATIONS: Messages = {
+  invalid: "This conversation cannot be opened from here.",
+  missing: CONVERSATION_GONE,
+  failed: "Your conversations could not be loaded just now. Try again in a moment.",
+};
+const DELETING: Messages = {
+  invalid: "This conversation cannot be deleted from here.",
+  missing: "gone",
+  failed: "The conversation could not be deleted just now. It is still in your account. Try again.",
+};
+
+/** A conversation is named in the request's body, never in its address. */
+function named(id: string): RequestInit {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) };
+}
+
+/** The person's own conversations, the most recently used first. */
+export async function listConversations(): Promise<ConversationSummary[]> {
+  const reply = await call<{ conversations?: ConversationSummary[] }>(SESSION, "/conversations", {}, CONVERSATIONS);
+  return Array.isArray(reply.conversations) ? reply.conversations : [];
+}
+
+export async function openConversation(id: string): Promise<StoredTurn[]> {
+  const reply = await call<{ turns?: StoredTurn[] }>(SESSION, "/conversations/open", named(id), CONVERSATIONS);
+  return Array.isArray(reply.turns) ? reply.turns : [];
+}
+
+/** Delete one from the account. One that is already gone counts as deleted. */
+export async function deleteConversation(id: string): Promise<void> {
+  try {
+    await call(SESSION, "/conversations/delete", named(id), DELETING);
+  } catch (e) {
+    if (e instanceof ApiError && e.message === "gone") return;
+    throw e;
+  }
+}
+

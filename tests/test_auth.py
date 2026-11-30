@@ -486,6 +486,7 @@ def test_signing_in_by_email_link_gives_a_cookie_scripts_cannot_read(site: Signe
             "enabled": True,
             "google": True,
             "registration": "open",
+            "conversations": False,
         }
         assert browser.get("/me").status_code == 401
         started = browser.post("/auth/email/start", json={"email": " Anna@Example.org "})
