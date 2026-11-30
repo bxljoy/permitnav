@@ -2289,3 +2289,24 @@ The maintainer's account has the ordinary role. The maintainer's role (text trac
 *An assumption to keep:* removing the account left under another id when an address signs in anew relies on the sign-in service's setting "one account per email address". If that were ever switched off, signing in the other way would delete the person's other account (infra/README.md says so where the setting is described).
 
 **Not done here.** The ledger of deletions outside the database and its replay after a restore; removing the Langfuse records of a deleted account's questions; a removal time for the server's log. Each is said in the notice as not built.
+
+### Who may read a conversation, and the record of it (2026-11-30)
+
+**The policy is the maintainer's** (above, "Who may read a conversation"): the operator reads a stored conversation only to look into a problem a person reported, an answer the check flagged, a technical fault, or misuse or a security problem. No routine browsing; sampling for quality only with the person's opt-in. This section is what the software does about it.
+
+**One tool reads, and it writes first.** `permitnav.review` is the only code that shows a conversation's text outside the person's own session (`permitnav review show`). It takes who is reading, one of four purposes (`reported`, `flagged`, `incident`, `security`) and a reason in words, or shows nothing. The record (`content_access`: who, when, which conversation, which answer if one, purpose, reason, the command) is inserted and committed in a transaction of its own, and only then is anything read on a second connection: a reading that fails afterwards is still on record, and a reading without a record cannot happen through the tool (tested by noting what is committed each time the database is opened).
+
+**What a purpose limits, where the software can tell.**
+- `flagged` opens one answer, by its id, and only if the automatic check did find it not faithful; not a whole conversation, and not an answer the check passed. It shows that answer with the questions that led to it, not the earlier answers.
+- `quality` is not a purpose: asked for by name, it is refused by name ("needs the person's agreement, and there is no way to give it yet"). When an opt-in exists, this is where it is checked.
+- Whose a conversation is (the address) is shown only on request, and only for `reported` (to answer the person) and `security`. The request is part of the record.
+- `reported` and `incident` cannot be checked against anything: a saved report is stored without the account by design, and a fault is what someone is trying to find. They rest on the reason given, which is on record.
+
+**Finding something to read does not read it.** `permitnav review flagged` lists the answers the check flagged with ids, times, the number of claims and how often each has been read: no text, and nobody's name.
+
+**The person can see it.** The copy of one's data lists the readings of one's conversations: when, and for which purpose. Not the operator's own note of the reason, and not who (there is one operator).
+
+**What it does not do, and the notice says so.** Whoever holds the database's password can read the tables without the tool; on this deployment that is the operator alone. Nothing in PostgreSQL is set up to prevent or record that (row-level rules and statement logging would add a second system to run, and the person they would restrain is the one who runs it). The rule is that it is not done, and the notice states both the rule and that it is a rule.
+
+**Still to decide (the maintainer's):** the maintainer's token and the maintainer's role make the operator's own questions be traced to Langfuse in full text. With answers readable from PostgreSQL through this tool, that exception is no longer needed for looking into an answer; retiring it would remove the one case where text leaves the database. It is used by the shadow judge (which reads only the maintainer's own questions), so it is not removed here.
+

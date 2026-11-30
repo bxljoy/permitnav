@@ -39,8 +39,9 @@ function Download({ doing }: { doing: Doing }) {
       <h2>A copy of your data</h2>
       <p>
         Everything in PermitNav's database about you, as one file: your account, your conversations with their
-        answers, the sources each answer quoted and the result of its automatic check, and how many questions you
-        asked each day. The file is in JSON, a format other programs can read.
+        answers, the sources each answer quoted and the result of its automatic check, how many questions you asked
+        each day, and when the operator read any of your conversations and for which purpose. The file is in JSON, a
+        format other programs can read.
       </p>
       <p className="muted">
         Not in it: the full text of the laws and web pages an answer was built from (it is public, and named in the

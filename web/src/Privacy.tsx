@@ -249,12 +249,19 @@ export function Privacy({ told }: { told: Told }) {
             </p>
             <p>
               Conversations are not browsed as a routine, and none are picked out for a person to review for quality:
-              that would need your agreement first. A real question is turned into a test question only after it has
+              that would need your agreement first, and there is no way to give it yet. A real question is turned into a test question only after it has
               been rewritten so that it cannot identify anyone.
             </p>
             <p>
-              Today this is a rule the operator follows, not one the software enforces: the site does not yet limit
-              these readings by purpose or keep an automatic record of each one.
+              A conversation is read with a tool that asks who is reading, for which of these purposes and why, and
+              writes that down, with the conversation and the time, before it shows anything. It refuses a reading
+              without a purpose, and it refuses a review for quality. "The check flagged it" opens only an answer the
+              check did flag. The copy of your data, under <a href="/account">Account</a>, lists when your
+              conversations were read and for which purpose.
+            </p>
+            <p>
+              One limit: the operator also looks after the database itself, and someone reading it directly would go
+              around that tool and its record. The operator's rule is that this is not done.
             </p>
           </>
         )}

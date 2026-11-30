@@ -19,6 +19,7 @@ describe("the account page", () => {
     expect(html).toContain("Download my data");
     expect(words).toContain("Everything in PermitNav's database about you, as one file");
     expect(words).toContain("your account, your conversations with their answers");
+    expect(words).toContain("when the operator read any of your conversations and for which purpose");
     expect(words).toContain("records kept outside the database, which are not filed under your account: the web server's log and the technical records");
     expect(words).toContain("Not in it: the full text of the laws and web pages");
     expect(words).toContain("answers you saved for review, which are stored without your account");

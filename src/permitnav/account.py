@@ -311,6 +311,18 @@ class Account:
                 ).fetchall()
             ],
             "questions_per_day": self._usage(conn, email, created),
+            # Readings of the person's conversations by the operator: when, and for which
+            # of the purposes the notice gives. The operator's own note of the reason is
+            # not the person's data and is not here.
+            "read_by_the_operator": [
+                {"at": at, "purpose": purpose, "conversation": conversation, "answer": message}
+                for at, purpose, conversation, message in conn.execute(
+                    "SELECT a.at, a.purpose, a.conversation_id, a.message_id"
+                    " FROM content_access a JOIN conversation c ON c.id = a.conversation_id"
+                    " WHERE c.user_id = %s ORDER BY a.at",
+                    (user_id,),
+                ).fetchall()
+            ],
             "not_included": list(NOT_INCLUDED),
         }
         # The head without its closing brace, then the conversations one at a time.

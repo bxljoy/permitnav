@@ -177,6 +177,15 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     in a minute. The maintainer's role is not limited, and an access token is nobody in
     particular: for it, and for the site as a whole, `DAILY_SPEND_CAP_USD` is the limit.
     A person's count for today: `usage_day`, under a key that names nobody.
+  - **Reading a conversation** (only for a reason the privacy notice gives; every reading is
+    recorded before anything is shown). `sudo $C exec api permitnav review flagged` lists what
+    the automatic check flagged (ids, no text). To read one:
+    `sudo $C exec -e PERMITNAV_OPERATOR=<your name> api permitnav review show --message <id>
+    --purpose flagged --reason "<why, in words>"`. Purposes: `reported`, `flagged`,
+    `incident`, `security`; `--conversation <id>` for a whole conversation (not with
+    `flagged`); `--who` for the account's address (only `reported` and `security`).
+    `permitnav review log` prints the record. Do not read the tables with `psql`: that goes
+    around the record, and the notice tells people it is not done.
   - **Deleting an account and exporting its data.** A signed-in person does both at
     `/account`. For someone who writes in and cannot sign in:
     `sudo $C exec api permitnav users export <address> --out /tmp/copy.json` (one file per account with that

@@ -117,10 +117,14 @@ describe("the privacy notice", () => {
     expect(words).not.toMatch(/all processing (takes place|is) in the EU/i);
     expect(words).not.toMatch(/never leaves? the EU/i);
     expect(words).not.toMatch(/we (do not|don't) (keep|store) (anything|your (questions|conversations))/i);
-    // Nothing limits or records the operator's readings yet: the notice says so, and must not
-    // say that a record is kept.
-    expect(words).toContain("does not yet limit these readings by purpose or keep an automatic record of each one");
-    expect(words).not.toMatch(/(reading|access) is (recorded|logged|audited)|every (reading|access) is/i);
+    // What the reading tool does, and the one way around it: said as it is, without
+    // claiming that every reading whatsoever is recorded.
+    expect(words).toContain("writes that down, with the conversation and the time, before it shows anything");
+    expect(words).toContain("it refuses a review for quality");
+    expect(words).toContain("someone reading it directly would go around that tool and its record");
+    expect(words).toContain("lists when your conversations were read and for which purpose");
+    expect(words).not.toMatch(/every (reading|access) is (recorded|logged|audited)|all (readings|access) (is|are) (recorded|logged|audited)/i);
+    expect(words).not.toContain("does not yet limit these readings");
     // What Langfuse's 30 days are: how long the records can be viewed, not when they go.
     expect(words).toContain("Langfuse does not delete them after that");
     expect(words).not.toMatch(/(deleted|removed|gone) after 30 days/i);

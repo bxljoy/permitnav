@@ -1213,6 +1213,83 @@ def cmd_users(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_review(args: argparse.Namespace) -> int:
+    """Reading a stored conversation as the operator (permitnav.review): only for one of the
+    purposes the privacy notice gives, with a reason, and on record before anything is shown.
+
+    `flagged`: the answers the automatic check flagged (ids and times, no text).
+    `show`: one answer with the questions that led to it (--message) or a whole
+    conversation (--conversation), with --purpose and --reason. Printed, never written to a
+    file: what is read here stays where it is stored.
+    `log`: the readings on record."""
+    import uuid
+
+    from permitnav.review import NEEDS_AGREEMENT, PURPOSES, Refused, Review
+
+    review = Review()
+    if args.action == "flagged":
+        found = review.flagged(args.days)
+        for one in found:
+            read = f"read {one.read}x" if one.read else "not read"
+            print(
+                f"{one.at:%Y-%m-%d %H:%M}  answer {one.message_id}  "
+                f"conversation {one.conversation_id}  {one.unsupported} unsupported  {read}"
+            )
+        print(f"{len(found)} flagged in the last {args.days} days")
+        return 0
+    if args.action == "log":
+        entries = review.log(args.days)
+        for e in entries:
+            what = f"answer {e.message_id}" if e.message_id else f"conversation {e.conversation_id}"
+            print(
+                f"{e.at:%Y-%m-%d %H:%M}  {e.operator}  {e.purpose or '(none given)'}  "
+                f"{e.command}  {what}  reason: {e.reason}"
+            )
+        print(f"{len(entries)} readings in the last {args.days} days")
+        return 0
+    operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
+    try:
+        reading = review.read(
+            operator,
+            args.purpose or "",
+            args.reason or "",
+            uuid.UUID(args.message) if args.message else None,
+            uuid.UUID(args.conversation) if args.conversation else None,
+            who=args.who,
+        )
+    except ValueError:
+        print("that is not an id (see `permitnav review flagged`)")
+        return 2
+    except Refused as refused:
+        print(f"not shown: {refused}")
+        if args.purpose not in PURPOSES and args.purpose not in NEEDS_AGREEMENT:
+            for name, meaning in PURPOSES.items():
+                print(f"  {name}: {meaning}")
+        return 1
+    print(f"reading {reading.record} recorded for {operator.strip()}: {PURPOSES[args.purpose]}")
+    print(f"conversation {reading.conversation_id}")
+    if reading.account:
+        print(f"account: {reading.account}")
+    for turn in reading.turns:
+        print(f"\n--- {turn.role}, {turn.at:%Y-%m-%d %H:%M} ---")
+        print(turn.text)
+        if turn.role != "answer":
+            continue
+        print(f"[{turn.kind}; rules as of {turn.as_of}]")
+        if turn.understood_as:
+            print(f"[understood as: {turn.understood_as}]")
+        for marker, source, quotation in turn.quoted:
+            print(f"  quoted {marker} {source}: {quotation}")
+        for marker, source, heading in turn.shown:
+            print(f"  shown  {marker} {source}: {heading}")
+        if turn.check:
+            c = turn.check
+            print(f"  check: {c['status']}, faithful: {c['faithful']}; {c['reason']}")
+            for claim in c["unsupported"] or []:
+                print(f"    unsupported: {claim}")
+    return 0
+
+
 def cmd_ruling_parts(args: argparse.Namespace) -> int:
     """How the rulings in the corpus divide into parts (parsing.ruling_parts): how many are
     labelled and in which shapes. With --check, fails if any ruling or passage breaks the
@@ -2460,6 +2537,18 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
+    rv = sub.add_parser(
+        "review", help="read a stored conversation for a stated purpose; every reading is recorded"
+    )
+    rv.add_argument("action", choices=["flagged", "show", "log"])
+    rv.add_argument("--message", help="show: the id of one answer")
+    rv.add_argument("--conversation", help="show: the id of a whole conversation")
+    rv.add_argument("--purpose", help="show: reported | flagged | incident | security")
+    rv.add_argument("--reason", help="show: why, in words")
+    rv.add_argument("--operator", help="show: who is reading (default: PERMITNAV_OPERATOR)")
+    rv.add_argument("--who", action="store_true", help="show: also the account's address")
+    rv.add_argument("--days", type=int, default=30, help="flagged, log: how far back")
+    rv.set_defaults(run=cmd_review)
     us = sub.add_parser(
         "users", help="accounts: give one a role, export what is kept about one, delete one"
     )
