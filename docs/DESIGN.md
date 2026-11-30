@@ -2151,3 +2151,39 @@ The maintainer's account has the ordinary role. The maintainer's role (text trac
 - *Deleting one that is not on the screen* needs no detour through opening it. Its saved-for-review notes in this browser are forgotten with it; to know which they are, it is fetched first, and only when this browser holds any such notes at all.
 - *With an access token, or the store off,* there is no sidebar and the bar keeps "Delete conversation" and "Sign out": that conversation is one, and lives in the browser.
 
+### The privacy notice and terms (2026-11-30)
+
+**Why now.** Registration is open and conversations are stored; until this page, a new person was told only that Google's identity service receives their email address. The notice is at `/privacy`, open to everyone, linked from the sign-in screen (which now also says, before signing in, that an account saves what is asked), from the foot of the list of conversations, and from the line above every conversation, with an account or with an access token.
+
+**Its rule: every sentence describes what the system does.** It is a description, not a promise of intentions, and each statement was checked against the code or the deployment on the day it was written:
+
+| The notice says | Checked against |
+|---|---|
+| With an account: email address, the provider's id, last sign-in; no password | `app_user` (migration 012) |
+| A session cookie scripts cannot read; a fingerprint on the server; a week idle, thirty days at most | `auth/sessions.py`, `auth/routes.py` |
+| What a conversation holds; kept until deleted; nothing removes by age | `conversations.py`; no retention job exists |
+| With an access token the server keeps nothing typed | tracing in metadata mode; the store needs an account |
+| A saved report is not tied to the person | `feedback.py` |
+| Questions, earlier questions and passages go to the answer model, and with the answer to the judge, through OpenRouter, outside the EU; not the address or the account | `service.py`, `online.py`; the account's key shows `allowed_data_regions: ["global"]` |
+| Flagged prompts may be kept by Google up to 90 days; not "zero retention" | OpenRouter's documentation, read 2026-11-29; `OPENROUTER_DATA_POLICY` is unset by the maintainer's decision |
+| Sign-in data is processed by Google in the United States | Google's documentation of Identity Platform, read 2026-11-29 |
+| The server and database are in Stockholm; backups in the EU, nightly | the VM's zone `europe-north2`; the backup bucket is EU multi-region |
+| A backup is kept 30 days and can be recovered for 7 more; a deleted conversation is in backups up to about 40 days | the bucket as deployed: a lifecycle rule at 30 days, versioning on, soft delete of 7 days (Google's default, not set in `infra/main.tf`); nothing purges backups yet (the deletion step) |
+| Langfuse (EU): timings, models, sizes, cost, the ids of the passages found, the kind, the check's result, a made-up label per conversation, the "Helpful?" click; no text, no address; viewable 30 days | the content gate in `tracing.py`; `session_name`; checked on four real traces on 2026-11-30 |
+| The operator can read a stored conversation | true of anyone with the database; **not** said: that readings are recorded, which no command does yet |
+| After a deletion, what stays is that it was deleted (an id and the time) and the public passages shown | `deletion_record`, `source_shown` |
+| Logs: address, path, time, what the browser says about itself; never content; not the sign-in links | `deploy/Caddyfile` (its JSON log carries the request's headers; cookies and tokens are left out by Caddy) |
+| In the browser: the token, the conversation and its id, a marker derived from the address, saved-for-review notes and their codes, the sidebar's state | `web/src/conversation.ts`, `feedback.ts` |
+
+**One statement rests on the maintainer's word, not on a check:** that the OpenRouter account does not allow content to be used for training. The account's privacy settings are visible only to its owner; the notice is not published until they have confirmed it.
+
+**What it does not say, and why.** How long server logs are kept (not set anywhere: they live as long as their container). An age limit, a governing law, limits of liability: those are legal choices, not descriptions, and are the maintainer's with a lawyer. The legal basis for each use is not spelled out by article for the same reason. The notice has not had a legal review; it is accurate about the system, which is the part the code can be responsible for.
+
+**Who runs the site** and where to write are the operator's to state: `OPERATOR_NAME` and `OPERATOR_CONTACT` in the server's environment, public once set, never in the repository. A contact becomes a link only when it is an email address or an https address. Unset, the notice says so in a marked line instead of leaving a gap that reads as complete.
+
+**What the review of the first draft found** (2026-11-30), each a sentence that was not exactly true: that readings by the operator are recorded (the table exists; nothing writes to it but a one-off script); that a backup is gone after 30 days (the bucket keeps deleted objects 7 days more); that the log holds only address, path and time (it holds the browser's headers too); that an account saves conversations (only with `CONVERSATION_STORE`: the notice and the sign-in screen now ask the server and say what is so); and that the operator's details "are not set" while they were only not loaded yet. The rule held: the wording was changed to what the system does, not the other way round, except where changing the system is already planned (the review command, the backup purge).
+
+**Kept true by tests:** the page names each recipient and where it is, says what deleting does not do, and contains none of the claims the maintainer ruled out (that everything is processed in the EU, that nothing is retained).
+
+**To change with the system.** Self-service account deletion and export (the notice says "write to us" until then), a purge of backups, retention by age, a quota per person: each changes a sentence here, and the date at the top of the page.
+

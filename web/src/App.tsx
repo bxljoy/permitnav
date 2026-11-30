@@ -183,6 +183,16 @@ export default function App() {
   );
 }
 
+/** To the privacy notice, in a tab of its own: what is on this page (a question being typed,
+ * a sign-in under way) is not lost by reading it. */
+export function PrivacyLink({ children }: { children: string }) {
+  return (
+    <a className="notice-link" href="/privacy" target="_blank" rel="noopener">
+      {children}
+    </a>
+  );
+}
+
 /** Sign in with a link sent by email, or with Google when the server offers it. The page is
  * never given a token: the server keeps the session in a cookie this page cannot read. */
 export function SignInScreen({ config, message, onToken }: { config: AuthConfig; message: string | null; onToken: () => void }) {
@@ -242,7 +252,11 @@ export function SignInScreen({ config, message, onToken }: { config: AuthConfig;
           </>
         )}
         <p className="muted small">
-          Signing in is handled by Google's identity service, which receives your email address.{" "}
+          Signing in is handled by Google's identity service, which receives your email address.
+          {config.conversations === true && " With an account, your questions and the answers are saved to it."}{" "}
+          <PrivacyLink>Privacy and terms</PrivacyLink>
+        </p>
+        <p className="muted small">
           <button type="button" className="link" onClick={onToken}>
             I have an access token
           </button>
@@ -777,7 +791,12 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
         {kept && (
           <p className="ai-notice kept">
             Your questions and the answers are saved to your account, so you can come back to them. You can delete a
-            conversation at any time.
+            conversation at any time. <PrivacyLink>Privacy and terms</PrivacyLink>
+          </p>
+        )}
+        {!kept && (
+          <p className="ai-notice kept">
+            Your questions are sent to AI model providers to be answered. <PrivacyLink>Privacy and terms</PrivacyLink>
           </p>
         )}
         {turns.length === 0 && !pending && !opening && <Empty onPick={send} />}
@@ -905,6 +924,9 @@ export function Sidebar({ list, current, answering, opening, deleting, email, ha
           </section>
         ))}
       </nav>
+      <p className="side-notice">
+        <PrivacyLink>Privacy and terms</PrivacyLink>
+      </p>
       <div className="side-foot">
         {email && <span className="side-who" title={email}>{email}</span>}
         <button

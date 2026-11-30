@@ -159,7 +159,14 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     2026-11-30 (the maintainer's decision; docs/DESIGN.md). Unset or `closed`, new accounts
     are made only for `AUTH_ALLOWED_EMAILS` and existing accounts keep working: the way to
     stop new sign-ups in a hurry without locking anyone out.
-  - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, off). With accounts
+  - **The privacy notice** (`/privacy`, linked from the sign-in screen and beside every
+    conversation). It names who runs the site and where to write, from `OPERATOR_NAME` and
+    `OPERATOR_CONTACT` (an email address or an https address) in this file. Both are public
+    once set; until they are, the notice says they are missing. Its wording describes what
+    this deployment does: if you change a provider, a model, where backups go or how long
+    they are kept, change `web/src/Privacy.tsx` and its date in the same change.
+  - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, on in production
+    since that day). With accounts
     on, a signed-in person's questions and answers are kept in PostgreSQL and come back on
     any device; without it, or with an access token, a conversation lives in its browser.
     It needs `AUTH_ENABLED` (the service refuses to start otherwise) and the page that

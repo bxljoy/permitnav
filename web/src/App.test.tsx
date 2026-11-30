@@ -153,7 +153,7 @@ describe("the source panel", () => {
 });
 
 describe("the sign-in screen", () => {
-  const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed" }, message: string | null = null) =>
+  const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed"; conversations?: boolean }, message: string | null = null) =>
     renderToStaticMarkup(<SignInScreen config={config} message={message} onToken={() => {}} />);
   it("asks for an email address and offers no password field", () => {
     const html = screen({ enabled: true, google: false, registration: "open" });
@@ -175,6 +175,15 @@ describe("the sign-in screen", () => {
     const html = screen({ enabled: true });
     expect(words(html)).toContain("Google's identity service, which receives your email address");
     expect(html).toContain("I have an access token");
+  });
+
+  it("says before signing in that an account saves what is asked, only where it does, with the way to the notice", () => {
+    const html = screen({ enabled: true, conversations: true });
+    expect(words(html)).toContain("With an account, your questions and the answers are saved to it.");
+    expect(html).toContain('<a class="notice-link" href="/privacy" target="_blank" rel="noopener">Privacy and terms</a>');
+    const off = screen({ enabled: true }); // accounts without the store: nothing is saved to them
+    expect(words(off)).not.toContain("saved to it");
+    expect(off).toContain('href="/privacy"');
   });
 });
 
@@ -224,6 +233,7 @@ describe("a conversation kept in an account", () => {
 
   it("offers a new conversation, says who is signed in, and that signing out keeps them", () => {
     const html = side();
+    expect(html).toContain('href="/privacy"'); // the notice is one step away, wherever one is
     expect(html).toContain("New conversation</button>");
     expect(html).toContain("anna@example.org");
     expect(html).toContain('title="Your conversations stay in your account"');

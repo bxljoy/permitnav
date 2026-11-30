@@ -1,0 +1,253 @@
+// The privacy notice and terms (/privacy): what happens to what a person types, who receives
+// it and what they can do about it. Every statement here describes what the system does
+// (docs/DESIGN.md, "The privacy notice"); when the system changes, this page changes with
+// it, and UPDATED with it. Who runs the site and how to reach them come from the server
+// (OPERATOR_NAME, OPERATOR_CONTACT): they are the operator's to state, not the code's.
+import { useEffect, useState } from "react";
+import { authConfig, type Operator } from "./api";
+
+/** What the page knows of the server: who runs it (`null`: the server did not say) and
+ * whether it keeps the conversations of signed-in people. "loading" and "failed" are not
+ * "the server did not say": the page must not report as missing what it has not been told. */
+export type Told = "loading" | "failed" | { operator: Operator | null; conversations: boolean };
+
+export const UPDATED = "30 November 2026";
+export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
+
+/** A contact as a link: an address to write to, or a page to open. Anything else is shown
+ * as plain text, never made into a link. */
+function Contact({ contact }: { contact: string }) {
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contact)) return <a href={`mailto:${contact}`}>{contact}</a>;
+  if (/^https:\/\/\S+$/.test(contact)) {
+    return (
+      <a href={contact} rel="noopener noreferrer">
+        {contact}
+      </a>
+    );
+  }
+  return <>{contact}</>;
+}
+
+export function Privacy({ told }: { told: Told }) {
+  const known = typeof told === "object" ? told : null;
+  const name = known?.operator?.name?.trim() || undefined;
+  const contact = known?.operator?.contact?.trim() || undefined;
+  const reach = contact ? <Contact contact={contact} /> : "the operator";
+  // Whether signed-in people's conversations are kept on this server. Not known (still
+  // loading, or unreachable): described as kept, the case that tells a person more.
+  const kept = known ? known.conversations : true;
+  return (
+    <main className="notice">
+      <article>
+        <p className="notice-back">
+          <a href="/">← PermitNav</a>
+        </p>
+        <h1>Privacy and terms</h1>
+        <p className="muted">Last updated {UPDATED}</p>
+        <p>
+          PermitNav answers questions about Swedish work and residence permits from published law and Migrationsverket's
+          pages. This page says what happens to what you type, who receives it and what you can do about it, and sets
+          out the terms for using the service.
+        </p>
+
+        <h2>Who is responsible</h2>
+        {told === "loading" ? (
+          <p className="muted" aria-busy="true">
+            …
+          </p>
+        ) : told === "failed" ? (
+          <p className="notice-gap">Who runs this site could not be loaded just now. Reload the page to see it.</p>
+        ) : name || contact ? (
+          <p>
+            PermitNav is run by {name ?? "its operator"}, who decides how your data is used here (the data controller).
+            {contact && <> For anything on this page, write to {reach}.</>}
+          </p>
+        ) : (
+          <p className="notice-gap">The operator's name and contact address have not been set on this server yet.</p>
+        )}
+
+        <h2>In short</h2>
+        <ul>
+          <li>Your questions are sent to AI model providers outside the EU so that they can be answered.</li>
+          {kept ? (
+            <>
+              <li>With an account, your conversations are saved on our server in Sweden until you delete them.</li>
+              <li>Without an account (with an access token), our server keeps nothing you type.</li>
+            </>
+          ) : (
+            <li>Our server keeps nothing you type: a conversation is kept in your own browser.</li>
+          )}
+          <li>We do not sell your data, show advertising or use trackers.</li>
+          <li>
+            Do not type names, personal identity numbers, case numbers or details of your health: the answer does not
+            need them.
+          </li>
+        </ul>
+
+        <h2>What we keep when you have an account</h2>
+        <ul>
+          <li>
+            <strong>Your account:</strong> your email address, the identifier the sign-in service gives you, and when
+            you last signed in. We never see or keep a password.
+          </li>
+          <li>
+            <strong>Your signed-in browser:</strong> a cookie that scripts on the page cannot read. Our server keeps
+            only a fingerprint of it. It ends after a week without use, and after thirty days at most.
+          </li>
+          {kept && (
+            <li>
+              <strong>Your conversations:</strong> each question and answer, the date you asked about, the passages of
+              law and web pages the answer was built from, the result of an automatic check of the answer against
+              those passages (with its reasons), and your click on "Helpful?" if you make one.
+            </li>
+          )}
+        </ul>
+        {kept ? (
+          <p>
+            Conversations are kept until you delete them. Nothing removes them by age today. You can delete any
+            conversation from the list beside it.
+          </p>
+        ) : (
+          <p>Your conversations are not stored on our server: see the next section.</p>
+        )}
+
+        <h2>{kept ? "What we keep when you use an access token" : "Your conversations"}</h2>
+        <p>
+          {kept ? "Nothing you type is stored on our server. The" : "Nothing you type is stored on our server, with an account or with an access token. The"}{" "}
+          conversation is kept in your browser's own storage on your device, and "Delete conversation" or "Sign out"
+          removes it. Your questions are still sent to the AI model providers below to be answered.
+        </p>
+
+        <h2>If you report a problem with an answer</h2>
+        <p>
+          Only when you press "Save for review": the question and answer as you edited them and your comment are stored
+          for the operator to read. They are stored without your account or anything else that ties them to you, and
+          you can withdraw them from the same browser.
+        </p>
+
+        <h2>Who receives what you type</h2>
+        <ul>
+          <li>
+            <strong>AI model providers, through OpenRouter</strong> (a company in the United States). To write an
+            answer, your question, the earlier questions of the same conversation and passages of legal text are sent
+            to an AI model (at present Anthropic's Claude). To check the answer, the question, the answer and the
+            passages are sent to a second model (at present Google's Gemini). They do not receive your email address or
+            anything about your account. This processing takes place outside the EU, including in the United States.
+            Our account is set not to allow your content to be used to train models. Providers can keep content for a
+            limited time to detect abuse: according to OpenRouter's documentation, Google can keep prompts its safety
+            systems flag for up to 90 days. This is not "zero retention".
+          </li>
+          <li>
+            <strong>Google, for signing in</strong> (Google Cloud Identity Platform). It receives your email address,
+            sends the sign-in email, and records sign-ins with the internet address they came from. Google states that
+            this service processes data in the United States.
+          </li>
+          <li>
+            <strong>Google Cloud, for hosting.</strong> The server and its database are in Stockholm. Backups are kept
+            in Google Cloud storage within the EU.
+          </li>
+          <li>
+            <strong>Langfuse, for technical records</strong> (in the EU). For each question: timings, which models were
+            used, sizes and cost, which passages of law and web pages were found for it (their identifiers, which show
+            what a question was about), what kind of answer it was, the result of the automatic check, a made-up label
+            that groups the questions of one conversation, and your click on "Helpful?". No question or answer text,
+            and no email address. These records can be viewed for 30 days.
+          </li>
+        </ul>
+        <p>Nobody else receives your data.</p>
+
+        {kept && (
+          <>
+            <h2>Who can read your conversations</h2>
+            <p>
+              You, when you are signed in. The operator can also read a stored conversation, and does so to look into
+              a problem with an answer, for example one the automatic check flagged. A real question is turned into a
+              test question only after it has been rewritten so that it cannot identify anyone.
+            </p>
+          </>
+        )}
+
+        <h2>Server logs</h2>
+        <p>
+          Our web server records, for each request, the internet address it came from, its path, the time, and what
+          your browser says about itself (such as its type and language). It never records what you typed or were
+          answered. The addresses of sign-in links are left out of these logs.
+        </p>
+
+        <h2>Deleting, and backups</h2>
+        {kept && (
+          <p>
+            When you delete a conversation it is removed from our database at once, with its answers, the record of
+            what they were built from and the automatic check's result. What stays is that it was deleted (an
+            identifier and the time, with no content), and the passages of law an answer was shown, which are public
+            text and not yours.
+          </p>
+        )}
+        <p>
+          A backup of the database is made every night. Each backup is kept for 30 days and can be recovered for 7 days
+          after that{kept ? ", so a deleted conversation remains in backups for up to about 40 days before it is gone for good" : ""}.
+        </p>
+        <p>
+          To delete your account with everything in it, or to get a copy of what we hold about you, write to {reach}.
+          Doing both yourself from this site is being built.
+        </p>
+
+        <h2>Cookies and your browser's storage</h2>
+        <p>
+          The only cookies are the ones that sign you in: one for your session, and two short-lived ones while a
+          sign-in is under way. There are no analytics, advertising or third-party scripts. In your browser's storage
+          the page keeps: an access token if you use one; the conversation when it is not saved to an account, with a
+          random identifier for it; a marker of whose conversation that is, derived from your email address, so that
+          another person signing in on the same browser is not shown it; which answers you saved for review, with the
+          codes that let you withdraw them; and whether you put the list of conversations away.
+        </p>
+
+        <h2>Your rights</h2>
+        <p>
+          Under EU data protection law you can ask for a copy of your data, have it corrected or deleted, object to or
+          restrict its use, and take it with you. Write to {reach}. You can also complain to the Swedish Authority for
+          Privacy Protection (Integritetsskyddsmyndigheten, imy.se).
+        </p>
+
+        <h2>Terms of use</h2>
+        <ul>
+          <li>
+            <strong>You are talking to an AI, and it can be wrong.</strong> PermitNav is not legal advice and is not
+            Migrationsverket. Read the sources it shows, and check with Migrationsverket or a lawyer before you act. You
+            use the answers at your own risk.
+          </li>
+          <li>
+            <strong>Fair use.</strong> The service has daily limits. Do not use it in bulk by automated means, try to
+            get around its limits or security, or use it to harm others. An account used that way can be closed.
+          </li>
+          <li>
+            <strong>No guarantee of service.</strong> PermitNav can change, be unavailable or stop.
+          </li>
+          <li>
+            <strong>Open source.</strong> The code that runs this site is public under the AGPL licence at{" "}
+            <a href={SOURCE_URL} rel="noopener noreferrer">
+              {SOURCE_URL.replace("https://", "")}
+            </a>
+            .
+          </li>
+          <li>
+            <strong>Changes.</strong> When this page changes, the date at its top changes with it.
+          </li>
+        </ul>
+      </article>
+    </main>
+  );
+}
+
+/** The page at /privacy: open to everyone, signed in or not. */
+export default function PrivacyPage() {
+  const [told, setTold] = useState<Told>("loading");
+  useEffect(() => {
+    document.title = "Privacy and terms · PermitNav";
+    authConfig().then(
+      (config) => setTold({ operator: config.operator ?? null, conversations: config.conversations === true }),
+      () => setTold("failed"), // the rest of the page is still worth reading
+    );
+  }, []);
+  return <Privacy told={told} />;
+}
