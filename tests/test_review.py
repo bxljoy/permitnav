@@ -72,10 +72,19 @@ def test_a_reading_is_on_record_before_anything_is_shown(corpus: str) -> None:
     assert seen == [0, 1]  # the record was committed before the connection that reads
     assert rows(
         corpus,
-        "SELECT id, actor, command, purpose, reason, conversation_id, message_id"
+        "SELECT id, actor, command, purpose, reason, conversation_id, message_id, user_id"
         " FROM content_access",
     ) == [
-        (reading.record, "the-operator", "show answer", "flagged", WHY, ids["anna"], ids["flagged"])
+        (
+            reading.record,
+            "the-operator",
+            "show answer",
+            "flagged",
+            WHY,
+            ids["anna"],
+            ids["flagged"],
+            person_id(corpus, ANNA),
+        )
     ]
     # One answer is read with the questions that led to it, not with the earlier answers.
     assert [(t.role, t.text) for t in reading.turns[:2]] == [
@@ -93,6 +102,10 @@ def test_a_reading_is_on_record_before_anything_is_shown(corpus: str) -> None:
     assert answer.quoted and answer.shown and answer.kind == "answered"
     assert reading.account is None  # whose it is was not asked for
     assert review(corpus).flagged()[0].read == 1
+    # A reading of the whole conversation showed that answer too: counted with it.
+    cut_short = "an answer was cut short on 1 June"
+    review(corpus).read("the-operator", "incident", cut_short, conversation_id=ids["anna"])
+    assert review(corpus).flagged()[0].read == 2
 
 
 def test_nothing_is_shown_or_recorded_without_a_purpose_a_reason_and_a_name(corpus: str) -> None:
@@ -101,8 +114,9 @@ def test_nothing_is_shown_or_recorded_without_a_purpose_a_reason_and_a_name(corp
     refusals = [
         ({"operator": "", "purpose": "flagged", "reason": WHY}, "who is reading"),
         ({"operator": "  ", "purpose": "flagged", "reason": WHY}, "who is reading"),
-        ({"operator": "x", "purpose": "", "reason": WHY}, "a purpose is one of"),
-        ({"operator": "x", "purpose": "curious", "reason": WHY}, "a purpose is one of"),
+        ({"operator": "x", "purpose": "", "reason": WHY}, "a purpose here is one of"),
+        ({"operator": "x", "purpose": "curious", "reason": WHY}, "a purpose here is one of"),
+        ({"operator": "x", "purpose": "request", "reason": WHY}, "a purpose here is one of"),
         ({"operator": "x", "purpose": "flagged", "reason": ""}, "the reason in words"),
         ({"operator": "x", "purpose": "flagged", "reason": "  ok   ok  "}, "the reason in words"),
         ({"operator": "x", "purpose": "flagged", "reason": "y" * 501}, "the reason in words"),
@@ -182,6 +196,47 @@ def person_id(url: str, email: str) -> uuid.UUID:
     return rows(url, "SELECT id FROM app_user WHERE email = %s", email)[0][0]
 
 
+WROTE_IN = "she wrote in about an answer"
+
+
+def test_what_to_read_is_found_without_reading_it(corpus: str) -> None:
+    ids = stored(corpus)
+    r = review(corpus)
+    # From a technical record to the answer: ids only, nobody named, not a reading.
+    by_trace = r.by_trace(f" {FLAGGED} ")
+    assert by_trace is not None
+    assert (by_trace.message_id, by_trace.conversation_id) == (ids["flagged"], ids["anna"])
+    assert r.by_trace("f" * 32) is None and count(corpus, "content_access") == 0
+    # By address: it names a person, so it needs a purpose that can need one, and is recorded.
+    for purpose in ("flagged", "incident", "quality", ""):
+        with pytest.raises(Refused):
+            r.by_address("x", purpose, WHY, ANNA)
+    with pytest.raises(Refused, match="no account has that address"):
+        r.by_address("x", "reported", WROTE_IN, "nobody@example.org")
+    assert count(corpus, "content_access") == 0
+    (found,) = r.by_address("the-operator", "reported", WROTE_IN, " Anna@Example.org ")
+    assert (found.conversation_id, found.questions) == (ids["anna"], 2)
+    assert not any(isinstance(value, str) for value in vars(found).values())  # no text
+    assert rows(
+        corpus, "SELECT command, purpose, user_id, conversation_id FROM content_access"
+    ) == [("find by address", "reported", person_id(corpus, ANNA), None)]
+
+
+def test_a_record_is_kept_a_year(corpus: str) -> None:
+    ids = stored(corpus)
+    r = review(corpus)
+    r.read("the-operator", "flagged", WHY, message_id=ids["flagged"])
+    with psycopg.connect(corpus) as conn:
+        conn.execute(
+            "INSERT INTO content_access (at, actor, command, purpose, reason, conversation_id)"
+            " VALUES (now() - interval '364 days', 'x', 'show conversation', 'incident', 'r', %s),"
+            " (now() - interval '366 days', 'x', 'show conversation', 'incident', 'r', %s)",
+            (ids["anna"], ids["anna"]),
+        )
+    assert r.sweep() == 1 and count(corpus, "content_access") == 2
+    assert r.sweep() == 0
+
+
 def test_a_persons_own_copy_lists_the_readings_of_their_conversations(corpus: str) -> None:
     ids = stored(corpus)
     r = review(corpus)
@@ -199,6 +254,14 @@ def test_a_persons_own_copy_lists_the_readings_of_their_conversations(corpus: st
     )  # the operator's own note
     theirs = json.loads("".join(account.export(person_id(corpus, BERIT))))
     assert [one["purpose"] for one in theirs["read_by_the_operator"]] == ["security"]
+    # She deletes the conversation that was read: the reading is still in her copy.
+    Conversations(corpus).delete(person_id(corpus, ANNA), ids["anna"])
+    r.by_address("the-operator", "reported", WROTE_IN, ANNA)
+    later = json.loads("".join(account.export(person_id(corpus, ANNA))))
+    assert [(one["purpose"], one["conversation"]) for one in later["read_by_the_operator"]] == [
+        ("flagged", str(ids["anna"])),
+        ("reported", None),  # a look-up of her conversations, not a reading of one
+    ]
 
 
 def test_the_command_refuses_in_words_and_shows_only_with_everything_given(
@@ -209,7 +272,9 @@ def test_the_command_refuses_in_words_and_shows_only_with_everything_given(
     monkeypatch.delenv("PERMITNAV_OPERATOR", raising=False)
 
     def run(action: str, **given) -> int:
-        blank = dict.fromkeys(("message", "conversation", "purpose", "reason", "operator"))
+        blank = dict.fromkeys(
+            ("message", "conversation", "purpose", "reason", "operator", "trace", "address")
+        )
         return cli.cmd_review(
             argparse.Namespace(action=action, who=False, days=30, **{**blank, **given})
         )
@@ -234,7 +299,14 @@ def test_the_command_refuses_in_words_and_shows_only_with_everything_given(
     shown = capsys.readouterr().out
     assert "recorded for the-operator: an answer the automatic check flagged" in shown
     assert FOLLOW_ON in shown and "unsupported: two years" in shown and ANNA not in shown
+    assert run("find", trace=FLAGGED) == 0
+    assert f"answer {ids['flagged']}  conversation {ids['anna']}" in capsys.readouterr().out
+    assert run("find", address=ANNA) == 1  # names a person: not without a purpose
+    assert "not looked up" in capsys.readouterr().out
+    assert run("find", address=ANNA, purpose="reported", reason=WROTE_IN) == 0
+    found = capsys.readouterr().out
+    assert f"conversation {ids['anna']}  2 questions" in found and QUESTION not in found
     assert run("log") == 0
     logged = capsys.readouterr().out
     assert f"the-operator  flagged  show answer  answer {ids['flagged']}  reason: {WHY}" in logged
-    assert "1 readings" in logged
+    assert "find by address" in logged and "2 readings" in logged

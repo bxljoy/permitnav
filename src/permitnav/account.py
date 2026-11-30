@@ -311,15 +311,17 @@ class Account:
                 ).fetchall()
             ],
             "questions_per_day": self._usage(conn, email, created),
-            # Readings of the person's conversations by the operator: when, and for which
-            # of the purposes the notice gives. The operator's own note of the reason is
-            # not the person's data and is not here.
+            # What the operator read or looked up of the person's: when, and for which of
+            # the purposes the notice gives (a whole conversation, one answer, or neither:
+            # a look-up of the account's conversations, or a copy made for the person).
+            # The operator's own note of the reason is not here.
             "read_by_the_operator": [
                 {"at": at, "purpose": purpose, "conversation": conversation, "answer": message}
                 for at, purpose, conversation, message in conn.execute(
-                    "SELECT a.at, a.purpose, a.conversation_id, a.message_id"
-                    " FROM content_access a JOIN conversation c ON c.id = a.conversation_id"
-                    " WHERE c.user_id = %s ORDER BY a.at",
+                    # By the account, not through the conversation: a reading stays listed
+                    # after the conversation that was read is deleted.
+                    "SELECT at, purpose, conversation_id, message_id FROM content_access"
+                    " WHERE user_id = %s ORDER BY at, id",
                     (user_id,),
                 ).fetchall()
             ],

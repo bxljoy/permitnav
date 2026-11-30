@@ -184,11 +184,15 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     --purpose flagged --reason "<why, in words>"`. Purposes: `reported`, `flagged`,
     `incident`, `security`; `--conversation <id>` for a whole conversation (not with
     `flagged`); `--who` for the account's address (only `reported` and `security`).
-    `permitnav review log` prints the record. Do not read the tables with `psql`: that goes
-    around the record, and the notice tells people it is not done.
+    For a report by email or a fault, find what to read first: `permitnav review find --trace
+    <trace id>` (names nobody) or `review find --address <email> --purpose reported --reason
+    "..."` (recorded). `permitnav review log` prints the record, which is kept a year. Write
+    the reason as why, not who: no names or addresses in it. Do not read the tables with
+    `psql`: that goes around the record, and the notice tells people it is not done.
   - **Deleting an account and exporting its data.** A signed-in person does both at
     `/account`. For someone who writes in and cannot sign in:
-    `sudo $C exec api permitnav users export <address> --out /tmp/copy.json` (one file per account with that
+    `sudo $C exec -e PERMITNAV_OPERATOR=<your name> api permitnav users export <address>
+    --out /tmp/copy.json --reason "<why>"` (recorded like a reading) (one file per account with that
     address, readable by its owner only; `sudo docker cp` it out, send it to them and
     remove it) and
     `sudo $C exec api permitnav users delete <address>`. Deleting removes the account at the

@@ -57,6 +57,7 @@ from permitnav.feedback import (
     quiet_access_log,
 )
 from permitnav.quota import Quota
+from permitnav.review import Review
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
 CREDITS = {
@@ -477,8 +478,9 @@ def create_app(
         try:
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
+            Review(auth.accounts.connect).sweep()  # records of readings: a year
         except Exception as error:
-            log.error("old usage not removed: %s", type(error).__name__)
+            log.error("old usage or old records not removed: %s", type(error).__name__)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):

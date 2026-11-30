@@ -163,6 +163,7 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
+        {conversations && <li>If the operator read one of your conversations, the record of that reading (which conversation, when and why): one year.</li>}
       </ul>
       <h3>Not removed</h3>
       <ul>

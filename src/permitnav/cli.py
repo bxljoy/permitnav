@@ -1141,7 +1141,9 @@ def cmd_users(args: argparse.Namespace) -> int:
     questions be traced with their text. The account's sessions end: sign in again for it
     to apply.
     `export`: write the copy of everything kept about a person (permitnav.account) to a
-    file, for someone who asked for it and cannot sign in.
+    file, for someone who asked for it and cannot sign in. The file holds their
+    conversations, so making it is put on record first, like any reading
+    (permitnav.review): it needs --reason and who is making it.
     `delete`: remove the account with everything in it, here and at the sign-in service,
     for someone who asked for it and cannot sign in. Asks for the address again first."""
     from permitnav import quota
@@ -1173,8 +1175,17 @@ def cmd_users(args: argparse.Namespace) -> int:
         return 1
     if args.action == "export":
         if not args.out:
-            print("users export <email> --out <file>")
+            print("users export <email> --out <file> --reason <why> [--operator <who>]")
             return 2
+        from permitnav.review import Refused, Review
+
+        operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
+        try:
+            for user_id in ids:
+                Review(auth.accounts.connect).record_copy(operator, args.reason or "", user_id)
+        except Refused as refused:
+            print(f"not made: {refused}")
+            return 1
         # One file per account with the address (usually one): never a part of the whole.
         first = Path(args.out)
         outs = [first, *(first.with_name(f"{first.name}.{n}") for n in range(2, len(ids) + 1))]
@@ -1218,6 +1229,10 @@ def cmd_review(args: argparse.Namespace) -> int:
     purposes the privacy notice gives, with a reason, and on record before anything is shown.
 
     `flagged`: the answers the automatic check flagged (ids and times, no text).
+    `find`: what to read, without reading it. --trace: the answer a technical record
+    belongs to (names nobody, not recorded). --address: an account's conversations, by ids
+    and times; it names a person, so it takes --purpose (reported | security) and --reason
+    and is recorded.
     `show`: one answer with the questions that led to it (--message) or a whole
     conversation (--conversation), with --purpose and --reason. Printed, never written to a
     file: what is read here stays where it is stored.
@@ -1248,18 +1263,40 @@ def cmd_review(args: argparse.Namespace) -> int:
         print(f"{len(entries)} readings in the last {args.days} days")
         return 0
     operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
+    if args.action == "find":
+        if args.trace:
+            answer = review.by_trace(args.trace)
+            if answer is None:
+                print("no stored answer has that trace (asked with a token, or deleted)")
+                return 1
+            print(f"answer {answer.message_id}  conversation {answer.conversation_id}")
+            return 0
+        if not args.address:
+            print("review find --trace <id> | --address <email> --purpose ... --reason ...")
+            return 2
+        try:
+            found = review.by_address(operator, args.purpose or "", args.reason or "", args.address)
+        except Refused as refused:
+            print(f"not looked up: {refused}")
+            return 1
+        print(f"look-up recorded for {operator.strip()}: {PURPOSES[args.purpose]}")
+        for one in found:
+            print(
+                f"{one.at:%Y-%m-%d %H:%M}  conversation {one.conversation_id}"
+                f"  {one.questions} questions"
+            )
+        print(f"{len(found)} conversations")
+        return 0
+    try:
+        message = uuid.UUID(args.message) if args.message else None
+        conversation = uuid.UUID(args.conversation) if args.conversation else None
+    except ValueError:
+        print("that is not an id (see `permitnav review flagged` or `review find`)")
+        return 2
     try:
         reading = review.read(
-            operator,
-            args.purpose or "",
-            args.reason or "",
-            uuid.UUID(args.message) if args.message else None,
-            uuid.UUID(args.conversation) if args.conversation else None,
-            who=args.who,
+            operator, args.purpose or "", args.reason or "", message, conversation, who=args.who
         )
-    except ValueError:
-        print("that is not an id (see `permitnav review flagged`)")
-        return 2
     except Refused as refused:
         print(f"not shown: {refused}")
         if args.purpose not in PURPOSES and args.purpose not in NEEDS_AGREEMENT:
@@ -1268,6 +1305,9 @@ def cmd_review(args: argparse.Namespace) -> int:
         return 1
     print(f"reading {reading.record} recorded for {operator.strip()}: {PURPOSES[args.purpose]}")
     print(f"conversation {reading.conversation_id}")
+    if not reading.turns:
+        print("nothing was shown: it was deleted as this was run (the record stays)")
+        return 1
     if reading.account:
         print(f"account: {reading.account}")
     for turn in reading.turns:
@@ -2540,11 +2580,13 @@ def main(argv: list[str] | None = None) -> int:
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"
     )
-    rv.add_argument("action", choices=["flagged", "show", "log"])
+    rv.add_argument("action", choices=["flagged", "find", "show", "log"])
+    rv.add_argument("--trace", help="find: the trace id of an answer's technical record")
+    rv.add_argument("--address", help="find: an account's email address (recorded)")
     rv.add_argument("--message", help="show: the id of one answer")
     rv.add_argument("--conversation", help="show: the id of a whole conversation")
-    rv.add_argument("--purpose", help="show: reported | flagged | incident | security")
-    rv.add_argument("--reason", help="show: why, in words")
+    rv.add_argument("--purpose", help="show, find: reported | flagged | incident | security")
+    rv.add_argument("--reason", help="show, find: why, in words (the reason, not the person)")
     rv.add_argument("--operator", help="show: who is reading (default: PERMITNAV_OPERATOR)")
     rv.add_argument("--who", action="store_true", help="show: also the account's address")
     rv.add_argument("--days", type=int, default=30, help="flagged, log: how far back")
@@ -2556,6 +2598,8 @@ def main(argv: list[str] | None = None) -> int:
     us.add_argument("email")
     us.add_argument("role", nargs="?", choices=["user", "maintainer"])
     us.add_argument("--out", help="export: the file to write (must not exist)")
+    us.add_argument("--reason", help="export: why the copy is made (it is recorded)")
+    us.add_argument("--operator", help="export: who makes it (default: PERMITNAV_OPERATOR)")
     us.add_argument("--yes", action="store_true", help="delete: do not ask again")
     us.set_defaults(run=cmd_users)
     rr = sub.add_parser(

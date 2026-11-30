@@ -39,6 +39,7 @@ describe("the account page", () => {
       "under a key that does not name you: 35 days",
       "The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days",
       "for a time that is Google's to decide",
+      "the record of that reading (which conversation, when and why): one year",
       "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",
       "Technical records of each question",

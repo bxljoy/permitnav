@@ -256,8 +256,10 @@ export function Privacy({ told }: { told: Told }) {
               A conversation is read with a tool that asks who is reading, for which of these purposes and why, and
               writes that down, with the conversation and the time, before it shows anything. It refuses a reading
               without a purpose, and it refuses a review for quality. "The check flagged it" opens only an answer the
-              check did flag. The copy of your data, under <a href="/account">Account</a>, lists when your
-              conversations were read and for which purpose.
+              check did flag. The same record is made when the operator looks up which conversations an account has,
+              or makes a copy of an account's data for a person who wrote in. The copy of your data, under{" "}
+              <a href="/account">Account</a>, lists each of these for your account: when, and for which purpose. A
+              record is kept for one year.
             </p>
             <p>
               One limit: the operator also looks after the database itself, and someone reading it directly would go
@@ -314,6 +316,14 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>Google's own records of sign-ins:</strong> for a time that is Google's to decide.
           </li>
+          {kept && (
+            <li>
+              <strong>The record of a reading by the operator</strong>, if one of your conversations was read: one
+              year. It holds which conversation, when, for which purpose, and the operator's note of why. It outlasts
+              the conversation and the account, so that a reading cannot be made to disappear by deleting what was
+              read.
+            </li>
+          )}
         </ul>
 
         <h3>Still in backups for about 40 days</h3>

@@ -122,7 +122,11 @@ describe("the privacy notice", () => {
     expect(words).toContain("writes that down, with the conversation and the time, before it shows anything");
     expect(words).toContain("it refuses a review for quality");
     expect(words).toContain("someone reading it directly would go around that tool and its record");
-    expect(words).toContain("lists when your conversations were read and for which purpose");
+    expect(words).toContain("lists each of these for your account: when, and for which purpose");
+    expect(words).toContain("or makes a copy of an account's data for a person who wrote in");
+    expect(words).toContain("A record is kept for one year");
+    expect(words).toContain("The record of a reading by the operator , if one of your conversations was read: one year");
+    expect(words).toContain("so that a reading cannot be made to disappear by deleting what was read");
     expect(words).not.toMatch(/every (reading|access) is (recorded|logged|audited)|all (readings|access) (is|are) (recorded|logged|audited)/i);
     expect(words).not.toContain("does not yet limit these readings");
     // What Langfuse's 30 days are: how long the records can be viewed, not when they go.
