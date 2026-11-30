@@ -155,8 +155,10 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
        `AUTH_REGISTRATION` stays `closed`; then `sudo $C up -d`.
     6. Sign in once, then give your account the maintainer's role on the server:
        `sudo $C exec api permitnav users role <your address> maintainer`, and sign in again.
-    `AUTH_REGISTRATION=open` lets anyone register: not before conversations, quotas,
-    deletion, export and the notices are in place (docs/DESIGN.md).
+    `AUTH_REGISTRATION=open` lets anyone register, and is what production runs since
+    2026-11-30 (the maintainer's decision; docs/DESIGN.md). Unset or `closed`, new accounts
+    are made only for `AUTH_ALLOWED_EMAILS` and existing accounts keep working: the way to
+    stop new sign-ups in a hurry without locking anyone out.
   - **A shadow judge, to try another judge before switching to it** (off unless set):
     `SHADOW_JUDGE_MODEL` (with `SHADOW_JUDGE_REASONING_EFFORT`, `SHADOW_JUDGE_LIMIT`, default
     100 answers, and `SHADOW_JUDGE_BUDGET_USD`, default 1). After the deployed judge has
