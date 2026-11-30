@@ -73,6 +73,22 @@ if grep -q '^DELETION_LEDGER=gs://' .env; then
   fi
 fi
 
+# Langfuse's records are removed by rule (permitnav.retention): the production site's after
+# 21 days, and those of answers that were deleted. Before the refresh, so that a failing
+# refresh does not skip it. A night missed is made up by the next one, but not for ever:
+# Langfuse lets a record be found for 30 days only, so nine missed nights lose the chance.
+set +e
+"${C[@]}" run --rm -T api permitnav traces prune > "$log" 2>&1
+prune_status=$?
+set -e
+pruned=$({ grep '^TRACES PRUNED:' "$log" || true; } | tail -1)
+if [ "$prune_status" -ne 0 ] || [ -z "$pruned" ]; then
+  report ERROR "refresh: Langfuse's old records were not removed (exit $prune_status); they can be found for 30 days only"
+  tail -20 "$log"
+else
+  report INFO "refresh: $pruned"
+fi
+
 set +e
 "${C[@]}" run --rm -T api permitnav refresh > "$log" 2>&1
 refresh=$?

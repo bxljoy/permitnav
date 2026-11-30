@@ -1482,6 +1482,42 @@ def cmd_deletions(args: argparse.Namespace) -> int:
     except Exception as error:  # an older database without the columns, the database away
         print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
         return 1
+
+
+def cmd_traces(args: argparse.Namespace) -> int:
+    """Langfuse's records of the site's questions, removed by rule (permitnav.retention).
+
+    `prune`: delete the production site's records older than --days (21), and those of
+    answers that were deleted here. The shadow-judge comparison's records are never
+    deleted. Run every night by the refresh; --dry-run says what it would do.
+    `status`: how many records of deleted answers wait to be removed."""
+    from permitnav import retention
+
+    kept = retention.from_environment()
+    if kept is None:
+        print("TRACES PRUNED: nothing to do (no Langfuse project is set here)")
+        return 0
+    if args.action == "status":
+        with db.connect() as conn:
+            row = conn.execute("SELECT count(*), min(requested_at) FROM trace_removal").fetchone()
+        waiting, since = row if row else (0, None)
+        print(
+            f"{waiting} records of deleted answers wait to be removed"
+            + (f", the oldest since {since:%Y-%m-%d %H:%M} UTC" if since else "")
+        )
+        print(f"{len(kept.kept())} records are kept as evaluation material and never removed")
+        return 0
+    try:
+        done = kept.prune(args.days, dry_run=args.dry_run)
+    except retention.RetentionError as error:
+        print(f"failed: {error}")
+        return 1
+    would = "would be " if args.dry_run else ""
+    print(
+        f"TRACES PRUNED: {done.listed} found from {retention.LISTABLE_DAYS - 1} to {args.days}"
+        f" days old; {done.old} of the site's; {done.kept} kept as evaluation material;"
+        f" {done.deleted} {would}deleted; {done.queued} {would}deleted with their answers"
+    )
     return 0
 
 
@@ -2739,6 +2775,13 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("name", nargs="?", help="accept: the question's id, as `status` prints it")
     dl.add_argument("--reason", help="accept: why the list is taken as it is")
     dl.set_defaults(run=cmd_deletions)
+    tr = sub.add_parser(
+        "traces", help="Langfuse's records: remove the old ones and those of deleted answers"
+    )
+    tr.add_argument("action", choices=["prune", "status"])
+    tr.add_argument("--days", type=int, default=21, help="prune: older than this many days")
+    tr.add_argument("--dry-run", action="store_true", help="prune: say what would be deleted")
+    tr.set_defaults(run=cmd_traces)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"
     )
