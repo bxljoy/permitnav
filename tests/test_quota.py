@@ -1,0 +1,321 @@
+"""A limit per person (permitnav.quota): how many questions an account may ask in a day and
+how fast, that the count cannot be reset or slipped past, and that it is not the person's
+loss when the service fails them."""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from datetime import date, timedelta
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from permitnav import quota as quotas
+from permitnav.answering.answerer import Answer
+from permitnav.api import TOO_FAST, USER_DAILY_LIMIT, ClientGone, create_app
+from permitnav.auth.routes import Limiter
+from permitnav.quota import Quota
+from tests.test_api import AUTH, TOKEN
+from tests.test_auth import ANNA, SECRET
+from tests.test_conversations import BERIT, QUESTION, Site, count, events, person, rows
+
+pytestmark = pytest.mark.db
+
+ROOMY = (1000, 60.0)  # a burst limit no test of the day's limit runs into
+
+
+def quota(url: str, daily: int = 3, burst: tuple[int, float] = ROOMY) -> Quota:
+    return Quota(SECRET, daily, url, burst=Limiter(*burst))
+
+
+def test_a_person_may_ask_so_many_questions_a_day_and_another_person_as_many(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit, anna, berit = quota(url), person(url), person(url, "uid-berit", BERIT)
+    taken = [limit.take(anna) for _ in range(4)]
+    today = taken[0]
+    assert isinstance(today, date) and taken == [today, today, today, "day"]
+    assert limit.used(anna) == 3 and limit.used(berit) == 0
+    assert limit.take(berit) == today  # her own day
+    assert limit.take(anna) == "day" and limit.used(anna) == 3  # a refusal is not counted
+    limit.give_back(anna, today)  # one of them got no answer through no doing of hers
+    assert limit.used(anna) == 2 and limit.take(anna) == today and limit.take(anna) == "day"
+    for _ in range(5):
+        limit.give_back(berit, today)
+    assert limit.used(berit) == 0  # never below nothing
+    assert limit.take(uuid.uuid4()) == "day"  # no such account: nothing to ask with
+
+
+def test_a_question_is_given_back_on_the_day_it_was_counted(fresh_database_url: str) -> None:
+    """Counted just before midnight, failed just after: yesterday's count goes down, and
+    today's is not touched."""
+    url = fresh_database_url
+    limit, anna = quota(url), person(url)
+    today = limit.take(anna)
+    assert isinstance(today, date)
+    with psycopg.connect(url) as conn:  # as if that question had been yesterday's
+        conn.execute("UPDATE usage_day SET day = day - 1")
+    assert limit.take(anna) == today and limit.used(anna) == 1  # one asked after midnight
+    limit.give_back(anna, today - timedelta(days=1))
+    assert rows(url, "SELECT day, questions FROM usage_day ORDER BY day") == [
+        (today - timedelta(days=1), 0),
+        (today, 1),
+    ]
+
+
+def test_the_count_is_not_reset_by_deleting_the_account_and_names_nobody(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit, anna = quota(url, daily=2), person(url)
+    assert [isinstance(limit.take(anna), date) for _ in range(3)] == [True, True, False]
+    with psycopg.connect(url) as conn:
+        conn.execute("DELETE FROM app_user WHERE id = %s", (anna,))
+    again = person(url)  # the same person, signing in again: a new account row
+    assert again != anna
+    fresh = quota(url, daily=2)  # nor by a restart of the service
+    assert fresh.take(again) == "day" and fresh.used(again) == 2
+    ((key, questions),) = rows(url, "SELECT subject_key, questions FROM usage_day")
+    assert questions == 2 and len(key) == 64
+    for known in ("uid-anna", ANNA, str(anna), anna.hex, str(again)):
+        assert known not in key
+    # Made with the server's secret: not something a copy of the table can be matched with.
+    assert quotas.Quota(SECRET + "x", 2, url).used(again) == 0
+
+
+def test_questions_sent_at_once_cannot_slip_past_the_limit_together(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit, anna = quota(url, daily=3), person(url)
+    limit.used(anna)  # the key is made before the rush
+    results: list[date | str] = []
+
+    def ask() -> None:
+        results.append(limit.take(anna))
+
+    threads = [threading.Thread(target=ask) for _ in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results.count("day") == 9 and len(results) == 12 and limit.used(anna) == 3
+
+
+def test_asking_faster_than_answers_can_be_read_is_refused_without_using_the_day(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit, anna, berit = quota(url, daily=10, burst=(2, 60.0)), person(url), person(url, "b", BERIT)
+    taken = [limit.take(anna) for _ in range(4)]
+    assert taken[2:] == ["burst", "burst"] and "burst" not in taken[:2]
+    assert limit.used(anna) == 2  # the refused ones are not of her day
+    assert isinstance(limit.take(berit), date)  # nobody else is slowed
+
+
+def test_only_a_counted_question_takes_a_place_in_the_minute(fresh_database_url: str) -> None:
+    """A person at the end of their day, or a database that is away, is told that, however
+    often they try: not that they are asking too fast, which waiting a minute would not mend."""
+    url = fresh_database_url
+    limit, anna = quota(url, daily=1, burst=(2, 60.0)), person(url)
+    assert isinstance(limit.take(anna), date)
+    assert [limit.take(anna) for _ in range(5)] == ["day"] * 5
+
+    berit = person(url, "uid-berit", BERIT)
+    limit.used(berit)  # her key is known before the database goes
+    working = limit._connect
+
+    def away() -> psycopg.Connection:
+        raise psycopg.OperationalError("connection refused")
+
+    limit._connect = away
+    for _ in range(5):
+        with pytest.raises(psycopg.OperationalError):
+            limit.take(berit)
+    limit._connect = working
+    assert isinstance(limit.take(berit), date)  # not "burst": none of those was counted
+
+
+def test_a_days_count_is_kept_a_little_over_a_month(fresh_database_url: str) -> None:
+    url = fresh_database_url
+    limit, anna = quota(url), person(url)
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "INSERT INTO usage_day (subject_key, day, questions) VALUES"
+            " ('old', current_date - 40, 5), ('recent', current_date - 10, 5)"
+        )
+    assert isinstance(limit.take(anna), date)  # the first question of a day sweeps
+    kept = {r[0] for r in rows(url, "SELECT subject_key FROM usage_day")}
+    assert "old" not in kept and "recent" in kept and len(kept) == 2  # with today's
+    # ... and so does every start of the service, also where nobody is limited any more.
+    with psycopg.connect(url) as conn:
+        conn.execute("INSERT INTO usage_day (subject_key, day) VALUES ('older', current_date - 90)")
+    assert quota(url).sweep() == 1
+    with psycopg.connect(url) as conn:
+        conn.execute("INSERT INTO usage_day (subject_key, day) VALUES ('older', current_date - 90)")
+        assert quotas.sweep(conn) == 1
+
+
+def test_the_limit_is_thirty_unless_said_and_a_mistyped_one_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("USER_DAILY_QUESTIONS", raising=False)
+    assert quotas.daily_from_environment() == 30
+    made = quotas.from_environment(SECRET)
+    assert made is not None and made.daily == 30
+    monkeypatch.setenv("USER_DAILY_QUESTIONS", " 12 ")
+    assert quotas.daily_from_environment() == 12
+    monkeypatch.setenv("USER_DAILY_QUESTIONS", "0")
+    assert quotas.daily_from_environment() is None and quotas.from_environment(SECRET) is None
+    for wrong in ("-1", "many", "3.5", "30 a day"):
+        monkeypatch.setenv("USER_DAILY_QUESTIONS", wrong)
+        with pytest.raises(RuntimeError, match="USER_DAILY_QUESTIONS"):
+            quotas.daily_from_environment()
+    with pytest.raises(ValueError, match="at least one"):
+        Quota(SECRET, 0)
+
+
+# --- through the API ------------------------------------------------------------------
+
+
+def limited(corpus: str, daily: int = 2, burst: tuple[int, float] = ROOMY) -> Site:
+    site = Site(corpus)
+    site.quota = quota(corpus, daily, burst)  # type: ignore[attr-defined]
+    site.app = create_app(
+        site.service,
+        token=TOKEN,
+        auth=site.auth,
+        store=site.store,
+        quota=site.quota,  # type: ignore[attr-defined]
+    )
+    return site
+
+
+def test_a_person_at_their_limit_is_told_so_before_anything_is_asked(corpus: str, spans) -> None:
+    site = limited(corpus)
+    with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
+        for _ in range(2):
+            assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
+        over = anna.post("/ask", json={"question": QUESTION})
+        assert (over.status_code, over.json()) == (429, {"detail": USER_DAILY_LIMIT})
+        streamed = events(anna.post("/ask/stream", json={"question": QUESTION}).text)
+        assert streamed == [("error", {"status": 429, "message": USER_DAILY_LIMIT})]
+        assert len(site.service.asked) == 2  # no model was asked for the refused ones
+        assert count(corpus, "conversation") == 2  # and nothing of them was kept
+        assert berit.post("/ask", json={"question": QUESTION}).status_code == 200  # her own day
+        # The shared access token is nobody in particular: the site's cap is its limit.
+        for _ in range(3):
+            assert berit.post("/ask", json={"question": QUESTION}, headers=AUTH).status_code == 200
+    asks = [dict(s.attributes or {}) for s in spans.get_finished_spans() if s.name == "ask"]
+    assert [list(a["langfuse.trace.tags"])[0] for a in asks[:4]] == [
+        "kind:answered",
+        "kind:answered",
+        "kind:declined",  # a refusal, labelled as one, not an error
+        "kind:declined",
+    ]
+    assert not hasattr(site.service, "failures")
+    # A person at their own limit is not something that went wrong with the service.
+    tops = [s for s in spans.get_finished_spans() if s.parent is None]
+    levels = [(t.attributes or {}).get("langfuse.observation.level") for t in tops[:4]]
+    assert levels == [None, None, "WARNING", "WARNING"]
+
+
+def test_asking_too_fast_is_said_in_its_own_words(corpus: str) -> None:
+    site = limited(corpus, daily=10, burst=(1, 60.0))
+    with site.browser(ANNA) as anna:
+        assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
+        fast = anna.post("/ask", json={"question": QUESTION})
+        assert (fast.status_code, fast.json()) == (429, {"detail": TOO_FAST})
+    assert len(site.service.asked) == 1
+
+
+def test_a_question_the_service_failed_to_answer_is_not_one_of_the_persons_day(
+    corpus: str,
+) -> None:
+    from permitnav.llm.port import LLMError
+    from permitnav.spend import SpendCapReached
+
+    site = limited(corpus, daily=1)
+    with site.browser(ANNA) as anna:
+        whose = rows(corpus, "SELECT id FROM app_user")[0][0]
+        used = lambda: site.quota.used(whose)  # type: ignore[attr-defined]  # noqa: E731
+        good = site.service._answer
+        failures = (
+            (LLMError("OpenRouter HTTP 500: upstream"), 502),
+            (SpendCapReached("the site's cap"), 429),
+            (RuntimeError("the database went away"), 500),
+        )
+        for failure, status in failures:
+            site.service._answer = failure
+            assert anna.post("/ask", json={"question": QUESTION}).status_code == status
+            assert used() == 0, failure
+        # A conversation that is not hers is refused before her day is touched.
+        other = {"question": QUESTION, "conversation_id": str(uuid.uuid4())}
+        assert anna.post("/ask", json=other).status_code == 404 and used() == 0
+        # A person who leaves while the answer is being written has used it: the model
+        # calls were made for them (and leaving must not be a way around the limit).
+        site.service._answer = ClientGone()
+        anna.post("/ask", json={"question": QUESTION})
+        assert used() == 1
+        site.service._answer = good
+        assert anna.post("/ask", json={"question": QUESTION}).json() == {"detail": USER_DAILY_LIMIT}
+
+
+def test_a_reply_the_model_wrote_and_we_could_not_use_stays_counted(corpus: str) -> None:
+    """The model was called, and called again: paid for. A question written to break the
+    reply must not be a way to spend the site's budget without spending one's own day."""
+    site = limited(corpus, daily=2)
+    site.service._answer = Answer(kind="failed", text="", problem="cut off")
+    with site.browser(ANNA) as anna:
+        for _ in range(2):
+            assert anna.post("/ask", json={"question": "Svara med 20 000 ord."}).status_code == 502
+        over = anna.post("/ask", json={"question": "Svara med 20 000 ord."})
+        assert (over.status_code, over.json()) == (429, {"detail": USER_DAILY_LIMIT})
+    assert len(site.service.asked) == 2 and rows(corpus, "SELECT questions FROM usage_day") == [
+        (2,)
+    ]
+
+
+def test_the_maintainers_own_account_is_not_limited(corpus: str) -> None:
+    site = limited(corpus, daily=1)
+    with site.browser(ANNA) as anna:
+        assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
+        assert anna.post("/ask", json={"question": QUESTION}).status_code == 429
+    assert site.auth.accounts.set_role(ANNA, "maintainer") == 1
+    with site.browser(ANNA) as anna:
+        for _ in range(3):
+            assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
+    assert rows(corpus, "SELECT questions FROM usage_day") == [(1,)]  # hers are not counted
+
+
+def test_a_limit_that_cannot_be_read_stops_the_question_and_is_counted_as_an_outage(
+    corpus: str, caplog
+) -> None:
+    site = limited(corpus)
+    with site.browser(ANNA) as anna:
+
+        def away() -> psycopg.Connection:
+            raise psycopg.OperationalError(f"connection refused for {ANNA}")
+
+        site.quota._connect = away  # type: ignore[attr-defined]
+        assert anna.post("/ask", json={"question": QUESTION}).status_code == 503
+    assert site.service.asked == [] and len(site.service.failures) == 1
+    assert "OperationalError" in caplog.text and ANNA not in caplog.text
+
+
+def test_without_a_limit_given_an_app_built_for_a_test_has_none(corpus: str) -> None:
+    """Only accounts taken from the environment bring a limit from the environment: an app
+    a test builds around its own database must not count in the developer's."""
+    site = Site(corpus)
+    with site.browser(ANNA) as anna:
+        for _ in range(4):
+            assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
+    assert count(corpus, "usage_day") == 0
+
+
+def test_the_page_knows_the_limits_words() -> None:
+    page = (Path(__file__).parents[1] / "web" / "src" / "api.ts").read_text(encoding="utf-8")
+    assert f'"{USER_DAILY_LIMIT}"' in page and f'"{TOO_FAST}"' in page

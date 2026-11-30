@@ -158,6 +158,9 @@ describe("the privacy notice", () => {
     expect(words).toContain("Conversations are not browsed as a routine");
     expect(words).toContain("that would need your agreement first");
     expect(words).toContain("derived from your email address"); // in the browser's own storage
+    // The day's count of questions: kept apart from the account, on purpose, and said so.
+    expect(words).toContain("so that deleting an account does not start a new count");
+    expect(words).toContain("removed after 35 days");
   });
 
   it("says nothing is kept on the server where the server keeps no conversations", () => {
