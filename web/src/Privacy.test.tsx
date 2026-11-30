@@ -189,7 +189,22 @@ describe("the privacy notice", () => {
 
   it("says how to exercise one's rights, and what the service is not", () => {
     expect(words).toContain("Integritetsskyddsmyndigheten");
-    expect(words).toContain("To delete your account with everything in it, or to get a copy");
+    expect(words).toContain("You can delete your account yourself, under Account when you are signed in");
+    expect(words).toContain("your account at Google's sign-in service, which holds your email address, is removed with it");
+    for (const stays of [
+      "that an account was deleted (an identifier and the time, with no content)",
+      "the count of your questions on each of the last 35 days",
+      "the backups made before, for about 40 days",
+      "answers you saved for review, which are stored without your account",
+      "for a time that is Google's to decide",
+    ]) {
+      expect(words).toContain(stays);
+    }
+    expect(words).toContain("A copy of everything we keep about you can be downloaded from the same place");
+    expect(words).toContain("If you cannot sign in, write to privacy@example.org");
+    expect(html).toContain('<a href="/account">Account</a>');
+    expect(words).not.toContain("cannot do either for you yet");
+    expect(words).toContain("under a key made from your email address that cannot be turned back into it");
     expect(words).toContain("not legal advice");
     expect(html).toContain(`href="${SOURCE_URL}"`);
     expect(html).toContain('<a href="/">'); // a way back

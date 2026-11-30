@@ -762,6 +762,11 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
                 </button>
               </span>
             )}
+            {token === SESSION && (
+              <a className="quiet" href="/account" title="A copy of your data, and deleting your account">
+                Account
+              </a>
+            )}
             <button
               type="button"
               className="quiet"
@@ -929,6 +934,9 @@ export function Sidebar({ list, current, answering, opening, deleting, email, ha
       </p>
       <div className="side-foot">
         {email && <span className="side-who" title={email}>{email}</span>}
+        <a className="quiet side-account" href="/account" title="A copy of your data, and deleting your account">
+          Account
+        </a>
         <button
           type="button"
           className="quiet"

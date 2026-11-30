@@ -1,0 +1,270 @@
+// A person's own account (/account): a copy of everything kept about them, deleting all
+// their conversations, and deleting the account itself. Only for someone signed in: an
+// access token is nobody in particular and has nothing here. Each thing said on this page
+// about what deleting does is what the server does (src/permitnav/account.py), and the
+// privacy notice says the same at more length.
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { account as whoAmI, ApiError, authConfig, deleteAccount, deleteAllConversations, exportAccount } from "./api";
+import { forgetAccount, saveTurns } from "./conversation";
+import { clearReports, loadReports } from "./feedback";
+
+/** What the page knows of who is signed in. "loading" and "failed" are not "nobody". */
+export type Who = "loading" | "failed" | "signed-out" | { email: string; conversations: boolean; open: boolean };
+
+/** What the page can ask of the server; given as a prop so that it can be shown without one. */
+export interface Doing {
+  download: () => Promise<void>;
+  deleteConversations: () => Promise<number>;
+  deleteAccount: (confirm: string) => Promise<void>;
+}
+
+const said = (e: unknown, otherwise: string) => (e instanceof ApiError ? e.message : otherwise);
+
+function Download({ doing }: { doing: Doing }) {
+  const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const fetchIt = async () => {
+    setState("busy");
+    setError(null);
+    try {
+      await doing.download();
+      setState("done");
+    } catch (e) {
+      setError(said(e, "The copy could not be made just now. Try again in a moment."));
+      setState("idle");
+    }
+  };
+  return (
+    <section>
+      <h2>A copy of your data</h2>
+      <p>
+        Everything PermitNav keeps about you, as one file: your account, your conversations with their answers, the
+        sources each answer quoted and the result of its automatic check, and how many questions you asked each day.
+        The file is in JSON, a format other programs can read.
+      </p>
+      <p className="muted">
+        Not in it: the full text of the laws and web pages an answer was built from (it is public, and named in the
+        file), and answers you saved for review, which are stored without your account.
+      </p>
+      <p>
+        <button type="button" className="primary" onClick={fetchIt} disabled={state === "busy"}>
+          {state === "busy" ? "Preparing…" : "Download my data"}
+        </button>
+        {state === "done" && <span className="account-done" role="status"> Downloaded.</span>}
+      </p>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+/** `start`: the state it is first shown in (the question is otherwise shown after a click). */
+export function DeleteConversations({ doing, reports, start = "idle" }: { doing: Doing; reports: boolean; start?: "idle" | "asking" }) {
+  const [state, setState] = useState<"idle" | "asking" | "busy">(start);
+  const [done, setDone] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    setState("busy");
+    setError(null);
+    try {
+      setDone(await doing.deleteConversations());
+    } catch (e) {
+      setError(said(e, "Your conversations could not be deleted just now. They are still in your account. Try again."));
+    }
+    setState("idle");
+  };
+  return (
+    <section>
+      <h2>Delete all conversations</h2>
+      <p>
+        Removes every conversation in your account, with its answers. Your account stays, and you can go on asking.
+        This cannot be undone.
+      </p>
+      {state === "idle" ? (
+        <p>
+          <button type="button" className="outline-danger" onClick={() => { setDone(null); setState("asking"); }}>
+            Delete all conversations
+          </button>
+          {done !== null && (
+            <span className="account-done" role="status">
+              {" "}
+              {done === 0 ? "There were none to delete." : done === 1 ? "1 conversation deleted." : `${done} conversations deleted.`}
+            </span>
+          )}
+        </p>
+      ) : (
+        <p className="confirm">
+          <span>
+            Delete every conversation in your account?
+            {reports && " What you saved for review can then no longer be withdrawn from here."}
+          </span>
+          <button type="button" className="danger" onClick={remove} disabled={state === "busy"}>
+            {state === "busy" ? "Deleting…" : "Delete them all"}
+          </button>
+          <button type="button" className="quiet" onClick={() => setState("idle")} disabled={state === "busy"}>
+            Keep
+          </button>
+        </p>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function DeleteAccount({ email, conversations, open, doing, onDeleted }: { email: string; conversations: boolean; open: boolean; doing: Doing; onDeleted: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const unsure = useRef(false); // a deletion was asked for and its reply never arrived
+  const matches = typed.trim().toLowerCase() === email.trim().toLowerCase();
+  const remove = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!matches || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await doing.deleteAccount(typed);
+      onDeleted();
+    } catch (e) {
+      // Asked before without hearing back, and now there is no session: the first asking
+      // went through. The account is gone, and nothing of it must stay in this browser.
+      if (e instanceof ApiError && e.signedOut && unsure.current) return onDeleted();
+      if (e instanceof ApiError && e.status === undefined) unsure.current = true;
+      setError(said(e, "Your account could not be deleted just now. Try again later."));
+      setBusy(false);
+    }
+  };
+  return (
+    <section>
+      <h2>Delete your account</h2>
+      <p>
+        Removes your account{conversations ? ", every conversation in it," : ""} and your account at the sign-in
+        service, which holds your email address. It happens at once and cannot be undone.
+        {open && " You can sign in again afterwards: that makes a new, empty account."}
+      </p>
+      <p>What is not removed with it:</p>
+      <ul>
+        <li>Nightly backups made before today, which are gone for good after about 40 days.</li>
+        <li>How many questions you asked on each of the last 35 days, kept under a key that does not name you, so that a new account does not start a new daily limit.</li>
+        <li>Answers you saved for review: they are stored without your account. Withdraw them first, from the answer, if you want them gone.</li>
+        <li>Technical records of each question (timings, cost, which passages were found), which hold no text and nothing that says whose they were.</li>
+      </ul>
+      <form className="account-delete" onSubmit={remove}>
+        <label htmlFor="confirm-address">To confirm, type the address of this account ({email}):</label>
+        <input
+          id="confirm-address"
+          type="email"
+          autoComplete="off"
+          spellCheck={false}
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          disabled={busy}
+        />
+        <button type="submit" className="danger" disabled={!matches || busy}>
+          {busy ? "Deleting…" : "Delete my account"}
+        </button>
+      </form>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+export function Account({ who, doing, deleted = false, reports = false, onDeleted = () => {} }: { who: Who; doing: Doing; deleted?: boolean; reports?: boolean; onDeleted?: () => void }) {
+  return (
+    <main className="notice account">
+      <article>
+        <p className="notice-back">
+          <a href="/">← PermitNav</a>
+        </p>
+        <h1>Your account</h1>
+        {deleted ? (
+          <>
+            <p role="status">
+              <strong>Your account has been deleted</strong>, with everything in it, and you are signed out. What this
+              browser kept for the account has been cleared too.
+            </p>
+            <p>
+              <a href="/privacy">Privacy and terms</a> says what remains in backups and for how long.
+            </p>
+          </>
+        ) : who === "loading" ? (
+          <p className="muted" aria-busy="true">
+            …
+          </p>
+        ) : who === "failed" ? (
+          <p className="notice-gap">Your account could not be loaded just now. Reload the page to try again.</p>
+        ) : who === "signed-out" ? (
+          <p>
+            You are not signed in. <a href="/">Sign in</a> to see your account. With an access token there is no
+            account: nothing you type is kept on the server.
+          </p>
+        ) : (
+          <>
+            <p className="muted">Signed in as {who.email}</p>
+            <Download doing={doing} />
+            {who.conversations && <DeleteConversations doing={doing} reports={reports} />}
+            <DeleteAccount email={who.email} conversations={who.conversations} open={who.open} doing={doing} onDeleted={onDeleted} />
+            <p className="muted">
+              More about what is kept and who receives it: <a href="/privacy">Privacy and terms</a>.
+            </p>
+          </>
+        )}
+      </article>
+    </main>
+  );
+}
+
+/** Hand a file to the browser to save, without leaving the page. */
+function save(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+const SERVER: Doing = {
+  download: async () => {
+    const { blob, name } = await exportAccount();
+    save(blob, name);
+  },
+  deleteConversations: async () => {
+    const gone = await deleteAllConversations();
+    // The answers are gone: so are this browser's notes of which of them were saved for
+    // review, which could withdraw nothing any more.
+    clearReports();
+    return gone;
+  },
+  deleteAccount,
+};
+
+/** The page at /account. */
+export default function AccountPage() {
+  const [who, setWho] = useState<Who>("loading");
+  const [deleted, setDeleted] = useState(false);
+  useEffect(() => {
+    document.title = "Your account · PermitNav";
+    Promise.all([whoAmI(), authConfig()]).then(
+      ([me, config]) =>
+        setWho(me === null ? "signed-out" : { email: me.email, conversations: config.conversations === true, open: config.registration === "open" }),
+      () => setWho("failed"),
+    );
+  }, []);
+  return (
+    <Account
+      who={who}
+      doing={SERVER}
+      deleted={deleted}
+      reports={Object.keys(loadReports()).length > 0}
+      onDeleted={() => {
+        // The account is gone: nothing of it stays in this browser either.
+        saveTurns([]);
+        clearReports();
+        forgetAccount();
+        setDeleted(true);
+      }}
+    />
+  );
+}

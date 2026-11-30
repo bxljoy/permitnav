@@ -118,12 +118,15 @@ def test_the_count_is_not_reset_by_deleting_the_account_and_names_nobody(
     assert [isinstance(limit.take(anna), date) for _ in range(3)] == [True, True, False]
     with psycopg.connect(url) as conn:
         conn.execute("DELETE FROM app_user WHERE id = %s", (anna,))
-    again = person(url)  # the same person, signing in again: a new account row
+    # The same person, signing in again: a new account row, and (the account having been
+    # removed at the sign-in service too) a new id for them there. The address is the same.
+    again = person(url, "uid-anna-again")
     assert again != anna
     fresh = quota(url, daily=2)  # nor by a restart of the service
     assert fresh.take(again) == "day" and fresh.used(again) == 2
     ((key, questions),) = rows(url, "SELECT subject_key, questions FROM usage_day")
     assert questions == 2 and len(key) == 64
+    assert key == quotas.subject_key(SECRET, " Anna@Example.org ")  # the address, however typed
     for known in ("uid-anna", ANNA, str(anna), anna.hex, str(again)):
         assert known not in key
     # Made with the server's secret: not something a copy of the table can be matched with.

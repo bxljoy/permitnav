@@ -173,6 +173,18 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     in a minute. The maintainer's role is not limited, and an access token is nobody in
     particular: for it, and for the site as a whole, `DAILY_SPEND_CAP_USD` is the limit.
     A person's count for today: `usage_day`, under a key that names nobody.
+  - **Deleting an account and exporting its data.** A signed-in person does both at
+    `/account`. For someone who writes in and cannot sign in:
+    `sudo $C exec api permitnav users export <address> --out /tmp/copy.json` (one file per account with that
+    address, readable by its owner only; `sudo docker cp` it out, send it to them and
+    remove it) and
+    `sudo $C exec api permitnav users delete <address>`. Deleting removes the account at the
+    sign-in service too, with the VM's own credential; that needs the one-permission role
+    in `infra/main.tf` (`firebaseauth.users.delete`), applied with
+    `terraform apply -target=google_project_iam_custom_role.delete_sign_in_accounts
+    -target=google_project_iam_member.vm_delete_sign_in_accounts`. Without it, deleting
+    answers "could not be deleted just now", deletes nothing, and the API's log says
+    "the server may not remove accounts at the identity provider".
   - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, on in production
     since that day). With accounts
     on, a signed-in person's questions and answers are kept in PostgreSQL and come back on

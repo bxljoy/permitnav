@@ -144,8 +144,9 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           <li>
             <strong>How much you ask:</strong> the number of questions you ask each day, to keep to the daily limit. It
-            is kept apart from your account, under a key made from your sign-in identifier, so that deleting an account
-            does not start a new count. It says nothing about what you asked and is removed after 35 days.
+            is kept apart from your account, under a key made from your email address that cannot be turned back into
+            it, so that deleting an account does not start a new count. It says nothing about what you asked and is
+            removed after 35 days.
           </li>
           {kept && (
             <li>
@@ -160,7 +161,7 @@ export function Privacy({ told }: { told: Told }) {
         {kept ? (
           <p>
             Conversations are kept until you delete them. Nothing removes them by age today. You can delete any
-            conversation from the list beside it.
+            conversation from the list beside it, or all of them at once under <a href="/account">Account</a>.
           </p>
         ) : (
           <p>Your conversations are not stored on our server: see the next section.</p>
@@ -289,8 +290,18 @@ export function Privacy({ told }: { told: Told }) {
           </p>
         )}
         <p>
-          To delete your account with everything in it, or to get a copy of what we hold about you, write to {reach}.
-          The site cannot do either for you yet.
+          You can delete your account yourself, under <a href="/account">Account</a> when you are signed in. It is
+          removed from our database at once{kept ? ", with every conversation in it," : ""} and your account at
+          Google's sign-in service, which holds your email address, is removed with it. What stays: that an account
+          was deleted (an identifier and the time, with no content); the count of your questions on each of the last
+          35 days, under the key described above; the backups made before, for about 40 days; answers you saved for
+          review, which are stored without your account; the technical records at Langfuse, which hold no text and
+          nothing that says whose they were; the server logs; and the records Google's sign-in service keeps of
+          sign-ins, for a time that is Google's to decide.
+        </p>
+        <p>
+          A copy of everything we keep about you can be downloaded from the same place, as one file. If you cannot
+          sign in, write to {reach} and we will delete the account or send you the copy.
         </p>
 
         <h2>Cookies and your browser's storage</h2>
@@ -306,7 +317,8 @@ export function Privacy({ told }: { told: Told }) {
         <h2>Your rights</h2>
         <p>
           Under EU data protection law (the GDPR) you can ask for a copy of your data, have it corrected or deleted,
-          object to or restrict its use, and take it with you in a form another service can read. Write to {reach}.
+          object to or restrict its use, and take it with you in a form another service can read. The copy and the
+          deletion you can do yourself under <a href="/account">Account</a>; for anything else, write to {reach}.
           You can also complain to the Swedish Authority for Privacy Protection (Integritetsskyddsmyndigheten, imy.se).
         </p>
 

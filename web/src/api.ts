@@ -497,3 +497,46 @@ export async function deleteConversation(id: string): Promise<void> {
   }
 }
 
+
+// --- one's own account: a copy of what is kept, and deleting it (the server's own words) ---
+
+export const WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted.";
+export const NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later.";
+export const NOT_FINISHED = "Deleting your account did not finish. Try again: asking twice does no harm.";
+export const EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later.";
+const NOT_SIGNED_IN = "You have been signed out. Sign in again.";
+
+/** Remove every conversation in the account; how many there were. */
+export async function deleteAllConversations(): Promise<number> {
+  const response = await post("/conversations/delete-all", {});
+  if (response.status === 401) throw new ApiError(NOT_SIGNED_IN, true);
+  if (!response.ok) throw new ApiError("Your conversations could not be deleted just now. They are still in your account. Try again.");
+  return ((await response.json()) as { deleted: number }).deleted;
+}
+
+/** Remove the account with everything in it. `confirm`: its address, typed by the person. */
+export async function deleteAccount(confirm: string): Promise<void> {
+  const response = await post("/account/delete", { confirm });
+  if (response.ok) return;
+  if (response.status === 401) throw new ApiError(NOT_SIGNED_IN, true, 401);
+  if (response.status === 400 || response.status === 422) throw new ApiError(WRONG_CONFIRMATION, false, response.status);
+  // The server says which: the sign-in service refused (nothing was deleted), or the
+  // deletion may be half done (asking again finishes it).
+  const detail = await response.json().then((body: { detail?: unknown }) => body.detail, () => null);
+  throw new ApiError(detail === NOT_FINISHED ? NOT_FINISHED : NOT_DELETED, false, response.status);
+}
+
+/** The copy of everything kept about the signed-in person, and the name the server gives the file. */
+export async function exportAccount(): Promise<{ blob: Blob; name: string }> {
+  let response: Response;
+  try {
+    response = await fetch("/account/export");
+  } catch {
+    throw new ApiError("Could not reach PermitNav. Check your connection and try again.");
+  }
+  if (response.status === 401) throw new ApiError(NOT_SIGNED_IN, true);
+  if (response.status === 429) throw new ApiError(EXPORT_TOO_OFTEN);
+  if (!response.ok) throw new ApiError("The copy could not be made just now. Try again in a moment.");
+  const named = /filename="([\w.-]+)"/.exec(response.headers.get("Content-Disposition") ?? "");
+  return { blob: await response.blob(), name: named?.[1] ?? "permitnav-my-data.json" };
+}

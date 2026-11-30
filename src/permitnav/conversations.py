@@ -271,10 +271,16 @@ class Conversations:
     ) -> uuid.UUID | None:
         with self._connect() as conn, conn.transaction():
             if thread.new:
-                conn.execute(
-                    "INSERT INTO conversation (id, user_id, title) VALUES (%s, %s, %s)",
-                    (thread.id, thread.user_id, title_of(question)),
-                )
+                # Not when the person has deleted all their conversations since the
+                # question was asked (or their account): what they deleted stays deleted.
+                made = conn.execute(
+                    "INSERT INTO conversation (id, user_id, title) SELECT %s, id, %s"
+                    " FROM app_user WHERE id = %s AND (conversations_deleted_at IS NULL"
+                    " OR conversations_deleted_at < coalesce(%s, now()))",
+                    (thread.id, title_of(question), thread.user_id, asked[0]),
+                ).rowcount
+                if not made:
+                    return None
                 position = 0
             else:
                 # Locked: two questions asked at once in one conversation take their turns.
@@ -470,6 +476,22 @@ class Conversations:
                     (conversation_id,),
                 )
         return bool(gone)
+
+    def delete_all(self, user_id: uuid.UUID) -> int:
+        """Remove every conversation of a person's, as `delete` removes one; returns how
+        many there were. The moment is kept: an answer still being written for a question
+        asked before it is not stored afterwards (`_store`)."""
+        with self._connect() as conn, conn.transaction():
+            conn.execute(
+                "UPDATE app_user SET conversations_deleted_at = clock_timestamp() WHERE id = %s",
+                (user_id,),
+            )
+            conn.execute(
+                "INSERT INTO deletion_record (kind, id) SELECT 'conversation', id"
+                " FROM conversation WHERE user_id = %s ON CONFLICT DO NOTHING",
+                (user_id,),
+            )
+            return conn.execute("DELETE FROM conversation WHERE user_id = %s", (user_id,)).rowcount
 
     def judged(
         self, trace_id: str | None, judge_version: str | None, status: str, verdict: Any = None

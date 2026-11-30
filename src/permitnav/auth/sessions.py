@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 
-from permitnav import db
+from permitnav import account, db
 from permitnav.auth.identity import Identity
 
 IDLE = timedelta(days=7)
@@ -66,6 +66,12 @@ class Accounts:
         self._now = now
         self._connect = connect or (lambda: db.connect(database_url))
 
+    @property
+    def connect(self) -> Callable[[], psycopg.Connection]:
+        """A connection to the database the accounts are in (for what else is kept there
+        about a person: permitnav.account)."""
+        return self._connect
+
     def may_register(self, email: str) -> bool:
         return self.registration == "open" or email.strip().lower() in self._allowed
 
@@ -90,6 +96,15 @@ class Accounts:
                 (identity.email, now, identity.issuer, identity.subject),
             ).fetchone()
             if row is None:
+                # The same address under another id at the same sign-in service: its
+                # account there was removed (a deletion that did not finish here, or one
+                # made at the service itself), and this is a new one. What the old one
+                # held is deleted, never handed on: an address can change hands.
+                for (left,) in conn.execute(
+                    "SELECT id FROM app_user WHERE issuer = %s AND email = %s AND subject <> %s",
+                    (identity.issuer, identity.email, identity.subject),
+                ).fetchall():
+                    account.remove(conn, left)
                 if not self.may_register(identity.email):
                     raise NotAllowed
                 row = conn.execute(
