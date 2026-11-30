@@ -348,14 +348,16 @@ export function Privacy({ told }: { told: Told }) {
             made. So that it does not stay, each deletion of a conversation or an account is also written to a list
             kept outside the database: an identifier and a time, with no content and no address. Each time the service
             starts, it removes from the database everything on that list, and until it has done so nobody's account is
-            served. If the list cannot be reached, cannot be read in full, does not hold what this database knows it
-            should, or ends earlier than it should, no account is served until the operator has looked into it. If a
-            part of the list is lost and cannot be recovered, the operator can only accept that loss, and what was
-            deleted on that part would then be back. A deletion you make here is written to the list right after it is made, and one that the service
+            served. If the list cannot be reached, no account is served until it can. If it cannot be read in full,
+            does not hold what this database knows it should, or was last written to more than two hours before the
+            service starts, no account is served until the operator has looked into it. If a part of the list is lost
+            and cannot be recovered, the operator can only accept that loss, and what was deleted on that part would
+            then be back. A deletion you make here is written to the list right after it is made, and one that the service
             or the operator completes, within ten minutes; if writing fails, it is tried again every ten minutes. What
             the list does not cover: a deletion that had not reached it when the database was lost, or that was asked
             for and had not finished, would come back with the backup; and so would a saved answer you withdrew, which
-            is not on the list. A restore also signs everyone out.
+            is not on the list. The loss of the list's last two hours would not be noticed. A restore also signs
+            everyone out.
           </p>
         ) : (
           <p>

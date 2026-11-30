@@ -33,22 +33,25 @@ a look at the list can tell:
   bucket has not started removing them;
 - that the database is ahead of the list: an object it took in not long ago is not there
   (the list lost it, or is being looked for in the wrong place);
-- that the list's end is old: an object is written every day whether or not anything was
+- that the place holds some other list than this database's (each object names its list);
+- that the list's end is old: an object is written every hour whether or not anything was
   deleted, so if the newest object anywhere, in the bucket or known to the database, is
-  more than a day old when the service starts, either the end of the list is lost, or
-  writing to it had stopped, or the service was down that long. The database cannot tell
-  which; the operator says.
+  more than two hours old when the service starts, either the service stopped at about
+  that time, or it ran on and the end of the list is lost or writing to it had stopped.
+  The database cannot tell which; the operator says, and that answer holds for two hours,
+  not for good.
 Whatever a look finds wrong is written down as an open question (`ledger_question`), and
 stays open until the operator has decided (`permitnav deletions accept`) or a later look
-finds the thing itself put right. Never because the evidence went away: the bucket removes
+finds the thing itself put right (and one put right and found wrong again is asked again).
+Never because the evidence went away: the bucket removes
 old objects by itself, and that must not answer a question. What can be read is applied
 all the same (a list of deletions only ever adds); but while any question is open the
 service serves no account, and nothing is written to the list.
 
 What cannot be shown: a database restored from a backup made before the list was first
 used, looking in a place that holds nothing (it knows no object and finds none; the restore
-procedure checks the setting for that); and the loss of the list's last day, within the 26
-hours the end is allowed to be old.
+procedure checks the setting for that); and the loss of the list's last two hours, the
+time its end is allowed to be old.
 
 An entry must outlive every backup that could hold what it names. The bucket removes each
 object 30 days after it was made, backups and entries alike, with no promise of the order,
@@ -256,7 +259,8 @@ class Bucket:
 class Question:
     """Something a look at the list found wrong with it, to be answered before any account
     is served. `id` says what kind and about which object ("unreadable:<name>",
-    "absent:<name>", "gap:<name>", "end:<name>"); `said` says it in words."""
+    "absent:<name>", "gap:<name>", "foreign:<name>", "end:<name>"); `said` says it in
+    words."""
 
     id: str
     said: str
@@ -269,7 +273,7 @@ class Replayed:
     conversations: int  # how many of those were still in the database, and were removed
     accounts: int
     open: tuple[Question, ...] = ()  # what is wrong with the list and not yet answered
-    stale_h: float | None = None  # hours since the list's newest object, when more than a day
+    stale_h: float | None = None  # hours since the list's newest object, when more than two
 
     @property
     def verified(self) -> bool:
@@ -289,7 +293,7 @@ class _Object:
 class _Look:
     new: int  # objects new to this database, read whole or not
     whole: list[_Object]  # of them, those read in full, the lowest number first
-    listed: dict[tuple[str, uuid.UUID], tuple[datetime, datetime]]  # when deleted, when listed
+    listed: dict[tuple[str, uuid.UUID], tuple[datetime, datetime | None]]  # deleted, listed
     list_id: str | None  # the list these objects are of, when this database had none yet
     found: dict[str, str]  # every question this look raises, by id
     cured: set[str]  # open questions from earlier looks that this look finds put right
@@ -451,8 +455,11 @@ class Ledger:
                 ).fetchall()
             }
             answered: set[str] = set()
+            # Only the operator's decision answers a question. One that a later look found
+            # put right was true of that look: found wrong again, it is asked again.
             for one, closed in conn.execute(
                 "SELECT id, closed_at FROM ledger_question WHERE closed_at IS NOT NULL"
+                " AND note LIKE 'accepted by the operator:%'"
             ).fetchall():
                 # That the list ends where it does is true of a moment, not for good: an
                 # answer to it holds for as long as the end is allowed to be old, and then
@@ -475,15 +482,21 @@ class Ledger:
         young = now - timedelta(days=PRESENT_DAYS)
         found: dict[str, str] = {}
         # The database ahead of the list: what it took in not long ago must still be there.
-        for name, (seq, at) in known.items():
-            if at > young and name not in there:
-                found[f"absent:{name}"] = (
-                    f"{name} (number {seq}, written {at:%Y-%m-%d %H:%M} UTC) was taken in by this"
-                    " database and is not on the list: the list has lost it, or is being looked"
-                    " for in the wrong place. What it held cannot be known from here"
-                )
+        # One question, named after the newest of them (an object is written every hour:
+        # one question each would be hundreds).
+        gone = sorted(
+            (seq, at, name) for name, (seq, at) in known.items() if at > young and name not in there
+        )
+        if gone:
+            seq, at, name = gone[-1]
+            found[f"absent:{name}"] = (
+                f"{len(gone)} object(s) that this database has taken in are not on the list,"
+                f" numbers {gone[0][0]} to {seq}, the newest being {name} (written"
+                f" {at:%Y-%m-%d %H:%M} UTC): the list has lost them, or is being looked for in"
+                " the wrong place. What they held cannot be known from here"
+            )
         places: dict[str, tuple[int, datetime]] = {n: known[n] for n in present if n in known}
-        listed: dict[tuple[str, uuid.UUID], tuple[datetime, datetime]] = {}
+        listed: dict[tuple[str, uuid.UUID], tuple[datetime, datetime | None]] = {}
         whole: list[_Object] = []
         # Objects the operator has decided about are not looked at again.
         new = [name for name in present if name not in known and name not in aside]
@@ -518,8 +531,10 @@ class Ledger:
                     good = False
                     continue
                 entries[what] = at
-            # Listed when its object was written; for one without a first line, now.
-            stamp = placed.written_at if placed is not None else now
+            # Listed when its object was written. For an object without a first line that
+            # time is not known: None, and the entry is written again at the next push, in
+            # an object that can be read.
+            stamp = placed.written_at if placed is not None else None
             for what, at in entries.items():
                 listed[what] = (at, stamp)
             if placed is not None:
@@ -562,9 +577,11 @@ class Ledger:
                 )
         # The end: the newest object anywhere, on the list or known to this database.
         stale_h = None
+        newest: str | None = None
         times = [(at, name) for name, (_, at) in {**known, **places}.items()]
         if times:
             at, name = max(times)
+            newest = name
             hours = (now - at).total_seconds() / 3600
             if hours > END_SLACK_H:
                 stale_h = hours
@@ -578,9 +595,9 @@ class Ledger:
                         " that time are not on it"
                     )
         # Earlier questions this look finds put right: the thing itself, never its absence
-        # or its age. A missing object is there again; an unreadable one reads; the number
-        # before a gap's object is on the list. That the end is old is only the operator's
-        # to answer, and so is a list that is not ours.
+        # or its age. The missing objects are there again; an unreadable one reads; the
+        # number before a gap's object is on the list; an old end is not the end any more.
+        # A list that is not ours is only the operator's to answer.
         intact = {one.name for one in whole} | {n for n in present if n in known}
         cured: set[str] = set()
         for one in still:
@@ -588,8 +605,11 @@ class Ledger:
                 continue
             kind, _, name = one.partition(":")
             if (
-                (kind == "absent" and name in there)
+                (kind == "absent" and name in there and not gone)
                 or (kind == "unreadable" and name in intact)
+                # No longer the list's end: a newer object has been found (its own age
+                # is asked about under its own name, if it is old too).
+                or (kind == "end" and newest is not None and name != newest)
                 or (
                     kind == "gap"
                     and name in places
@@ -654,7 +674,7 @@ class Ledger:
                 conn.execute(
                     "INSERT INTO deletion_record AS d (kind, id, deleted_at, ledgered_at)"
                     " VALUES (%(kind)s, %(id)s, CASE WHEN %(removed)s THEN now() ELSE %(at)s END,"
-                    " CASE WHEN %(removed)s THEN NULL ELSE %(stamp)s END)"
+                    " CASE WHEN %(removed)s THEN NULL ELSE %(stamp)s::timestamptz END)"
                     " ON CONFLICT (kind, id) DO UPDATE SET ledgered_at = NULL, deleted_at = now()"
                     " WHERE %(removed)s",
                     {"kind": kind, "id": one, "at": at, "stamp": stamp, "removed": removed},
@@ -669,10 +689,12 @@ class Ledger:
                 # Asked anew if it was answered before and the answer no longer holds (an
                 # old end, answered more than a while ago).
                 conn.execute(
-                    "INSERT INTO ledger_question (id, said) VALUES (%s, %s)"
+                    "INSERT INTO ledger_question AS q (id, said) VALUES (%s, %s)"
                     " ON CONFLICT (id) DO UPDATE SET said = EXCLUDED.said, closed_at = NULL,"
-                    " note = NULL, first_seen = now()"
-                    " WHERE %s AND ledger_question.closed_at IS NOT NULL",
+                    " note = NULL, first_seen = now(), history = q.history"
+                    " || to_char(q.closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')"
+                    " || ' UTC: ' || coalesce(q.note, '') || E'\n'"
+                    " WHERE %s AND q.closed_at IS NOT NULL",
                     (one, said, any(q.id == one for q in look.open)),
                 )
             if look.cured:
@@ -697,7 +719,9 @@ class Ledger:
         note = " ".join(note.split())
         if len(note) < 12:
             raise LedgerError("say why, in words: the decision is kept with its reason")
-        asked = {one.id: one.said for one in self.inspect().open}
+        # Applied first, not only looked at: an object that is set aside by this decision
+        # is never read again, so whatever of it can be read must be applied before.
+        asked = {one.id: one.said for one in self.replay().open}
         if question not in asked:
             raise LedgerError("no such open question (permitnav deletions status lists them)")
         placed: _Object | None = None
@@ -715,7 +739,18 @@ class Ledger:
                 (question, asked[question], f"accepted by the operator: {note}"),
             )
             mine = conn.execute("SELECT list_id FROM ledger_list").fetchone()
-            if placed is not None and mine is not None and placed.list_id == mine[0]:
+            top = conn.execute("SELECT coalesce(max(seq), 0) FROM ledger_object").fetchone()
+            # Taken in at its number only where that number and time make sense: its first
+            # line is from an object that did not read true, and is not believed further
+            # than that (a time in the future would silence the question about the end).
+            if (
+                placed is not None
+                and mine is not None
+                and placed.list_id == mine[0]
+                and placed.written_at <= self._now()
+                and top is not None
+                and placed.seq <= top[0] + 1
+            ):
                 conn.execute(
                     "INSERT INTO ledger_object (name, seq, written_at) VALUES (%s, %s, %s)"
                     " ON CONFLICT DO NOTHING",

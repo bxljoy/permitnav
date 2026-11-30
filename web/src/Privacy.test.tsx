@@ -192,7 +192,9 @@ describe("the privacy notice", () => {
     const safe = text(page({ operator: { name: "Example AB" }, conversations: true, replayed: true }));
     expect(safe).toContain("each deletion of a conversation or an account is also written to a list kept outside the database");
     expect(safe).toContain("until it has done so nobody's account is served");
-    expect(safe).toContain("does not hold what this database knows it should, or ends earlier than it should, no account is served until the operator has looked into it");
+    expect(safe).toContain("If the list cannot be reached, no account is served until it can.");
+    expect(safe).toContain("or was last written to more than two hours before the service starts, no account is served until the operator has looked into it");
+    expect(safe).toContain("The loss of the list's last two hours would not be noticed.");
     expect(safe).toContain("the operator can only accept that loss, and what was deleted on that part would then be back");
     // What it cannot promise is said with it.
     expect(safe).toContain("a deletion that had not reached it when the database was lost");

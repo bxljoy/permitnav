@@ -26,7 +26,8 @@ CREATE TABLE ledger_object (
 CREATE INDEX ON ledger_object (seq);
 
 -- What a look at the list found wrong with it, kept until it is answered: an object that
--- cannot be read, one that should be there and is not, a gap, an end that is days old.
+-- cannot be read, objects that should be there and are not, a gap, another list in its
+-- place, an end that is hours old.
 -- While any is open, no account is served. A question is closed by the operator's decision
 -- (`permitnav deletions accept`, kept here with its reason) or by a later look that finds
 -- the thing itself put right; never by the evidence going away (the bucket removes old
@@ -49,3 +50,7 @@ CREATE TABLE ledger_list (
   single   boolean PRIMARY KEY DEFAULT true CHECK (single),
   list_id  text    NOT NULL
 );
+
+-- A question that is asked again after its answer has run out (the list's end, answered
+-- for a moment) keeps what was answered before: the earlier decisions and their reasons.
+ALTER TABLE ledger_question ADD COLUMN history text NOT NULL DEFAULT '';

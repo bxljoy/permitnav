@@ -124,7 +124,7 @@ def lines_of(where: Path, name: str) -> list[dict]:
 
 
 def with_deletions(where: Path) -> list[str]:
-    """The objects that list a deletion (not the daily ones that only say the list is alive)."""
+    """The objects that list a deletion (not the hourly ones that only say the list is alive)."""
     return [name for name in Directory(where).names() if len(lines_of(where, name)) > 1]
 
 
@@ -841,14 +841,14 @@ def test_an_old_backup_and_a_list_looked_for_in_the_wrong_place_is_not_served_ei
         with psycopg.connect(restored) as conn:  # two more days go by: no younger, no wiser
             conn.execute("UPDATE ledger_object SET written_at = written_at - interval '2 days'")
         assert served(again) == 503
-        # Looked for in the right place, the list is found and applied; the question that
-        # was asked about its end is still the operator's to answer.
+        # Looked for in the right place, the list is found and applied, and its newest
+        # object is today's: the old object is not the list's end after all, and the
+        # question about it closes by itself.
         app_with(again, outside(restored, tmp_path))
-        assert served(again) == 503
-        assert count(restored, "conversation") == 1
-        why = "the setting named the wrong place; the list is whole where it is"
-        outside(restored, tmp_path).accept(f"end:{name}", why)
-        assert served(again) == 401
+        assert served(again) == 401 and count(restored, "conversation") == 1
+        assert rows(restored, "SELECT note FROM ledger_question WHERE id = %s", f"end:{name}") == [
+            ("put right: found so at a later look",)
+        ]
 
 
 def test_a_list_that_stopped_being_written_is_asked_about_at_the_next_start(
@@ -1100,6 +1100,56 @@ def test_the_nightly_check_says_when_the_list_needs_a_person(
         conn.execute("UPDATE ledger_object SET written_at = written_at - interval '9 hours'")
     assert cli.cmd_deletions(check) == 1
     assert "DELETION LIST NEEDS ATTENTION: end:" in capsys.readouterr().out
+
+
+def test_a_question_put_right_and_found_wrong_again_is_asked_again(
+    corpus: str, tmp_path: Path
+) -> None:
+    """A wrong place, found out and mended: the question closes by itself. A backup is made
+    with that closed question in it. Conversations are deleted, and the backup is restored
+    with the setting wrong again. That it was put right once does not answer for now."""
+    site = Site(corpus)
+    machine(site.provider)
+    mine = three_conversations(site)
+    written = deleted_one_by_one(site, corpus, tmp_path, mine[:1])
+    wrong = outside(corpus, tmp_path / "typo")
+    assert wrong.replay().open[0].id == f"absent:{written[0]}"  # a start in the wrong place
+    assert outside(corpus, tmp_path).replay().verified  # the setting is mended
+    assert rows(corpus, "SELECT note FROM ledger_question") == [
+        ("put right: found so at a later look",)
+    ]
+    with copy_of(corpus) as restored:  # the backup, with the closed question in it
+        deleted_one_by_one(site, corpus, tmp_path, mine[1:])
+        again = Site(restored)
+        back = outside(restored, tmp_path / "typo")  # restored with the setting wrong again
+        app_with(again, back)
+        assert served(again) == 503 and questions(back) == [f"absent:{written[0]}"]
+        assert count(restored, "conversation") == 2  # what was deleted since is not served
+
+
+def test_accepting_an_unreadable_object_applies_what_can_be_read_of_it_first(
+    corpus: str, tmp_path: Path
+) -> None:
+    """The newest object has a line of junk at its end: its name's hash no longer fits, but
+    its deletions still read. The operator accepts it before any look has applied it (the
+    list could not be reached as the service started). Set aside, it is never read again:
+    so what can be read of it is applied by the accepting itself."""
+    site = Site(corpus)
+    machine(site.provider)
+    mine = three_conversations(site)
+    with copy_of(corpus) as restored:
+        written = deleted_one_by_one(site, corpus, tmp_path, mine[:2])
+        damaged = tmp_path / written[1]
+        damaged.write_bytes(damaged.read_bytes() + b"junk\n")
+        back = outside(restored, tmp_path)
+        assert questions(back) == [f"unreadable:{written[1]}"]
+        assert count(restored, "conversation") == 3  # nothing has been applied yet
+        back.accept(f"unreadable:{written[1]}", "a line of junk at its end; its two lines read")
+        assert count(restored, "conversation") == 1  # applied before it was set aside
+        assert questions(back) == [] and back.inspect().objects == 0
+        again = Site(restored)
+        app_with(again, back)
+        assert served(again) == 401
 
 
 def test_the_operators_own_tools_read_nothing_before_the_list_is_applied(

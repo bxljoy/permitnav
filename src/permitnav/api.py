@@ -520,6 +520,16 @@ def create_app(
             return True
         try:
             found = ledger.replay(ask_end=ask_end)
+            if (
+                ask_end
+                and found.stale_h is not None
+                and not any(one.id.startswith("end:") for one in found.open)
+            ):
+                # The list's end is old and the operator has answered for it. While this
+                # process stays closed over something else, nothing can be deleted and
+                # nothing is written: the answer goes on holding, and is not asked for
+                # again every two hours (a new start asks).
+                state["end_answered"] = True
         except ledgers.LedgerError as error:
             if starting and error.misconfigured:
                 raise RuntimeError(f"DELETION_LEDGER cannot be used: {error}") from None
@@ -558,7 +568,7 @@ def create_app(
         written to the list while it is closed, so its end grows old for that reason
         alone, and asking about that as well would only teach the operator to wave it by."""
         while not stop.wait(every_s):
-            if replayed(ask_end=ask_end):
+            if replayed(ask_end=ask_end and not state.get("end_answered", False)):
                 state["replayed"] = True
                 return
             every_s = min(every_s * 2, FINISH_EVERY_S)
@@ -682,6 +692,7 @@ def create_app(
         stop = stopping
         stop.clear()
         state["passes"] = 0
+        state["end_answered"] = False
         if auth is not None and ledger is None and ours:
             # A database that has kept a list, started without one (a rebuilt server whose
             # settings were written again without it): not served as if nothing were

@@ -1466,7 +1466,9 @@ def cmd_deletions(args: argparse.Namespace) -> int:
             if wrong:
                 print(f"DELETION LIST NEEDS ATTENTION: {'; '.join(wrong)}")
                 return 1
-            print("DELETION LIST OK: applied, nothing in question, written to within the hour")
+            print(
+                "DELETION LIST OK: applied, nothing in question, written to in the last two hours"
+            )
         else:
             print(f"{kept.waiting()} deletions not on the list yet")
             found = kept.inspect()
