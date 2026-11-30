@@ -79,6 +79,10 @@ const WITHDRAW: Messages = {
 
 /** The site's daily spend cap was reached (the server's 429): trying again today won't help. */
 export const DAILY_LIMIT = "PermitNav has reached its limit for today. Try again tomorrow.";
+/** A signed-in person's own limits, in the server's words (api.py): the day's questions are
+ * used up, or they are coming faster than answers can be read. */
+export const USER_DAILY_LIMIT = "You have reached your limit of questions for today. It starts again at midnight, Swedish time.";
+export const TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and ask again.";
 
 /** A question for a conversation in the person's account that is not there any more
  * (deleted, perhaps in another tab), and for one that holds as many questions as it may. */
@@ -96,7 +100,8 @@ export function messageFor(status: number | undefined, kept = false, said?: stri
   if (status === 422) return QUESTION.invalid;
   if (status === 404) return kept ? CONVERSATION_GONE : QUESTION.missing;
   if (status === 409 && kept) return said === TOO_MANY_CONVERSATIONS || said === CONVERSATION_CHANGED ? said : CONVERSATION_FULL;
-  if (status === 429) return DAILY_LIMIT;
+  // The person's own limit when the server says so in words this page knows; else the site's.
+  if (status === 429) return said === USER_DAILY_LIMIT || said === TOO_FAST ? said : DAILY_LIMIT;
   return QUESTION.failed;
 }
 

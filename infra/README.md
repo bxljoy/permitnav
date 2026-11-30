@@ -167,6 +167,12 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     that applies to PermitNav. Its wording describes what
     this deployment does: if you change a provider, a model, where backups go or how long
     they are kept, change `web/src/Privacy.tsx` and its date in the same change.
+  - **A limit per person** (with accounts on): each account may ask
+    `USER_DAILY_QUESTIONS` questions per Stockholm day (30 when not set; `0` for no limit
+    per person; anything else that is not a whole number stops the start), and at most 6
+    in a minute. The maintainer's role is not limited, and an access token is nobody in
+    particular: for it, and for the site as a whole, `DAILY_SPEND_CAP_USD` is the limit.
+    A person's count for today: `usage_day`, under a key that names nobody.
   - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, on in production
     since that day). With accounts
     on, a signed-in person's questions and answers are kept in PostgreSQL and come back on
