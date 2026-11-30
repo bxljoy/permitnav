@@ -234,7 +234,11 @@ def operator() -> dict[str, str]:
 
 
 def add_routes(
-    app: FastAPI, auth: Auth | None, index: str | None = None, conversations: bool = False
+    app: FastAPI,
+    auth: Auth | None,
+    index: str | None = None,
+    conversations: bool = False,
+    ledger: bool = False,
 ) -> None:
     """`/auth/config` always (the page asks it what to show); the rest only with accounts.
     `conversations`: a signed-in person's conversations are kept on the server, which the
@@ -251,6 +255,9 @@ def add_routes(
             "google": auth.identity.google,
             "registration": auth.accounts.registration,
             "conversations": conversations,
+            # Said only where it is so: deletions are also listed outside the database
+            # and applied again after a restore (the notice words its backups by this).
+            **({"deletions_replayed": True} if ledger else {}),
             **about,
         }
 

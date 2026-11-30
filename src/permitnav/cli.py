@@ -1330,6 +1330,37 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_deletions(args: argparse.Namespace) -> int:
+    """The list of deletions kept outside the database (permitnav.ledger; DELETION_LEDGER).
+
+    `status`: how many deletions are not on the list yet, and how many objects it has.
+    `push`: write the ones that are not.
+    `replay`: remove from the database whatever the list says was deleted. The service
+    does this by itself each time it starts; this is for doing it by hand after a restore,
+    before the service is started."""
+    from permitnav import ledger
+
+    kept = ledger.from_environment()
+    if kept is None:
+        print("no deletion list here (DELETION_LEDGER is not set)")
+        return 1
+    try:
+        if args.action == "push":
+            print(f"{kept.push()} deletions written to the list")
+        elif args.action == "replay":
+            found = kept.replay()
+            print(
+                f"{found.listed} deletions on the list ({found.objects} objects); removed again:"
+                f" {found.conversations} conversations, {found.accounts} accounts"
+            )
+        else:
+            print(f"{kept.waiting()} deletions not on the list yet")
+    except ledger.LedgerError as error:
+        print(f"failed: {error}")
+        return 1
+    return 0
+
+
 def cmd_ruling_parts(args: argparse.Namespace) -> int:
     """How the rulings in the corpus divide into parts (parsing.ruling_parts): how many are
     labelled and in which shapes. With --check, fails if any ruling or passage breaks the
@@ -2577,6 +2608,11 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
+    dl = sub.add_parser(
+        "deletions", help="the list of deletions outside the database: status, push, replay"
+    )
+    dl.add_argument("action", choices=["status", "push", "replay"])
+    dl.set_defaults(run=cmd_deletions)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"
     )

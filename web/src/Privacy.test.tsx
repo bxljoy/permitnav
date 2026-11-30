@@ -154,7 +154,7 @@ describe("the privacy notice", () => {
     expect(words).toContain("removed 30 days after it is made and can still be recovered for 7 days after that");
     expect(words).toContain("a deleted conversation or account remains in backups for about 40 days");
     expect(words).toContain("what was deleted after that backup was made would come back with it");
-    expect(words).toContain("is not built yet");
+    expect(words).toContain("is not in use on this server");
     // The four things the notice keeps apart about deleting.
     for (const heading of [
       "Removed at once from our database",
@@ -186,6 +186,19 @@ describe("the privacy notice", () => {
     // The day's count of questions: kept apart from the account, on purpose, and said so.
     expect(words).toContain("so that deleting an account does not start a new count");
     expect(words).toContain("removed after 35 days");
+  });
+
+  it("claims the safeguard against a restore only where the server says it has it", () => {
+    const safe = text(page({ operator: { name: "Example AB" }, conversations: true, replayed: true }));
+    expect(safe).toContain("each deletion is also written to a list kept outside the database");
+    expect(safe).toContain("it removes from the database everything on that list before it answers anyone");
+    expect(safe).toContain("may not have reached the list"); // what it cannot promise
+    expect(safe).toContain("where it is removed after 30 days, like a backup");
+    expect(safe).not.toContain("would come back with it");
+    for (const without of [words, text(page("loading")), text(page("failed"))]) {
+      expect(without).toContain("is not in use on this server");
+      expect(without).not.toContain("written to a list kept outside the database");
+    }
   });
 
   it("says nothing is kept on the server where the server keeps no conversations", () => {

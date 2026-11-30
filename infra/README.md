@@ -97,11 +97,25 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   indexes the new one, all in one transaction, and logs each as `reread` (never `changed`).
 - **Backups:** nightly at 03:30 UTC (`systemctl list-timers permitnav-backup.timer`), kept
   30 days. The VM can create, list and read backups, but not delete or overwrite them. Restore
-  on the VM:
+  on the VM, with the API stopped so that nobody is served from the restored data before the
+  deletions made since the backup have been applied to it again:
   ```
   gcloud storage cp gs://<bucket>/db/<file>.dump /tmp/restore.dump
+  sudo $C stop api
   sudo $C exec -T db pg_restore --clean --if-exists -U permitnav -d permitnav < /tmp/restore.dump
+  sudo $C up -d api
+  sudo $C logs api | grep -i "deletion list"
   ```
+  The API applies the list of deletions (`DELETION_LEDGER`, below) each time it starts, before
+  it serves anyone: the log says "the deletion list removed what a restore brought back: N
+  conversations, M accounts" (nothing is logged when there was nothing to remove; "the
+  deletion list was not applied" means it could not be read, and is tried again every ten
+  minutes). By hand: `sudo $C run --rm api permitnav deletions replay`.
+- **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
+  every deletion of a conversation or an account is also written there, as an id and a time,
+  so that a restore does not bring it back. `permitnav deletions status` says how many are
+  not written yet (normally 0). Unset, the API says so at each start and a restore brings
+  back what was deleted after the backup; the privacy notice says which is the case.
 - **Daily spend cap:** the site declines questions once a day's model spend reaches
   `DAILY_SPEND_CAP_USD` (default 5, Stockholm days; set it in `.env` to change it, then
   `sudo $C up -d`). It limits what a leaked access token can cost; normal use is a few cents

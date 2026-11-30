@@ -40,6 +40,7 @@ from pydantic import (
 )
 
 from permitnav import conversations, tracing
+from permitnav import ledger as ledgers
 from permitnav import quota as quotas
 from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
@@ -361,6 +362,12 @@ def _first_part(error: Exception) -> str:
     return str(error).split(":", 1)[0][:80]
 
 
+def _said(error: BaseException) -> str:
+    """What may be logged of a failure of the deletion list: its own fixed wording, or the
+    type of anything else."""
+    return str(error) if isinstance(error, ledgers.LedgerError) else type(error).__name__
+
+
 def _crashed(error: BaseException) -> None:
     """Log a crash while answering by its type and the place it was raised, never its
     message or a traceback: an exception's text can repeat what it was working on (a
@@ -435,6 +442,7 @@ def create_app(
     store: Conversations | None = None,
     quota: Quota | None = None,
     account: Account | None = None,
+    ledger: ledgers.Ledger | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -445,7 +453,9 @@ def create_app(
     much one signed-in person may ask (permitnav.quota); with accounts from the environment
     it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given.
     `account`: a person's copy of their data and the deletion of their account
-    (permitnav.account); made over the accounts' own database when not given."""
+    (permitnav.account); made over the accounts' own database when not given. `ledger`:
+    the list of deletions kept outside the database (permitnav.ledger); with accounts from
+    the environment it is from the environment too (DELETION_LEDGER)."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
     ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
@@ -458,15 +468,49 @@ def create_app(
         store = Conversations()
     if store is not None and auth is None:
         raise RuntimeError("conversations are kept for accounts: there are none")
+    if ours and auth is not None and ledger is None:
+        ledger = ledgers.from_environment(auth.accounts.connect)
     if auth is not None and account is None:
         secret = auth.secret
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
 
+    def listed() -> None:
+        """Write the deletions just made to the list outside the database. Never the
+        person's problem: what cannot be written now is written by the housekeeping."""
+        if ledger is None:
+            return
+        try:
+            ledger.push()
+        except Exception as error:
+            log.error("deletions not written to the list yet: %s", _said(error))
+
+    def replayed() -> bool:
+        """Remove again whatever the list outside the database says was deleted (after a
+        restore, that is what a backup brought back). True when it was done."""
+        if ledger is None:
+            return True
+        try:
+            found = ledger.replay()
+        except Exception as error:
+            log.error("the deletion list was not applied: %s", _said(error))
+            return False
+        if found.conversations or found.accounts:
+            log.warning(
+                "the deletion list removed what a restore brought back:"
+                " %d conversations, %d accounts",
+                found.conversations,
+                found.accounts,
+            )
+        return True
+
     def housekeeping() -> None:
         """What must happen whether or not anybody is using the site: deletions that did
-        not finish are completed, and counts of questions older than they are kept go."""
+        not finish are completed, deletions are written to the list outside the database,
+        and counts of questions older than they are kept go."""
         assert auth is not None and account is not None
+        if not state.get("replayed", True):
+            state["replayed"] = replayed()  # could not be read at the start: tried again
         try:
             done, waiting = account.finish_pending(
                 auth.identity.delete_account, prepare=auth.identity.prepare_removal
@@ -475,6 +519,7 @@ def create_app(
                 log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
         except Exception as error:
             log.error("unfinished deletions not looked for: %s", type(error).__name__)
+        listed()
         try:
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
@@ -531,6 +576,13 @@ def create_app(
             if keep is not None:
                 keep(store.judged)
         stop = threading.Event()
+        if auth is not None and ledger is None and ours:
+            log.warning(
+                "no deletion list (DELETION_LEDGER): a restore brings back what was deleted"
+            )
+        # Before anyone is served: after a restore, this start is what removes again what
+        # had been deleted. If the list cannot be read now, the housekeeping tries again.
+        state["replayed"] = replayed()
         if auth is not None and account is not None:
             # Deletions that were asked for and did not finish (the process stopped, or
             # the sign-in service gave no answer): completed as the service starts, and
@@ -656,6 +708,7 @@ def create_app(
                 raise HTTPException(status_code=500, detail="not deleted") from None
             if not gone:
                 raise HTTPException(status_code=404, detail=NO_CONVERSATION)
+            listed()
             return {"deleted": True}
 
         @app.post("/conversations/delete-all", dependencies=[Depends(authorised)])
@@ -663,10 +716,12 @@ def create_app(
             """Remove every conversation of the person's, and leave the account."""
             user = person(http)
             try:
-                return {"deleted": store.delete_all(user.id)}
+                gone = store.delete_all(user.id)
             except Exception as error:
                 _crashed(error)
                 raise HTTPException(status_code=500, detail="not deleted") from None
+            listed()
+            return {"deleted": gone}
 
     if auth is not None and account is not None:
 
@@ -728,6 +783,7 @@ def create_app(
             except Exception as error:  # before anything was asked of anyone
                 _crashed(error)
                 raise HTTPException(status_code=503, detail=NOT_DELETED) from None
+            listed()
             clear_cookie(response, SESSION)
             return {"deleted": True}
 
@@ -1117,6 +1173,7 @@ def create_app(
         auth,
         os.path.join(web_dir or "", "index.html") if built else None,
         conversations=store is not None,
+        ledger=ledger is not None,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so
