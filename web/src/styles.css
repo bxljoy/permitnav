@@ -141,13 +141,58 @@ button:disabled { cursor: default; opacity: 0.55; }
 .rate { display: inline-flex; align-items: center; gap: 0.2rem; }
 .ai-notice.recorded { margin-top: 0.5rem; }
 .ai-notice.kept { margin-top: 0.5rem; }
-/* The bar and, in an account, the list of conversations under it: one row of the page's grid.
-   min-width 0 all the way down, or a long title in the list would widen the whole page. */
-.top { min-width: 0; }
-.conversations { min-width: 0; display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem max(16px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--surface); font-size: 0.9rem; }
-.conversations label { display: flex; align-items: center; gap: 0.5rem; min-width: 0; flex: 1 1 auto; }
-.conversations select { min-width: 0; width: 100%; flex: 1 1 auto; max-width: 32rem; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.3rem 0.5rem; text-overflow: ellipsis; }
-.conversations .quiet { white-space: nowrap; flex: 0 0 auto; }
+/* In an account: the list of conversations in a column at the left edge, the page beside it.
+   On a narrow screen the column lies over the page behind a button, put away until asked for.
+   With the source panel open on a mid-width screen it steps aside: the answer keeps its room. */
+.side { position: fixed; top: 0; bottom: 0; left: 0; width: 272px; z-index: 5; display: flex; flex-direction: column; gap: 0.5rem; background: var(--surface); border-right: 1px solid var(--line); padding: 0.7rem 0.6rem calc(0.7rem + env(safe-area-inset-bottom)) max(0.6rem, env(safe-area-inset-left)); }
+.scrim { display: none; }
+.app.kept { padding-left: 272px; }
+.app.kept.side-closed { padding-left: 0; }
+.app.kept.side-closed .side { display: none; }
+.new-here { display: none; }
+.app.kept.side-closed .new-here { display: inline-block; }
+.side-toggle { display: grid; place-items: center; padding: 0.35rem; margin-left: -0.35rem; color: var(--fg); }
+.side-new { display: flex; align-items: center; gap: 0.5rem; width: 100%; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.65rem; color: var(--fg); font-weight: 600; text-align: left; }
+.side-new:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.side-new:disabled { color: var(--muted); }
+.side-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-inline: -0.2rem; padding-inline: 0.2rem; }
+.side-list h2 { margin: 0.9rem 0 0.25rem; padding-inline: 0.55rem; font: 600 0.72rem var(--font); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.side-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.side-empty { margin: 0.9rem 0.55rem; font-size: 0.88rem; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 8px; }
+.row:hover, .row:focus-within { background: var(--bg); }
+.row.current { background: var(--accent-soft); }
+.row-open { min-width: 0; background: none; border: 0; padding: 0.45rem 0.55rem; text-align: left; color: var(--fg); font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; }
+.row.current .row-open { font-weight: 600; }
+.row-open:disabled { color: var(--muted); }
+.row-delete { display: grid; place-items: center; background: none; border: 0; border-radius: 6px; padding: 0.35rem; margin-right: 0.2rem; color: var(--muted); opacity: 0; }
+.row:hover .row-delete, .row:focus-within .row-delete, .row.current .row-delete { opacity: 1; }
+.row-delete:hover { color: var(--danger); }
+.row-confirm { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0 0.55rem 0.5rem; font-size: 0.85rem; }
+.row-confirm > span { flex: 1 1 100%; }
+.side-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; border-top: 1px solid var(--line); padding-top: 0.6rem; font-size: 0.85rem; }
+.side-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); padding-left: 0.55rem; }
+@media (hover: none) { .row-delete { opacity: 1; } }
+/* Over the page: on a mid-width screen with a source open, and on a narrow screen always.
+   There the list is put away until the button asks for it (`drawer-open`). */
+@media (min-width: 900px) and (max-width: 1299px) {
+  .app.kept.with-panel { padding-left: 0; }
+  .app.kept.with-panel .side { display: none; }
+  .app.kept.with-panel .new-here { display: inline-block; }
+  .app.kept.with-panel.drawer-open .side { display: flex; z-index: 30; box-shadow: 12px 0 32px rgb(0 0 0 / 0.16); }
+  .app.kept.with-panel.drawer-open .scrim { display: block; position: fixed; inset: 0; z-index: 29; background: rgb(10 16 24 / 0.4); }
+}
+@media (min-width: 1100px) and (max-width: 1299px) { .app.kept.with-panel { padding-right: 460px; } }
+@media (max-width: 899px) {
+  .app.kept, .app.kept.side-closed { padding-left: 0; }
+  .app.kept .side { display: none; }
+  .app.kept .new-here { display: inline-block; }
+  .app.kept.drawer-open .side { display: flex; width: min(300px, 86vw); z-index: 30; box-shadow: 12px 0 32px rgb(0 0 0 / 0.16); }
+  .app.kept.drawer-open .scrim { display: block; position: fixed; inset: 0; z-index: 29; background: rgb(10 16 24 / 0.4); }
+  .row-open, .side-new { min-height: 2.75rem; }
+  .row-delete { opacity: 1; padding: 0.6rem; } /* no hover to reveal it on a phone */
+}
+.row-confirm .error { flex: 1 1 100%; margin: 0; }
 .unsaved { font-size: 0.85rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.75rem 0 0; }
 .answer-foot { display: grid; gap: 0.35rem; font-size: 0.8rem; color: var(--muted); }
 .answer-meta { margin: 0; display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; }

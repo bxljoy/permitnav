@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { answerKey, answered, arrived, storedCount, titleOf, turnsFrom, withAnswered, claimConversation, conversationId, ownerOf, historyFor, loadToken, loadTurns, MAX_HISTORY, saveToken, saveTurns, type Turn } from "./conversation";
+import { answerKey, answered, arrived, grouped, loadSide, saveSide, storedCount, titleOf, turnsFrom, withAnswered, claimConversation, conversationId, ownerOf, historyFor, loadToken, loadTurns, MAX_HISTORY, saveToken, saveTurns, type Turn } from "./conversation";
 
 function fakeStorage(): Storage {
   const data = new Map<string, string>();
@@ -188,6 +188,44 @@ describe("a conversation kept in an account", () => {
     expect(arrived([q("Samma?"), a], "Samma?", 2)).toBe(false); // the earlier, same question is not it
     expect(arrived([q("1"), a, q("Annat?"), a], "Och sedan?", 2)).toBe(false); // another tab's question
     expect(arrived([], "q", 0)).toBe(false);
+  });
+});
+
+describe("the list of an account's conversations", () => {
+  const NOW = new Date("2026-11-30T12:00:00");
+  const at = (updated_at: string, id = updated_at) => ({ id, title: id, updated_at });
+
+  it("is shown under the day each was last used, in the order the server gave", () => {
+    const list = [at("2026-11-30T11:59:00"), at("2026-11-30T00:00:00"), at("2026-11-29T23:59:59"), at("2026-11-29T00:00:00"),
+      at("2026-11-28T23:59:59"), at("2026-11-23T00:00:00"), at("2026-11-22T23:59:59"), at("2025-01-01T00:00:00")];
+    expect(grouped(list, NOW).map((g) => [g.label, g.items.length])).toEqual([["Today", 2], ["Yesterday", 2], ["Last 7 days", 2], ["Older", 2]]);
+    expect(grouped(list, NOW).flatMap((g) => g.items)).toEqual(list); // none lost, none moved
+    expect(grouped([], NOW)).toEqual([]);
+  });
+
+  it("goes by the calendar when the clocks change, not by 24 hours", () => {
+    // Local midnights, whatever the zone the tests run in: a day back is yesterday's whole day.
+    const monday = new Date(2026, 9, 26, 9, 0, 0); // the day after Sweden's clocks go back
+    const local = (d: Date) => ({ id: String(d.getTime()), title: "t", updated_at: d.toISOString() });
+    const labels = (d: Date) => grouped([local(d)], monday).map((g) => g.label);
+    expect(labels(new Date(2026, 9, 25, 0, 30))).toEqual(["Yesterday"]); // half past midnight on Sunday
+    expect(labels(new Date(2026, 9, 24, 23, 30))).toEqual(["Last 7 days"]);
+    expect(labels(new Date(2026, 9, 19, 0, 0))).toEqual(["Last 7 days"]);
+    expect(labels(new Date(2026, 9, 18, 23, 59))).toEqual(["Older"]);
+  });
+
+  it("does not hide one whose time cannot be read", () => {
+    expect(grouped([at("not a time")], NOW)).toEqual([{ label: "Today", items: [at("not a time")] }]);
+  });
+
+  it("remembers whether the list was put away, when the browser lets it", () => {
+    (globalThis as { window?: unknown }).window = { localStorage: fakeStorage() };
+    expect(loadSide()).toBeNull();
+    saveSide("closed");
+    expect(loadSide()).toBe("closed");
+    (globalThis as { window?: unknown }).window = { get localStorage(): Storage { throw new Error("blocked"); } };
+    expect(loadSide()).toBeNull();
+    expect(() => saveSide("open")).not.toThrow();
   });
 });
 

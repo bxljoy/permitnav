@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, Conversations, FinishScreen, SignInScreen, SourcePanel, UNSAVED_NOTE } from "./App";
+import { Answer, FinishScreen, Sidebar, SignInScreen, SourcePanel, UNSAVED_NOTE } from "./App";
 
 const LAW: Citation = {
   marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
@@ -189,33 +189,58 @@ describe("the page a sign-in link opens", () => {
 });
 
 describe("a conversation kept in an account", () => {
+  const NOW = new Date("2026-11-30T12:00:00");
   const list = [
-    { id: "a", title: "Lönekrav för arbetstillstånd?", updated_at: "2026-11-30T10:00:00Z" },
-    { id: "b", title: "", updated_at: "2026-11-29T10:00:00Z" },
+    { id: "a", title: "Lönekrav för arbetstillstånd?", updated_at: "2026-11-30T10:00:00" },
+    { id: "b", title: "", updated_at: "2026-11-29T10:00:00" },
+    { id: "c", title: "<b>Äldre</b> fråga", updated_at: "2026-09-01T10:00:00" },
   ];
-  const bar = (current: string | null, started: boolean, some = list, busy = false) =>
-    renderToStaticMarkup(<Conversations list={some} current={current} busy={busy} started={started} onShow={() => {}} onNew={() => {}} />);
+  const side = (more: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      <Sidebar list={list} current="a" answering={false} opening={false} deleting={false} email="anna@example.org" hasReports={false} onShow={() => {}} onNew={() => {}} onDelete={async () => null} onSignOut={() => {}} now={NOW} {...more} />,
+    );
   const kept = (more: Record<string, unknown> = {}) =>
     renderToStaticMarkup(
       <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" kept onRate={nothing} onReport={nothing} onWithdraw={nothing} onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} {...more} />,
     );
 
-  it("offers nothing to choose between before there is a conversation", () => {
-    expect(bar(null, false, [])).toBe("");
+  it("lists the account's conversations by first question, under the day they were last used", () => {
+    const html = side();
+    expect(html.indexOf("Today")).toBeLessThan(html.indexOf("Lönekrav för arbetstillstånd?"));
+    expect(html.indexOf("Lönekrav för arbetstillstånd?")).toBeLessThan(html.indexOf("Yesterday"));
+    expect(html.indexOf("Yesterday")).toBeLessThan(html.indexOf("Untitled"));
+    expect(html.indexOf("Untitled")).toBeLessThan(html.indexOf("Older"));
+    expect(html).toContain("&lt;b&gt;Äldre&lt;/b&gt; fråga"); // a title is a person's words: shown as text
   });
 
-  it("lists the account's conversations by their first question, with the one shown selected", () => {
-    const html = bar("a", true);
-    expect(html).toContain('<option value="a" selected="">Lönekrav för arbetstillstånd?</option>');
-    expect(html).toContain('<option value="b">Untitled</option>');
-    expect(html).not.toContain('<option value="">'); // no "new" entry while one is shown
-    expect(html).toContain('aria-label="New conversation"');
+  it("marks the one that is shown, and gives every one its own way to be deleted", () => {
+    const html = side();
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+    expect(html).toMatch(/<li class="row current"><button[^>]*aria-current="true"[^>]*>Lönekrav för arbetstillstånd\?<\/button>/);
+    expect(html).toContain('aria-label="Delete conversation: Lönekrav för arbetstillstånd?"');
+    expect(html).toContain('aria-label="Delete conversation: Untitled"');
+    expect(html.match(/class="row-delete"/g)).toHaveLength(3);
   });
 
-  it("shows a conversation not yet saved as a new one, and holds still while something is under way", () => {
-    expect(bar(null, false)).toContain('<option value="" selected="">New conversation</option>');
-    expect(bar(null, false)).not.toContain("</button>"); // already on a new one
-    expect(bar("a", true, list, true)).toMatch(/<select[^>]* disabled/);
+  it("offers a new conversation, says who is signed in, and that signing out keeps them", () => {
+    const html = side();
+    expect(html).toContain("New conversation</button>");
+    expect(html).toContain("anna@example.org");
+    expect(html).toContain('title="Your conversations stay in your account"');
+    expect(side({ hasReports: true })).toContain("can then no longer be withdrawn from here");
+  });
+
+  it("starts nothing else while something is under way, but leaves the one shown as it is", () => {
+    const html = side({ answering: true });
+    expect(html).toMatch(/class="side-new" disabled=""/);
+    expect(html).toMatch(/<li class="row current"><button type="button" class="row-open" aria-current/); // not disabled
+    expect(html.match(/class="row-open" disabled=""/g)).toHaveLength(2);
+  });
+
+  it("says where the list will be, before there is a conversation", () => {
+    const html = side({ list: [], current: null });
+    expect(html).toContain("Your conversations will be listed here.");
+    expect(html).not.toContain("<h2>");
   });
 
   it("does not claim that no text is saved, where the conversation is", () => {
