@@ -66,6 +66,50 @@ def test_a_question_is_given_back_on_the_day_it_was_counted(fresh_database_url: 
     ]
 
 
+def test_the_day_is_stockholms_in_winter_in_summer_and_on_the_nights_the_clocks_change(
+    fresh_database_url: str,
+) -> None:
+    """The count turns over at midnight in Stockholm: 23:00 UTC in winter, 22:00 UTC in
+    summer, and once only on the 23-hour day in March and the 25-hour day in October. The
+    database's own time zone setting does not move it, and the table's default for a new
+    row is the same expression the code reads the day with."""
+    at = quotas.DAY.replace("now()", "%s::timestamptz")
+    assert at != quotas.DAY
+    turns = {
+        "2026-01-15 22:59:59+00": date(2026, 1, 15),  # winter: UTC+1
+        "2026-01-15 23:00:00+00": date(2026, 1, 16),
+        "2026-07-15 21:59:59+00": date(2026, 7, 15),  # summer: UTC+2
+        "2026-07-15 22:00:00+00": date(2026, 7, 16),
+        "2026-03-28 22:59:59+00": date(2026, 3, 28),  # the night the clocks go forward
+        "2026-03-28 23:00:00+00": date(2026, 3, 29),
+        "2026-03-29 00:59:59+00": date(2026, 3, 29),  # 01:59:59 local, then 03:00
+        "2026-03-29 01:00:00+00": date(2026, 3, 29),
+        "2026-03-29 21:59:59+00": date(2026, 3, 29),  # the day ends an hour early in UTC
+        "2026-03-29 22:00:00+00": date(2026, 3, 30),
+        "2026-10-24 21:59:59+00": date(2026, 10, 24),  # the night the clocks go back
+        "2026-10-24 22:00:00+00": date(2026, 10, 25),
+        "2026-10-25 00:30:00+00": date(2026, 10, 25),  # 02:30 local, the first time
+        "2026-10-25 01:30:00+00": date(2026, 10, 25),  # 02:30 local, the second time
+        "2026-10-25 22:59:59+00": date(2026, 10, 25),  # the day ends an hour late in UTC
+        "2026-10-25 23:00:00+00": date(2026, 10, 26),
+    }
+    with psycopg.connect(fresh_database_url) as conn:
+        for zone in ("UTC", "America/Los_Angeles", "Asia/Tokyo"):
+            conn.execute(f"SET TIME ZONE '{zone}'")
+            for moment, day in turns.items():
+                found = conn.execute(f"SELECT {at}", (moment,)).fetchone()  # noqa: S608
+                assert found == (day,), (zone, moment)
+        default = conn.execute(
+            "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a"
+            " ON a.attrelid = d.adrelid AND a.attnum = d.adnum"
+            " WHERE d.adrelid = 'usage_day'::regclass AND a.attname = 'day'"
+        ).fetchone()
+        assert default is not None
+        # PostgreSQL prints its own brackets and casts: compare the words, not those.
+        plain = str.maketrans("", "", "() \n")
+        assert default[0].replace("::text", "").translate(plain) == quotas.DAY.translate(plain)
+
+
 def test_the_count_is_not_reset_by_deleting_the_account_and_names_nobody(
     fresh_database_url: str,
 ) -> None:
