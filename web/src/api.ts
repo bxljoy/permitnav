@@ -311,6 +311,7 @@ export async function askStream(
 export interface Operator {
   name?: string;
   contact?: string;
+  policy?: string; // their own general privacy policy, if they have one
 }
 
 export interface AuthConfig {

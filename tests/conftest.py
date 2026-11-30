@@ -97,6 +97,7 @@ def _no_answer_settings_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CONVERSATION_STORE", raising=False)
     monkeypatch.delenv("OPERATOR_NAME", raising=False)  # read by /auth/config
     monkeypatch.delenv("OPERATOR_CONTACT", raising=False)
+    monkeypatch.delenv("OPERATOR_POLICY", raising=False)
     # Nor may the developer's own tokens or live-judge setting reach a test's app.
     monkeypatch.delenv("MAINTAINER_TOKEN", raising=False)
     monkeypatch.delenv("LIVE_JUDGE_SHARE", raising=False)

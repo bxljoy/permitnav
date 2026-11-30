@@ -27,8 +27,50 @@ describe("the privacy notice", () => {
       expect(bare).toContain("Who receives what you type");
     }
     for (const half of [{ contact: "privacy@example.org" }, { name: " ", contact: "privacy@example.org" }]) {
-      expect(text(page(by(half)))).toContain("run by its operator, who decides");
+      expect(text(page(by(half)))).toContain("run by its operator, the data controller");
     }
+  });
+
+  it("marks a missing contact address even when the operator is named", () => {
+    const named = text(page(by({ name: "Example AB" })));
+    expect(named).toContain("PermitNav is run by Example AB");
+    expect(named).toContain("No contact address has been set on this server yet.");
+    expect(words).not.toContain("No contact address has been set");
+  });
+
+  it("points to the operator's own general policy when they state one, and says which applies here", () => {
+    expect(words).not.toContain("general privacy policy"); // none stated: nothing said of one
+    const both = page(by({ name: "Example AB", contact: "privacy@example.org", policy: "https://example.org/privacy/" }));
+    expect(both).toContain('<a href="https://example.org/privacy/" rel="noopener noreferrer">example.org/privacy/</a>');
+    expect(text(both)).toContain("where the two differ about PermitNav, this page applies");
+    for (const odd of ["javascript:alert(1)", "http://example.org/privacy", "see our site"]) {
+      const made = page(by({ name: "Example AB", policy: odd }));
+      expect(made).not.toContain("general privacy policy");
+      expect(made).not.toContain(`href="${odd}`);
+    }
+  });
+
+  it("says why the data is used and on what legal basis", () => {
+    expect(words).toContain("(GDPR Article 6(1)(b))");
+    expect(words).toContain("our legitimate interest in running a reliable and safe service (Article 6(1)(f))");
+    expect(words).toContain("You can object to this use");
+    expect(words).toContain("It makes no decisions about you");
+  });
+
+  it("tells training, retention by the providers and its own storage apart", () => {
+    expect(words).toContain("Training. We do not allow your questions or answers to be used to train AI models");
+    expect(words).toContain("set to refuse every provider that trains on what it is sent");
+    expect(words).toContain("Retention by the providers. This is separate from training, and it can happen");
+    expect(words).toContain("We rely on these companies' own statements and cannot check them ourselves");
+    expect(words).toContain("Storage by PermitNav. Separate from both: we keep your conversations ourselves");
+    // A guarantee about what happens downstream is not ours to give.
+    expect(words).not.toMatch(/(is|are|will) never (be )?(used|kept|stored|retained)/i);
+    expect(words).not.toMatch(/guarantee(s|d)? that/i);
+  });
+
+  it("names the safeguard relied on for each transfer out of the EU", () => {
+    expect(words).toContain("the EU's standard contractual clauses, which are part of OpenRouter's terms");
+    expect(words).toContain("Google's certification under the EU–US Data Privacy Framework");
   });
 
   it("does not report as missing what it has not been told yet, or could not be told", () => {
@@ -53,6 +95,7 @@ describe("the privacy notice", () => {
     for (const said of [
       "OpenRouter",
       "Anthropic's Claude",
+      "the question, the earlier questions, the answer and the passages are sent to a second model",
       "Google's Gemini",
       "outside the EU, including in the United States",
       "Google Cloud Identity Platform",
@@ -61,7 +104,8 @@ describe("the privacy notice", () => {
       "Langfuse",
       "which passages of law and web pages were found for it",
       'your click on "Helpful?". No question or answer text',
-      "Nobody else receives your data",
+      "stored in the EU, in Ireland",
+      "Nobody else receives your data, unless a law obliges us",
     ]) {
       expect(words).toContain(said);
     }
@@ -73,30 +117,69 @@ describe("the privacy notice", () => {
     expect(words).not.toMatch(/all processing (takes place|is) in the EU/i);
     expect(words).not.toMatch(/never leaves? the EU/i);
     expect(words).not.toMatch(/we (do not|don't) (keep|store) (anything|your (questions|conversations))/i);
-    // Nothing writes a record of the operator's readings yet: the notice must not say one is kept.
-    expect(words).not.toMatch(/reading is recorded|record(ed)? of (each|every|such) reading/i);
+    // Nothing limits or records the operator's readings yet: the notice says so, and must not
+    // say that a record is kept.
+    expect(words).toContain("does not yet limit these readings by purpose or keep an automatic record of each one");
+    expect(words).not.toMatch(/(reading|access) is (recorded|logged|audited)|every (reading|access) is/i);
+    // What Langfuse's 30 days are: how long the records can be viewed, not when they go.
+    expect(words).toContain("Langfuse does not delete them after that");
+    expect(words).not.toMatch(/(deleted|removed|gone) after 30 days/i);
+    // The logs have no removal time: the notice says that, not a number.
+    expect(words).toContain("not yet removed after a fixed time");
     // The server's log holds more than an address: the browser's description of itself too.
     expect(words).toContain("what your browser says about itself");
   });
 
   it("says what is kept, for how long, and what deleting does and does not do", () => {
     expect(words).toContain("Conversations are kept until you delete them");
-    expect(words).toContain("kept for 30 days and can be recovered for 7 days after that");
-    expect(words).toContain("remains in backups for up to about 40 days");
+    // Everything a stored conversation and an account hold, not a selection.
+    for (const held of [
+      "with its time",
+      "a title made from your first question",
+      "a rewording of it",
+      "a short summary of what you said about your situation",
+      "when the account was made",
+    ]) {
+      expect(words).toContain(held);
+    }
+    expect(words).toContain("removed 30 days after it is made and can still be recovered for 7 days after that");
+    expect(words).toContain("remains in backups for about 40 days");
+    expect(words).toContain("conversations deleted after that backup was made would come back with it");
+    expect(words).toContain("is not built yet");
     expect(words).toContain("What stays is that it was deleted (an identifier and the time, with no content)");
-    expect(words).toContain("Nothing you type is stored on our server"); // with an access token
-    expect(words).toContain("The operator can also read a stored conversation");
+    // With an access token nothing typed is kept, but for a report the person saves.
+    expect(words).toContain("our server keeps nothing you type, unless you save an answer for review");
+    expect(words).toContain("Nothing you type is stored on our server, unless you save an answer for review");
+    expect(words).toContain("stored without your account or your address");
+    expect(words).toContain("someone who can read both could connect the two");
+    expect(words).not.toContain("anything else that ties them to you");
+    expect(words).toContain("the one exception is what the operator asks from their own maintainer account or token");
+    expect(words).toContain("The operator can also read a stored conversation, and does so only for one of these reasons");
+    expect(words).toContain("Conversations are not browsed as a routine");
+    expect(words).toContain("that would need your agreement first");
     expect(words).toContain("derived from your email address"); // in the browser's own storage
   });
 
   it("says nothing is kept on the server where the server keeps no conversations", () => {
     const off = text(page(by({ name: "Example AB" }, false)));
-    expect(off).toContain("Our server keeps nothing you type: a conversation is kept in your own browser.");
+    expect(off).toContain(
+      "Our server keeps nothing you type, unless you save an answer for review: a conversation is kept in your own browser.",
+    );
+    expect(off).not.toContain("could connect the two"); // no stored conversation to match
     expect(off).toContain("with an account or with an access token");
-    for (const untrue of ["saved on our server", "Conversations are kept until you delete them", "The operator can also read", "When you delete a conversation"]) {
+    expect(off).toContain("on this server there is none: your conversations are not kept by us");
+    for (const untrue of [
+      "saved on our server",
+      "Conversations are kept until you delete them",
+      "The operator can also read",
+      "When you delete a conversation",
+      "we keep your conversations ourselves",
+      "keeping your conversations so that you can come back",
+      "would come back with it",
+    ]) {
       expect(off).not.toContain(untrue);
     }
-    expect(off).toContain("Each backup is kept for 30 days"); // the account itself is in them
+    expect(off).toContain("Each backup is removed 30 days after it is made"); // the account itself is in them
     // Not told yet: described as kept, which tells a person more, never less.
     expect(text(page("loading"))).toContain("saved on our server in Sweden");
   });

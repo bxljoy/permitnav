@@ -2,7 +2,8 @@
 // it and what they can do about it. Every statement here describes what the system does
 // (docs/DESIGN.md, "The privacy notice"); when the system changes, this page changes with
 // it, and UPDATED with it. Who runs the site and how to reach them come from the server
-// (OPERATOR_NAME, OPERATOR_CONTACT): they are the operator's to state, not the code's.
+// (OPERATOR_NAME, OPERATOR_CONTACT, OPERATOR_POLICY): they are the operator's to state, not
+// the code's.
 import { useEffect, useState } from "react";
 import { authConfig, type Operator } from "./api";
 
@@ -33,6 +34,9 @@ export function Privacy({ told }: { told: Told }) {
   const name = known?.operator?.name?.trim() || undefined;
   const contact = known?.operator?.contact?.trim() || undefined;
   const reach = contact ? <Contact contact={contact} /> : "the operator";
+  // The operator's own general policy, if they have one: shown only as an https link.
+  const said = known?.operator?.policy?.trim() ?? "";
+  const policy = /^https:\/\/\S+$/.test(said) ? said : undefined;
   // Whether signed-in people's conversations are kept on this server. Not known (still
   // loading, or unreachable): described as kept, the case that tells a person more.
   const kept = known ? known.conversations : true;
@@ -59,12 +63,23 @@ export function Privacy({ told }: { told: Told }) {
           <p className="notice-gap">Who runs this site could not be loaded just now. Reload the page to see it.</p>
         ) : name || contact ? (
           <p>
-            PermitNav is run by {name ?? "its operator"}, who decides how your data is used here (the data controller).
+            PermitNav is run by {name ?? "its operator"}, the data controller for everything this page describes.
             {contact && <> For anything on this page, write to {reach}.</>}
+            {policy && (
+              <>
+                {" "}
+                The operator also has a general privacy policy at{" "}
+                <a href={policy} rel="noopener noreferrer">
+                  {policy.replace("https://", "")}
+                </a>
+                . This page describes PermitNav; where the two differ about PermitNav, this page applies.
+              </>
+            )}
           </p>
         ) : (
           <p className="notice-gap">The operator's name and contact address have not been set on this server yet.</p>
         )}
+        {known && name && !contact && <p className="notice-gap">No contact address has been set on this server yet.</p>}
 
         <h2>In short</h2>
         <ul>
@@ -72,11 +87,21 @@ export function Privacy({ told }: { told: Told }) {
           {kept ? (
             <>
               <li>With an account, your conversations are saved on our server in Sweden until you delete them.</li>
-              <li>Without an account (with an access token), our server keeps nothing you type.</li>
+              <li>
+                Without an account (with an access token), our server keeps nothing you type, unless you save an
+                answer for review.
+              </li>
             </>
           ) : (
-            <li>Our server keeps nothing you type: a conversation is kept in your own browser.</li>
+            <li>
+              Our server keeps nothing you type, unless you save an answer for review: a conversation is kept in your
+              own browser.
+            </li>
           )}
+          <li>
+            We do not allow your questions or answers to be used to train AI models. The providers that answer can keep
+            them for a limited time to detect abuse.
+          </li>
           <li>We do not sell your data, show advertising or use trackers.</li>
           <li>
             Do not type names, personal identity numbers, case numbers or details of your health: the answer does not
@@ -84,11 +109,34 @@ export function Privacy({ told }: { told: Told }) {
           </li>
         </ul>
 
+        <h2>Why we use your data, and on what legal basis</h2>
+        <ul>
+          <li>
+            <strong>To give you the service you asked for:</strong> signing you in, answering your questions
+            {kept ? ", and keeping your conversations so that you can come back to them" : ""}. The basis is our
+            agreement with you to provide the service (GDPR Article 6(1)(b)).
+          </li>
+          <li>
+            <strong>To keep the service working, safe and honest:</strong> checking each answer automatically against
+            its sources and looking into answers that went wrong, technical records of how the service performs, limits
+            on use, server logs, and backups. The basis is our legitimate interest in running a reliable and safe
+            service (Article 6(1)(f)). You can object to this use: see "Your rights".
+          </li>
+          <li>
+            <strong>To improve answers from what you choose to tell us:</strong> your click on "Helpful?" and anything
+            you save for review. The basis is the same legitimate interest; nothing is sent unless you press the button.
+          </li>
+        </ul>
+        <p>
+          PermitNav does not ask for sensitive details such as your health, and does not need them. It makes no
+          decisions about you: it answers questions.
+        </p>
+
         <h2>What we keep when you have an account</h2>
         <ul>
           <li>
-            <strong>Your account:</strong> your email address, the identifier the sign-in service gives you, and when
-            you last signed in. We never see or keep a password.
+            <strong>Your account:</strong> your email address, the identifier the sign-in service gives you, when the
+            account was made and when you last signed in. We never see or keep a password.
           </li>
           <li>
             <strong>Your signed-in browser:</strong> a cookie that scripts on the page cannot read. Our server keeps
@@ -96,7 +144,9 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           {kept && (
             <li>
-              <strong>Your conversations:</strong> each question and answer, the date you asked about, the passages of
+              <strong>Your conversations:</strong> each question and answer with its time, a title made from your
+              first question, the date you asked about, how the question was understood in order to find the right
+              rules (a rewording of it, and a short summary of what you said about your situation), the passages of
               law and web pages the answer was built from, the result of an automatic check of the answer against
               those passages (with its reasons), and your click on "Helpful?" if you make one.
             </li>
@@ -113,16 +163,19 @@ export function Privacy({ told }: { told: Told }) {
 
         <h2>{kept ? "What we keep when you use an access token" : "Your conversations"}</h2>
         <p>
-          {kept ? "Nothing you type is stored on our server. The" : "Nothing you type is stored on our server, with an account or with an access token. The"}{" "}
-          conversation is kept in your browser's own storage on your device, and "Delete conversation" or "Sign out"
-          removes it. Your questions are still sent to the AI model providers below to be answered.
+          {kept ? "Nothing you type is stored on our server" : "Nothing you type is stored on our server, with an account or with an access token"}
+          , unless you save an answer for review (the next section). The conversation is kept in your browser's own
+          storage on your device, and "Delete conversation" or "Sign out" removes it. Your questions are still sent to
+          the AI model providers below to be answered.
         </p>
 
         <h2>If you report a problem with an answer</h2>
         <p>
           Only when you press "Save for review": the question and answer as you edited them and your comment are stored
-          for the operator to read. They are stored without your account or anything else that ties them to you, and
-          you can withdraw them from the same browser.
+          for the operator to read, with the kind of answer it was, the date asked about, which passages were cited and
+          the day. They are stored without your account or your address, and you can withdraw them from the same
+          browser.
+          {kept && " Their text can be the same as a conversation saved in your account, so someone who can read both could connect the two."}
         </p>
 
         <h2>Who receives what you type</h2>
@@ -130,39 +183,72 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>AI model providers, through OpenRouter</strong> (a company in the United States). To write an
             answer, your question, the earlier questions of the same conversation and passages of legal text are sent
-            to an AI model (at present Anthropic's Claude). To check the answer, the question, the answer and the
-            passages are sent to a second model (at present Google's Gemini). They do not receive your email address or
-            anything about your account. This processing takes place outside the EU, including in the United States.
-            Our account is set not to allow your content to be used to train models. Providers can keep content for a
-            limited time to detect abuse: according to OpenRouter's documentation, Google can keep prompts its safety
-            systems flag for up to 90 days. This is not "zero retention".
+            to an AI model (at present Anthropic's Claude). To check the answer, the question, the earlier questions, the
+            answer and the passages are sent to a second model (at present Google's Gemini). They do not receive your email address or
+            anything about your account. This processing takes place outside the EU, including in the United States;
+            the safeguard we rely on for the transfer is the EU's standard contractual clauses, which are part of
+            OpenRouter's terms. Three things are worth telling apart:
+            <ul>
+              <li>
+                <strong>Training.</strong> We do not allow your questions or answers to be used to train AI models. Our
+                OpenRouter account is set to refuse every provider that trains on what it is sent, and OpenRouter
+                states that it then does not route to such providers. Our server sends nothing with a request that
+                would loosen that setting.
+              </li>
+              <li>
+                <strong>Retention by the providers.</strong> This is separate from training, and it can happen.
+                Providers can keep what they are sent for a limited time to detect abuse: according to OpenRouter's
+                documentation, Google does not keep prompts by default but can keep ones its safety systems flag for up
+                to 90 days. OpenRouter states that it does not store questions or answers itself unless an account opts
+                into its logging, which ours has not, except where the law requires it or to deal with misuse. We rely
+                on these companies' own statements and cannot check them ourselves. This is not "zero retention".
+              </li>
+              <li>
+                <strong>Storage by PermitNav.</strong>{" "}
+                {kept
+                  ? "Separate from both: we keep your conversations ourselves, on our own server in Sweden, so that your account has its history. See \"What we keep when you have an account\"."
+                  : "Separate from both, and on this server there is none: your conversations are not kept by us."}
+              </li>
+            </ul>
           </li>
           <li>
             <strong>Google, for signing in</strong> (Google Cloud Identity Platform). It receives your email address,
             sends the sign-in email, and records sign-ins with the internet address they came from. Google states that
-            this service processes data in the United States.
+            this service processes data in the United States; the safeguard we rely on for the transfer is Google's
+            certification under the EU–US Data Privacy Framework.
           </li>
           <li>
             <strong>Google Cloud, for hosting.</strong> The server and its database are in Stockholm. Backups are kept
             in Google Cloud storage within the EU.
           </li>
           <li>
-            <strong>Langfuse, for technical records</strong> (in the EU). For each question: timings, which models were
+            <strong>Langfuse, for technical records</strong> (stored in the EU, in Ireland). For each question: timings, which models were
             used, sizes and cost, which passages of law and web pages were found for it (their identifiers, which show
             what a question was about), what kind of answer it was, the result of the automatic check, a made-up label
             that groups the questions of one conversation, and your click on "Helpful?". No question or answer text,
-            and no email address. These records can be viewed for 30 days.
+            and no email address; the one exception is what the operator asks from their own maintainer account or
+            token, which is recorded in full. On our plan we can view these records for 30 days. Langfuse does not
+            delete them after that, and we do not remove them ourselves yet.
           </li>
         </ul>
-        <p>Nobody else receives your data.</p>
+        <p>Nobody else receives your data, unless a law obliges us to hand something over.</p>
 
         {kept && (
           <>
             <h2>Who can read your conversations</h2>
             <p>
-              You, when you are signed in. The operator can also read a stored conversation, and does so to look into
-              a problem with an answer, for example one the automatic check flagged. A real question is turned into a
-              test question only after it has been rewritten so that it cannot identify anyone.
+              You, when you are signed in. The operator can also read a stored conversation, and does so only for one
+              of these reasons: to look into a problem with an answer that you tell us about or that the automatic
+              check flagged, to find the cause of a technical fault, or to investigate misuse or a security problem.
+            </p>
+            <p>
+              Conversations are not browsed as a routine, and none are picked out for a person to review for quality:
+              that would need your agreement first. A real question is turned into a test question only after it has
+              been rewritten so that it cannot identify anyone.
+            </p>
+            <p>
+              Today this is a rule the operator follows, not one the software enforces: the site does not yet limit
+              these readings by purpose or keep an automatic record of each one.
             </p>
           </>
         )}
@@ -171,7 +257,8 @@ export function Privacy({ told }: { told: Told }) {
         <p>
           Our web server records, for each request, the internet address it came from, its path, the time, and what
           your browser says about itself (such as its type and language). It never records what you typed or were
-          answered. The addresses of sign-in links are left out of these logs.
+          answered. The addresses of sign-in links are left out of these logs. The logs stay on the server and are not
+          yet removed after a fixed time.
         </p>
 
         <h2>Deleting, and backups</h2>
@@ -184,12 +271,21 @@ export function Privacy({ told }: { told: Told }) {
           </p>
         )}
         <p>
-          A backup of the database is made every night. Each backup is kept for 30 days and can be recovered for 7 days
-          after that{kept ? ", so a deleted conversation remains in backups for up to about 40 days before it is gone for good" : ""}.
+          A backup of the database is made every night and stored within the EU. Each backup is removed 30 days after
+          it is made and can still be recovered for 7 days after that. Google carries out the removal on its own
+          schedule, without a guaranteed time
+          {kept ? ", so a deleted conversation remains in backups for about 40 days before it is gone for good" : ", so a backup is gone for good after about 40 days"}.
         </p>
+        {kept && (
+          <p>
+            One limit to know about: if the database ever had to be restored from a backup, conversations deleted
+            after that backup was made would come back with it. The safeguard against this, a list of deletions kept
+            outside the database and applied again after a restore, is not built yet.
+          </p>
+        )}
         <p>
           To delete your account with everything in it, or to get a copy of what we hold about you, write to {reach}.
-          Doing both yourself from this site is being built.
+          The site cannot do either for you yet.
         </p>
 
         <h2>Cookies and your browser's storage</h2>
@@ -204,9 +300,9 @@ export function Privacy({ told }: { told: Told }) {
 
         <h2>Your rights</h2>
         <p>
-          Under EU data protection law you can ask for a copy of your data, have it corrected or deleted, object to or
-          restrict its use, and take it with you. Write to {reach}. You can also complain to the Swedish Authority for
-          Privacy Protection (Integritetsskyddsmyndigheten, imy.se).
+          Under EU data protection law (the GDPR) you can ask for a copy of your data, have it corrected or deleted,
+          object to or restrict its use, and take it with you in a form another service can read. Write to {reach}.
+          You can also complain to the Swedish Authority for Privacy Protection (Integritetsskyddsmyndigheten, imy.se).
         </p>
 
         <h2>Terms of use</h2>

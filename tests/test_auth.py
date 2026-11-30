@@ -756,8 +756,12 @@ def test_the_server_says_who_runs_it_once_that_is_set(monkeypatch: pytest.Monkey
             "operator": said,
         }  # no token needed
     monkeypatch.setenv("OPERATOR_CONTACT", " ")
+    monkeypatch.setenv("OPERATOR_POLICY", "https://example.org/privacy")
     with TestClient(create_app(FakeService(), token=TOKEN), base_url=SITE) as c:
-        assert c.get("/auth/config").json()["operator"] == {"name": "Example AB"}
+        assert c.get("/auth/config").json()["operator"] == {
+            "name": "Example AB",
+            "policy": "https://example.org/privacy",
+        }
 
 
 def test_with_accounts_off_the_api_is_what_it_was() -> None:
