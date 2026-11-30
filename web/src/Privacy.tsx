@@ -348,7 +348,8 @@ export function Privacy({ told }: { told: Told }) {
             made. So that it does not stay, each deletion of a conversation or an account is also written to a list
             kept outside the database: an identifier and a time, with no content and no address. Each time the service
             starts, it removes from the database everything on that list, and until it has done so nobody's account is
-            served. A deletion you make here is written to the list right after it is made, and one that the service
+            served. If the list cannot be reached, cannot be read in full, or a part of it is missing, no account is
+            served until that is resolved. A deletion you make here is written to the list right after it is made, and one that the service
             or the operator completes, within ten minutes; if writing fails, it is tried again every ten minutes. What
             the list does not cover: a deletion that had not reached it when the database was lost, or that was asked
             for and had not finished, would come back with the backup; and so would a saved answer you withdrew, which

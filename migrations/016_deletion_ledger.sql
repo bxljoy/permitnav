@@ -14,3 +14,8 @@ CREATE TABLE ledger_object (
   name        text        PRIMARY KEY,
   applied_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- Why an object counts as taken in without having been read whole: the operator looked at
+-- an object that could not be read, or at the gap a missing one left, and decided
+-- (`permitnav deletions accept`). NULL: written or applied in the ordinary way.
+ALTER TABLE ledger_object ADD COLUMN note text;

@@ -24,6 +24,16 @@ disk, and the notice does not claim the safeguard for it). Unset: there is no li
 service says so when it starts, and a restore brings back what was deleted after the
 backup.
 
+The list can be checked, and is. Each object begins with a line naming the object written
+before it, so the objects form a chain. When the list is applied, every object new to the
+database must be readable in full and must lead back, through objects that are there, to
+one the database already knows: an object that cannot be read, or a link that points at an
+object that is not there, means the list may be short of a deletion. What can be read is
+still applied (a list of deletions only ever adds), but the result is "not verified", and
+the service serves no account until the operator has looked and said what to do
+(`permitnav deletions accept`). What the chain cannot show is the loss of its newest end:
+objects nobody refers to yet.
+
 An entry must outlive every backup that could hold what it names. The bucket removes each
 object 30 days after it was made, backups and entries alike, with no promise of the order,
 and keeps removed ones recoverable a while longer. So a deletion is written again every
@@ -57,6 +67,7 @@ from permitnav import account, db
 
 log = logging.getLogger("permitnav.ledger")
 
+FORMAT = 1  # of an object: a first line naming the one before it, then one line a deletion
 BATCH = 5000  # records in one object
 REFRESH_DAYS = 20  # a deletion is written to the list again this often...
 COVER_DAYS = 45  # ...until it is this old: past any backup that could hold what it names
@@ -223,7 +234,22 @@ class Replayed:
     listed: int  # how many deletions they hold
     conversations: int  # how many of those were still in the database, and were removed
     accounts: int
-    skipped: int = 0  # entries this version could not read (left for one that can)
+    unreadable: tuple[str, ...] = ()  # objects with something in them that could not be read
+    missing: tuple[str, ...] = ()  # objects the chain names that are not there
+
+    @property
+    def verified(self) -> bool:
+        """Everything new was read in full and leads back to what the database knows."""
+        return not self.unreadable and not self.missing
+
+
+@dataclass(frozen=True)
+class _Read:
+    names: list[str]  # objects new to this database
+    listed: dict[tuple[str, uuid.UUID], datetime]
+    whole: list[str]  # of them, those read in full
+    unreadable: tuple[str, ...]
+    missing: tuple[str, ...]
 
 
 class Ledger:
@@ -259,7 +285,12 @@ class Ledger:
                 ).fetchall()
                 if not rows:
                     return written
-                lines = [
+                last = conn.execute(
+                    "SELECT name FROM ledger_object WHERE note IS NULL"
+                    " ORDER BY applied_at DESC, name DESC LIMIT 1"
+                ).fetchone()
+                lines = [json.dumps({"ledger": FORMAT, "previous": last[0] if last else None})]
+                lines += [
                     json.dumps({"kind": kind, "id": str(one), "deleted_at": at.isoformat()})
                     for kind, one, at in rows
                 ]
@@ -279,26 +310,38 @@ class Ledger:
             if len(rows) < BATCH:
                 return written
 
-    def replay(self) -> Replayed:
-        """Remove from the database whatever the list says was deleted, and note it as
-        deleted there too. Only the objects this database has not taken in are read. One
-        transaction: everything they list, or nothing.
-
-        An entry this version cannot read (a kind from a later one, a line that is not
-        what it should be) is counted and left: the entries that can be read are applied
-        all the same, because a list of deletions only ever adds, and its object is read
-        again at the next start."""
+    def _read(self) -> _Read:
+        """The objects of the list that are new to this database, what they say was
+        deleted, and whether they could be read in full and hang together."""
         with self._connect() as conn:
             known = {row[0] for row in conn.execute("SELECT name FROM ledger_object").fetchall()}
-        names = [name for name in self._store.names() if name not in known]
+        present = self._store.names()
+        names = [name for name in present if name not in known]
         listed: dict[tuple[str, uuid.UUID], datetime] = {}
-        whole: list[str] = []  # objects read without anything left over
-        skipped = 0
+        whole: list[str] = []
+        unreadable: list[str] = []
+        missing: set[str] = set()
         for name in names:
-            before = skipped
-            for line in self._store.get(name).decode(errors="replace").splitlines():
-                if not line.strip():
-                    continue
+            lines = [
+                line
+                for line in self._store.get(name).decode(errors="replace").splitlines()
+                if line.strip()
+            ]
+            good = linked = True
+            try:  # the first line: which object was written before this one
+                head = json.loads(lines[0])
+                if head["ledger"] != FORMAT:
+                    raise ValueError(head["ledger"])
+                previous = head["previous"]
+                if previous is not None and not isinstance(previous, str):
+                    raise TypeError(previous)
+                if previous and previous not in known and previous not in present:
+                    missing.add(previous)
+                    linked = False
+            except (ValueError, KeyError, TypeError, IndexError):
+                good = False
+                lines = [""] + lines  # no first line to trust: every line is tried as an entry
+            for line in lines[1:]:
                 try:
                     entry = json.loads(line)
                     kind, one = entry["kind"], uuid.UUID(entry["id"])
@@ -306,16 +349,37 @@ class Ledger:
                     if kind not in ("conversation", "user"):
                         raise ValueError(kind)
                 except (ValueError, KeyError, TypeError):
-                    skipped += 1
+                    good = False
                     continue
                 listed[(kind, one)] = at
-            if skipped == before:
+            if not good:
+                unreadable.append(name)
+            elif linked:
                 whole.append(name)
+            # Read in full but naming an object that is not there: not taken in, so that
+            # the gap is found again each time until it is resolved.
+        return _Read(names, listed, whole, tuple(unreadable), tuple(sorted(missing)))
+
+    def inspect(self) -> Replayed:
+        """What `replay` would find, without changing anything."""
+        read = self._read()
+        return Replayed(len(read.names), len(read.listed), 0, 0, read.unreadable, read.missing)
+
+    def replay(self) -> Replayed:
+        """Remove from the database whatever the list says was deleted, and note it as
+        deleted there too. Only the objects this database has not taken in are read. One
+        transaction: everything they list, or nothing.
+
+        What can be read is applied even when something cannot be, or an object is
+        missing: a list of deletions only ever adds. But the result then says so
+        (`verified` is False), an object not read in full is read again next time, and
+        whoever called decides what may be served meanwhile."""
+        read = self._read()
         conversations = accounts = 0
         with self._connect() as conn, conn.transaction():
             # Conversations before accounts, so that each is counted as what it was (an
             # account takes its conversations with it).
-            for (kind, one), at in sorted(listed.items(), key=lambda entry: entry[0][0]):
+            for (kind, one), at in sorted(read.listed.items(), key=lambda entry: entry[0][0]):
                 if kind == "user":
                     removed = account.remove(conn, one) is not None
                     accounts += removed
@@ -334,11 +398,38 @@ class Ledger:
                     " ON CONFLICT (kind, id) DO UPDATE SET ledgered_at = NULL WHERE %(removed)s",
                     {"kind": kind, "id": one, "at": at, "removed": removed},
                 )
-            for name in whole:
+            for name in read.whole:
                 conn.execute(
                     "INSERT INTO ledger_object (name) VALUES (%s) ON CONFLICT DO NOTHING", (name,)
                 )
-        return Replayed(len(names), len(listed), conversations, accounts, skipped)
+        return Replayed(
+            len(read.names),
+            len(read.listed),
+            conversations,
+            accounts,
+            read.unreadable,
+            read.missing,
+        )
+
+    def accept(self, name: str, note: str) -> None:
+        """The operator's decision about one object: one that cannot be read is not to be
+        read again, or one that is missing is to be taken as known. Kept with its reason.
+        After this the list can be verified again; what that object held, if anything, is
+        the operator's to have dealt with."""
+        note = " ".join(note.split())
+        if len(note) < 12:
+            raise LedgerError("say why, in words: the decision is kept with its reason")
+        with self._connect() as conn, conn.transaction():
+            conn.execute(
+                "INSERT INTO ledger_object (name, note) VALUES (%s, %s)"
+                " ON CONFLICT (name) DO UPDATE SET note = EXCLUDED.note",
+                (name.strip(), note),
+            )
+
+    def used(self) -> bool:
+        """Whether this database has ever kept or applied a list."""
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM ledger_object LIMIT 1").fetchone() is not None
 
     def waiting(self) -> int:
         """How many deletions are not on the list yet."""
@@ -361,6 +452,15 @@ def store_from(where: str) -> Store:
     raise RuntimeError(f"DELETION_LEDGER must be gs://bucket/prefix or a directory: {where!r}")
 
 
+OFF = "off"  # DELETION_LEDGER=off: no list, said on purpose (unset is not saying)
+
+
+def switched_off() -> bool:
+    return os.environ.get("DELETION_LEDGER", "").strip().lower() == OFF
+
+
 def from_environment(connect: Callable[[], psycopg.Connection] | None = None) -> Ledger | None:
     where = os.environ.get("DELETION_LEDGER", "").strip()
-    return Ledger(store_from(where), connect) if where else None
+    if not where or switched_off():
+        return None
+    return Ledger(store_from(where), connect)

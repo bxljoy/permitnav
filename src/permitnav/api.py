@@ -362,6 +362,14 @@ def _first_part(error: Exception) -> str:
     return str(error).split(":", 1)[0][:80]
 
 
+def _has_kept_a_list(connect: Callable[[], Any]) -> bool:
+    try:
+        return ledgers.Ledger(ledgers.Directory("/nonexistent"), connect).used()
+    except Exception as error:  # the database away, or from before the list: not known
+        log.error("whether a deletion list was kept is not known: %s", type(error).__name__)
+        return False
+
+
 def _said(error: BaseException) -> str:
     """What may be logged of a failure of the deletion list: its own fixed wording, or the
     type of anything else."""
@@ -517,17 +525,27 @@ def create_app(
             found.conversations,
             found.accounts,
         )
-        if found.skipped:
-            log.error("the deletion list has %d entries this version cannot read", found.skipped)
+        if not found.verified:
+            # Something on the list could not be read, or part of it is not there: it may
+            # be short of a deletion. Not served on that footing; the operator decides
+            # (`permitnav deletions status`, then `deletions accept`).
+            log.error(
+                "the deletion list could not be verified: %d objects unreadable, %d missing;"
+                " no account is served until it is",
+                len(found.unreadable),
+                len(found.missing),
+            )
+            return False
         return True
 
     def until_replayed(stop: threading.Event, every_s: float = 30.0) -> None:
-        """The list could not be read at the start: tried again until it is applied, and
-        signed-in use waits for that."""
+        """The list could not be read or verified at the start: tried again until it is
+        (every half minute at first, then less often), and signed-in use waits for that."""
         while not stop.wait(every_s):
             if replayed():
                 state["replayed"] = True
                 return
+            every_s = min(every_s * 2, FINISH_EVERY_S)
 
     def housekeeping() -> None:
         """What must happen whether or not anybody is using the site: deletions that did
@@ -600,6 +618,14 @@ def create_app(
                 keep(store.judged)
         stop = threading.Event()
         if auth is not None and ledger is None and ours:
+            # A database that has kept a list, started without one (a rebuilt server whose
+            # settings were written again without it): not served as if nothing were
+            # missing. Leaving the list behind on purpose is said: DELETION_LEDGER=off.
+            if not ledgers.switched_off() and _has_kept_a_list(auth.accounts.connect):
+                raise RuntimeError(
+                    "this database has kept a list of deletions and DELETION_LEDGER is not set"
+                    " (set it, or DELETION_LEDGER=off to do without)"
+                )
             log.warning(
                 "no deletion list (DELETION_LEDGER): a restore brings back what was deleted"
             )

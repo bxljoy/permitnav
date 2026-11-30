@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from permitnav import db
 from permitnav.answering.answerer import AnswerConfig
@@ -20,6 +21,9 @@ STATUTES = {
     "2005:716": "Utlänningslag",
     "2006:97": "Utlänningsförordning",
 }
+
+if TYPE_CHECKING:
+    from permitnav.ledger import Replayed
 
 
 def _raw_dir() -> Path:
@@ -1264,7 +1268,13 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.action == "log":
         entries = review.log(args.days)
         for e in entries:
-            what = f"answer {e.message_id}" if e.message_id else f"conversation {e.conversation_id}"
+            what = (
+                f"answer {e.message_id}"
+                if e.message_id
+                else f"conversation {e.conversation_id}"
+                if e.conversation_id
+                else "an account"
+            )
             print(
                 f"{e.at:%Y-%m-%d %H:%M}  {e.operator}  {e.purpose or '(none given)'}  "
                 f"{e.command}  {what}  reason: {e.reason}"
@@ -1339,11 +1349,24 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unverified(found: Replayed) -> None:
+    for name in found.unreadable:
+        print(f"NOT VERIFIED: {name} could not be read in full")
+    for name in found.missing:
+        print(f"NOT VERIFIED: {name} is named by the list and is not there")
+    if not found.verified:
+        print("no account is served until this is resolved (see infra/README.md)")
+
+
 def cmd_deletions(args: argparse.Namespace) -> int:
     """The list of deletions kept outside the database (permitnav.ledger; DELETION_LEDGER).
 
-    `status`: how many deletions are not on the list yet.
+    `status`: how many deletions are not on the list yet, and whether the list can be
+    verified: every object new to this database read in full, and none missing.
     `push`: write the ones that are not.
+    `accept <object> --reason <why>`: the operator's decision about an object that cannot
+    be read, or one that is missing, after looking into it: taken as dealt with, so that
+    the list can be verified again and accounts served. Kept with its reason.
     `replay`: remove from the database whatever the list says was deleted. The service
     does this by itself each time it starts; this is for doing it by hand after a restore,
     before the service is started (run `permitnav migrate` first: an older backup does not
@@ -1363,10 +1386,20 @@ def cmd_deletions(args: argparse.Namespace) -> int:
                 f"{found.objects} new objects with {found.listed} deletions; removed again:"
                 f" {found.conversations} conversations, {found.accounts} accounts"
             )
-            if found.skipped:
-                print(f"{found.skipped} entries this version cannot read were left")
+            _unverified(found)
+        elif args.action == "accept":
+            if not args.name or not args.reason:
+                print("deletions accept <object name> --reason <why>")
+                return 2
+            kept.accept(args.name, args.reason)
+            print(f"{args.name} is taken as dealt with; the list is checked again at the next try")
         else:
             print(f"{kept.waiting()} deletions not on the list yet")
+            found = kept.inspect()
+            print(f"{found.objects} objects new to this database, {found.listed} deletions on them")
+            if found.verified:
+                print("the list is verified: all of it was read, and nothing it names is missing")
+            _unverified(found)
     except ledger.LedgerError as error:
         print(f"failed: {error}")
         return 1
@@ -2626,7 +2659,9 @@ def main(argv: list[str] | None = None) -> int:
     dl = sub.add_parser(
         "deletions", help="the list of deletions outside the database: status, push, replay"
     )
-    dl.add_argument("action", choices=["status", "push", "replay"])
+    dl.add_argument("action", choices=["status", "push", "replay", "accept"])
+    dl.add_argument("name", nargs="?", help="accept: the object's name")
+    dl.add_argument("--reason", help="accept: why it is taken as dealt with")
     dl.set_defaults(run=cmd_deletions)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"

@@ -192,6 +192,7 @@ describe("the privacy notice", () => {
     const safe = text(page({ operator: { name: "Example AB" }, conversations: true, replayed: true }));
     expect(safe).toContain("each deletion of a conversation or an account is also written to a list kept outside the database");
     expect(safe).toContain("until it has done so nobody's account is served");
+    expect(safe).toContain("cannot be read in full, or a part of it is missing, no account is served until that is resolved");
     // What it cannot promise is said with it.
     expect(safe).toContain("a deletion that had not reached it when the database was lost");
     expect(safe).toContain("or that was asked for and had not finished");

@@ -121,9 +121,20 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
 - **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
   every deletion of a conversation or an account is also written there, as an id and a time,
   so that a restore does not bring it back. `permitnav deletions status` says how many are
-  not written yet (normally 0). A bucket that does not exist or may not be used stops the
-  API's start. Unset, the API says so at each start and a restore brings back what was
-  deleted after the backup; the privacy notice says which is the case.
+  not written yet (normally 0) and whether the list is verified. A bucket that does not
+  exist or may not be used stops the API's start, and so does starting a database that has
+  kept a list with `DELETION_LEDGER` unset (`DELETION_LEDGER=off` to do without on purpose).
+  Never set, the API says so at each start and a restore brings back what was deleted
+  after the backup; the privacy notice says which is the case.
+  **If accounts answer 503 "signed-in use is paused"**, the list could not be applied or
+  verified: `sudo $C logs api | grep -i "deletion list"` says which. Unreachable mends
+  itself. "could not be verified" needs you: `sudo $C exec api permitnav deletions status`
+  names each object that cannot be read in full or is missing. Look at it
+  (`gcloud storage cat gs://<bucket>/deletions/<name>`, or restore a removed one from the
+  bucket's 7 days of soft delete), make sure what it held is deleted, then
+  `sudo $C exec api permitnav deletions accept <name> --reason "<what you found and did>"`.
+  Accounts are served again at the next try (within ten minutes; `sudo $C restart api` at
+  once).
 - **Daily spend cap:** the site declines questions once a day's model spend reaches
   `DAILY_SPEND_CAP_USD` (default 5, Stockholm days; set it in `.env` to change it, then
   `sudo $C up -d`). It limits what a leaked access token can cost; normal use is a few cents
