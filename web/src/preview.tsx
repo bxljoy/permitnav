@@ -75,7 +75,7 @@ const nothing = async () => {};
 function Preview() {
   const screen = params.get("screen");
   if (screen === "sign-in") {
-    return <SignInScreen config={{ enabled: true, google: params.get("google") !== "0", registration: params.get("closed") ? "closed" : "open" }} message={params.get("message")} onToken={() => {}} />;
+    return <SignInScreen config={{ enabled: true, google: params.get("google") !== "0", registration: params.get("closed") ? "closed" : "open", conversations: params.get("kept") !== "0" }} message={params.get("message")} onToken={() => {}} />;
   }
   if (screen === "finish") return <FinishScreen code="preview-code" onSignedIn={() => {}} onGiveUp={() => {}} />;
   const response = CASES[params.get("case") ?? "answered"] ?? CASES.answered;

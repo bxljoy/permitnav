@@ -923,6 +923,12 @@ def create_app(
         def page() -> FileResponse:
             return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
+        @app.get("/privacy", include_in_schema=False)
+        def privacy_page() -> FileResponse:
+            """The privacy notice and terms: the same page, which shows the notice at this
+            address. Open to everyone, signed in or not."""
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
         icon = os.path.join(web_dir, "favicon.svg")
         if os.path.isfile(icon):
 

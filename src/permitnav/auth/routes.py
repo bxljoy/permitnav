@@ -220,6 +220,19 @@ def _client(request: Request) -> str:
     return forwarded or (request.client.host if request.client else "unknown")
 
 
+def operator() -> dict[str, str]:
+    """Who runs this site and how to reach them, for the privacy notice (OPERATOR_NAME,
+    OPERATOR_CONTACT: an email address or an https address; OPERATOR_POLICY: the https
+    address of their own general privacy policy, if they have one). They are the operator's
+    to state and are public once set; unset, the notice says the first two are missing."""
+    said = {
+        "name": os.environ.get("OPERATOR_NAME", "").strip(),
+        "contact": os.environ.get("OPERATOR_CONTACT", "").strip(),
+        "policy": os.environ.get("OPERATOR_POLICY", "").strip(),
+    }
+    return {key: value for key, value in said.items() if value}
+
+
 def add_routes(
     app: FastAPI, auth: Auth | None, index: str | None = None, conversations: bool = False
 ) -> None:
@@ -229,13 +242,16 @@ def add_routes(
 
     @app.get("/auth/config")
     def config() -> dict[str, Any]:
+        said = operator()
+        about = {"operator": said} if said else {}
         if auth is None:
-            return {"enabled": False}
+            return {"enabled": False, **about}
         return {
             "enabled": True,
             "google": auth.identity.google,
             "registration": auth.accounts.registration,
             "conversations": conversations,
+            **about,
         }
 
     if auth is None:

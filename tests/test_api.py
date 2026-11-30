@@ -316,6 +316,9 @@ def test_the_built_ui_is_served_and_the_api_still_wins(tmp_path) -> None:
     (tmp_path / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
     with TestClient(create_app(FakeService(), token=TOKEN, web_dir=str(tmp_path))) as c:
         assert "PermitNav" in c.get("/").text
+        notice = c.get("/privacy")  # the privacy notice: the same page, open without a token
+        assert "PermitNav" in notice.text and notice.headers["cache-control"] == "no-cache"
+        assert c.get("/privacy/x").status_code == 404
         assert c.get("/assets/app.js").status_code == 200
         assert c.get("/health").json() == {"status": "ok"}
         assert c.post("/ask", json={"question": "q?"}).status_code == 401  # still protected

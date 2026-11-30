@@ -307,8 +307,16 @@ export async function askStream(
 
 // --- accounts (sign-in with a link by email or with Google; off unless the server says so) ---
 
+/** Who runs the site and how to reach them, as the server states it (for the privacy notice). */
+export interface Operator {
+  name?: string;
+  contact?: string;
+  policy?: string; // their own general privacy policy, if they have one
+}
+
 export interface AuthConfig {
   enabled: boolean;
+  operator?: Operator;
   google?: boolean;
   registration?: "open" | "closed";
   conversations?: boolean; // a signed-in person's conversations are kept on the server
@@ -329,7 +337,7 @@ export async function authConfig(): Promise<AuthConfig> {
   if (!response.ok) throw new ApiError(UNREACHABLE);
   const config = (await response.json().catch(() => null)) as AuthConfig | null;
   if (config === null || typeof config.enabled !== "boolean") throw new ApiError(UNREACHABLE);
-  return config.enabled ? config : { enabled: false };
+  return config.enabled ? config : { enabled: false, ...(config.operator ? { operator: config.operator } : {}) };
 }
 
 export interface Account {
