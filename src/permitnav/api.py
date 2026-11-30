@@ -40,6 +40,7 @@ from pydantic import (
 )
 
 from permitnav import conversations, tracing
+from permitnav import quota as quotas
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
 from permitnav.auth.routes import Auth, add_routes
@@ -53,6 +54,7 @@ from permitnav.feedback import (
     FeedbackRefused,
     quiet_access_log,
 )
+from permitnav.quota import Quota
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
 CREDITS = {
@@ -70,6 +72,11 @@ SPEND_CAP_MESSAGE = "PermitNav has reached its limit for today. Try again tomorr
 NO_CONVERSATION = "no such conversation"
 FULL_CONVERSATION = "This conversation is full. Start a new one to go on."
 CHANGED_CONVERSATION = "This conversation was continued somewhere else. It is shown as it is now."
+# What a person is told at their own limits (the page shows these word for word):
+USER_DAILY_LIMIT = (
+    "You have reached your limit of questions for today. It starts again at midnight, Swedish time."
+)
+TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and ask again."
 TOO_MANY_CONVERSATIONS = (
     "Your account holds as many conversations as it can keep. Delete one to start another."
 )
@@ -203,6 +210,11 @@ class WithdrawIn(BaseModel):
 
 class ClientGone(Exception):
     """A streamed answer's client disconnected: stop before the next stage."""
+
+
+class Unusable(HTTPException):
+    """The model answered and its reply could not be used, even when asked again. The
+    person gets an error; the model calls were made, so the question stays counted."""
 
 
 class SourceRequest(BaseModel):
@@ -389,16 +401,22 @@ def create_app(
     maintainer_token: str | None = None,
     auth: Auth | None = None,
     store: Conversations | None = None,
+    quota: Quota | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
     with a session cookie), from the environment when not given; None while they are
     switched off, and the API is then what it was before accounts existed. `store`: where
     signed-in people's conversations are kept (CONVERSATION_STORE, which needs accounts);
-    None: nobody's are, and a conversation lives in its browser as before."""
+    None: nobody's are, and a conversation lives in its browser as before. `quota`: how
+    much one signed-in person may ask (permitnav.quota); with accounts from the environment
+    it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
+    ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
         auth = auth_from_environment()
+        if auth is not None and quota is None:
+            quota = quotas.from_environment(auth.secret)
     if store is None and conversations.enabled():
         if auth is None:
             raise RuntimeError("CONVERSATION_STORE is set and AUTH_ENABLED is not")
@@ -438,6 +456,17 @@ def create_app(
             from permitnav.service import build_service
 
             state["service"] = build_service()
+        if quota is not None or (ours and auth is not None):
+            # Old counts of questions go at every start, whether or not anybody is limited
+            # now: what was counted while a limit was on must not stay once it is off.
+            try:
+                if quota is not None:
+                    quota.sweep()
+                else:
+                    with quotas.db.connect() as conn:
+                        quotas.sweep(conn)
+            except Exception as error:  # tried again with the first question of a day
+                log.error("old usage not removed: %s", type(error).__name__)
         if store is not None:
             # The live judge's words quote the answer: kept with it, in the store.
             keep = getattr(state["service"], "keep_judgements", None)
@@ -710,6 +739,13 @@ def create_app(
             thread = _thread(request, user)
         except HTTPException as error:
             refused = error
+        # Counted against the person's day before any model is called, and given back if
+        # the service then fails them (permitnav.quota).
+        counted = None  # the day it was counted on
+        if refused is None:
+            refused, counted = _over_limit(user)
+        # A refusal of ours (not their conversation, their own limit): no error of the service.
+        declined = refused is not None and refused.status_code < 500
         # Whose question it is, as a label and never as a person: the maintainer's own, an
         # account made for testing, an account, or the shared access token.
         traffic = (
@@ -774,15 +810,29 @@ def create_app(
                                 type(failure).__name__,
                             )
                     raise refused
-                response = _ask(
-                    request,
-                    as_of,
-                    progress,
-                    tracing.trace_id(current),
-                    describe,
-                    thread,
-                    asked_at,
-                )
+                try:
+                    response = _ask(
+                        request,
+                        as_of,
+                        progress,
+                        tracing.trace_id(current),
+                        describe,
+                        thread,
+                        asked_at,
+                    )
+                except (ClientGone, anyio.BrokenResourceError, anyio.ClosedResourceError):
+                    raise  # the person left while it was being written: it was theirs to use
+                except Unusable:
+                    # The model answered, more than once, and we could not use it: paid for,
+                    # and a question written to break the reply must not be asked for free.
+                    raise
+                except Exception:
+                    if counted is not None and quota is not None and user is not None:
+                        try:  # we failed before an answer was made: not one of their day's
+                            quota.give_back(user.id, counted)
+                        except Exception as failure:
+                            log.error("question not given back: %s", type(failure).__name__)
+                    raise
             except HTTPException as error:
                 if top is not None:
                     # Our own fixed wording (never a provider's message): so a question that
@@ -790,7 +840,9 @@ def create_app(
                     # streamed, where the HTTP status stays 200.
                     tracing.text(top, output={"error": error.status_code, "detail": error.detail})
                     if top.is_recording():
-                        top.set_attribute("langfuse.observation.level", "ERROR")
+                        # A person at their own limit is not something that went wrong.
+                        level = "WARNING" if declined else "ERROR"
+                        top.set_attribute("langfuse.observation.level", level)
                 raise
             except Exception:
                 if top is not None:  # a crash: the same, with the wording the person gets
@@ -872,7 +924,7 @@ def create_app(
         if answer.kind == "failed":  # unreadable, cut off or without an answer, even when re-asked
             # The reason, never the reply's text (it can repeat the question).
             log.error("answer failed: %s", answer.problem or "the reply could not be read")
-            raise HTTPException(status_code=502, detail="the model's reply could not be read")
+            raise Unusable(status_code=502, detail="the model's reply could not be read")
         if answer.other_language:  # shown all the same; counted here (no text, no question)
             log.warning("answer in another language than the question")
         if answer.recovered:  # an ordinary answer; counted so the recovery can be watched
@@ -882,6 +934,23 @@ def create_app(
         if thread is not None and kept is not None:
             response.conversation_id, response.message_id = thread.id, kept
         return response
+
+    def _over_limit(user: User | None) -> tuple[HTTPException | None, date | None]:
+        """Whether a signed-in person may ask now: the refusal when they have asked as much,
+        or as fast, as one may (else None), and the day the question was counted on when
+        it was. An access token is nobody in particular and the maintainer's own account
+        is not limited: neither is counted."""
+        if quota is None or user is None or user.maintainer:
+            return None, None
+        try:
+            taken = quota.take(user.id)
+        except Exception as error:
+            _crashed(error)
+            return HTTPException(status_code=503, detail="try again in a moment"), None
+        if not isinstance(taken, str):
+            return None, taken
+        said = TOO_FAST if taken == "burst" else USER_DAILY_LIMIT
+        return HTTPException(status_code=429, detail=said), None
 
     def _thread(request: AskRequest, user: User | None) -> Thread | None:
         """Where a signed-in person's question is kept (None: nowhere). A conversation that

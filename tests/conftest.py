@@ -85,6 +85,17 @@ def fresh_database_url() -> Iterator[str]:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
+@pytest.fixture
+def corpus(fresh_database_url: str) -> str:
+    """A database of its own with a statute in it: stored citations and sources must name
+    real wordings."""
+    from tests.test_ingest import FIXTURE, ingest
+
+    with psycopg.connect(fresh_database_url) as conn:
+        ingest(conn, FIXTURE, 20)
+    return fresh_database_url
+
+
 @pytest.fixture(autouse=True)
 def _no_answer_settings_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     """AnswerConfig reads ANSWER_REASONING_EFFORT, ANSWER_STRUCTURED and ANSWER_RULING_NOTES:

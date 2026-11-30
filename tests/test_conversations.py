@@ -35,7 +35,6 @@ from permitnav.llm.fake import ScriptedLLM
 from permitnav.online import Online, judge_item
 from tests.test_api import AUTH, TOKEN, FakeService
 from tests.test_auth import ANNA, SECRET, SITE, Provider, id_token, platform
-from tests.test_ingest import FIXTURE, ingest
 from tests.test_online import UNFAITHFUL, finish
 
 pytestmark = pytest.mark.db
@@ -64,14 +63,6 @@ def person(url: str, subject: str = "uid-anna", email: str = ANNA) -> uuid.UUID:
         subject,
         email,
     )[0][0]
-
-
-@pytest.fixture
-def corpus(fresh_database_url: str) -> str:
-    """A database with a statute in it: citations and sources must name real wordings."""
-    with psycopg.connect(fresh_database_url) as conn:
-        ingest(conn, FIXTURE, 20)
-    return fresh_database_url
 
 
 def sources(url: str) -> list[Source]:
@@ -799,7 +790,7 @@ def test_a_question_refused_for_its_conversation_is_traced_and_counted(site: Sit
     assert [t.attributes.get("langfuse.observation.level") for t in tops] == [  # type: ignore[union-attr]
         None,
         None,
-        "ERROR",
+        "WARNING",  # a refusal of ours is not an error of the service
         "ERROR",
     ]
 

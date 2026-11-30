@@ -142,6 +142,11 @@ export function Privacy({ told }: { told: Told }) {
             <strong>Your signed-in browser:</strong> a cookie that scripts on the page cannot read. Our server keeps
             only a fingerprint of it. It ends after a week without use, and after thirty days at most.
           </li>
+          <li>
+            <strong>How much you ask:</strong> the number of questions you ask each day, to keep to the daily limit. It
+            is kept apart from your account, under a key made from your sign-in identifier, so that deleting an account
+            does not start a new count. It says nothing about what you asked and is removed after 35 days.
+          </li>
           {kept && (
             <li>
               <strong>Your conversations:</strong> each question and answer with its time, a title made from your
@@ -313,7 +318,8 @@ export function Privacy({ told }: { told: Told }) {
             use the answers at your own risk.
           </li>
           <li>
-            <strong>Fair use.</strong> The service has daily limits. Do not use it in bulk by automated means, try to
+            <strong>Fair use.</strong> An account can ask a limited number of questions each day, and the service as a
+            whole has a daily limit. Do not use it in bulk by automated means, try to
             get around its limits or security, or use it to harm others. An account used that way can be closed.
           </li>
           <li>

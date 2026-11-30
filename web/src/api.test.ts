@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askBody, askStream, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
+import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -175,6 +175,15 @@ describe("conversations kept in an account", () => {
     expect(messageFor(429, true)).toBe(DAILY_LIMIT);
     vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: error\ndata: {"status":404,"message":"x"}\n\n'])));
     await expect(askStream(SESSION, "q?", null, { kept: true, id: ID, seen: 2 }, () => {})).rejects.toMatchObject({ message: CONVERSATION_GONE, status: 404 });
+  });
+
+  it("tells a person's own limit from the site's, in the server's words when it knows them", async () => {
+    expect(messageFor(429, true, USER_DAILY_LIMIT)).toBe(USER_DAILY_LIMIT);
+    expect(messageFor(429, true, TOO_FAST)).toBe(TOO_FAST);
+    expect(messageFor(429, true, "anything else")).toBe(DAILY_LIMIT);
+    expect(messageFor(429)).toBe(DAILY_LIMIT);
+    vi.stubGlobal("fetch", vi.fn(async () => streamOf([`event: error\ndata: ${JSON.stringify({ status: 429, message: USER_DAILY_LIMIT })}\n\n`])));
+    await expect(askStream(SESSION, "q?", null, { kept: true, id: null, seen: 0 }, () => {})).rejects.toMatchObject({ message: USER_DAILY_LIMIT, status: 429 });
   });
 
   it("tells a refusal the server gave from a reply that never arrived", async () => {
