@@ -216,3 +216,46 @@ export function arrived(stored: Turn[], question: string, before: number): boole
   return stored.length > before && last?.role === "user" && last.text === question.trim();
 }
 
+/** The list under the day each conversation was last used, in the order given (the most
+ * recently used first): today, yesterday, the week before, and everything older. */
+export function grouped(list: ConversationSummary[], now: Date = new Date()): { label: string; items: ConversationSummary[] }[] {
+  // The start of a local day, so many days back: by the calendar, not by 24 hours, which a
+  // day is not when the clocks change.
+  const start = (back: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back).getTime();
+  const labelOf = (at: string): string => {
+    const time = new Date(at).getTime();
+    if (Number.isNaN(time) || time >= start(0)) return "Today"; // unreadable: not hidden under "Older"
+    if (time >= start(1)) return "Yesterday";
+    if (time >= start(7)) return "Last 7 days";
+    return "Older";
+  };
+  const groups: { label: string; items: ConversationSummary[] }[] = [];
+  for (const one of list) {
+    const label = labelOf(one.updated_at);
+    const last = groups.at(-1);
+    if (last?.label === label) last.items.push(one);
+    else groups.push({ label, items: [one] });
+  }
+  return groups;
+}
+
+const STORED_SIDE = "permitnav.side";
+
+/** Whether the person put the list of conversations away, or brought it out, on a wide
+ * screen. A convenience kept in this browser; null: no choice made. */
+export function loadSide(): "open" | "closed" | null {
+  try {
+    const kept = storage()?.getItem(STORED_SIDE);
+    return kept === "open" || kept === "closed" ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSide(side: "open" | "closed"): void {
+  try {
+    storage()?.setItem(STORED_SIDE, side);
+  } catch {
+    // blocked: the choice lasts until the page is reloaded
+  }
+}
