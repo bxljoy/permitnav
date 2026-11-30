@@ -49,6 +49,11 @@ SESSION_MAX_AGE = 30 * 24 * 3600  # the cookie's; the database decides when a se
 PENDING_TTL = 15 * 60
 STATE_TTL = 10 * 60
 CLOSED = "registration is not open yet"
+# While the service is making sure it holds nothing that was deleted (permitnav.ledger).
+PAUSED = (
+    "Signed-in use is paused for a moment while the service finishes starting."
+    " Try again in a few minutes."
+)
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 Email = Annotated[str, StringConstraints(min_length=3, max_length=254, strip_whitespace=True)]
@@ -116,6 +121,10 @@ class Auth:
     per_client: Limiter = field(default_factory=lambda: Limiter(20, 3600))
     per_address: Limiter = field(default_factory=lambda: Limiter(3, 3600))
     sent: Limiter = field(default_factory=lambda: Limiter(200, 3600))
+    # True while nobody's account may be served: after a start, until the list of deletions
+    # kept outside the database has been applied (what a restore brought back must be gone
+    # before anyone can see it). Set by the app; never true where there is no such list.
+    paused: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
         if len(self.secret) < sealed.MIN_SECRET_CHARS:
@@ -127,6 +136,8 @@ class Auth:
 
     def user(self, request: Request) -> User | None:
         """Whose session the request carries, if any."""
+        if self.paused():
+            raise HTTPException(status_code=503, detail=PAUSED)
         try:
             return self.accounts.user_for(request.cookies.get(SESSION))
         except Exception as error:  # the database away: said plainly, logged by type only

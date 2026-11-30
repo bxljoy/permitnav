@@ -5,3 +5,12 @@
 -- NULL: not written there yet; the service's housekeeping writes it.
 ALTER TABLE deletion_record ADD COLUMN ledgered_at timestamptz;
 CREATE INDEX ON deletion_record (deleted_at) WHERE ledgered_at IS NULL;
+
+-- Which objects of the list this database has already taken in (written by it, or applied
+-- to it): the service reads only the others when it starts. A restore brings back the
+-- backup's copy of this table, so exactly the objects written since that backup are read
+-- again, which are the ones that hold what the backup does not know was deleted.
+CREATE TABLE ledger_object (
+  name        text        PRIMARY KEY,
+  applied_at  timestamptz NOT NULL DEFAULT now()
+);

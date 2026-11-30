@@ -190,14 +190,23 @@ describe("the privacy notice", () => {
 
   it("claims the safeguard against a restore only where the server says it has it", () => {
     const safe = text(page({ operator: { name: "Example AB" }, conversations: true, replayed: true }));
-    expect(safe).toContain("each deletion is also written to a list kept outside the database");
-    expect(safe).toContain("it removes from the database everything on that list before it answers anyone");
-    expect(safe).toContain("may not have reached the list"); // what it cannot promise
-    expect(safe).toContain("where it is removed after 30 days, like a backup");
-    expect(safe).not.toContain("would come back with it");
-    for (const without of [words, text(page("loading")), text(page("failed"))]) {
-      expect(without).toContain("is not in use on this server");
-      expect(without).not.toContain("written to a list kept outside the database");
+    expect(safe).toContain("each deletion of a conversation or an account is also written to a list kept outside the database");
+    expect(safe).toContain("until it has done so nobody's account is served");
+    // What it cannot promise is said with it.
+    expect(safe).toContain("a deletion that had not reached it when the database was lost");
+    expect(safe).toContain("or that was asked for and had not finished");
+    expect(safe).toContain("a saved answer you withdrew, which is not on the list");
+    expect(safe).toContain("one that the service or the operator completes, within ten minutes");
+    expect(safe).toContain("kept some weeks longer than any backup that could still hold what was deleted");
+    expect(safe).not.toContain("is not in use on this server");
+    // The server said it has none: the limit, as before.
+    expect(words).toContain("is not in use on this server");
+    expect(words).not.toContain("written to a list kept outside the database");
+    // Not told yet, or could not be told: neither claimed nor denied.
+    for (const unknown of [text(page("loading")), text(page("failed"))]) {
+      expect(unknown).toContain("could not be loaded just now. Reload the page to see it.");
+      expect(unknown).not.toContain("is not in use on this server");
+      expect(unknown).not.toContain("written to a list kept outside the database");
     }
   });
 

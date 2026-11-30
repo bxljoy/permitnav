@@ -1221,6 +1221,15 @@ def cmd_users(args: argparse.Namespace) -> int:
             )
             return 1
     print(f"{gone} account{'s' if gone != 1 else ''} deleted, here and at the sign-in service")
+    from permitnav import ledger
+
+    kept = ledger.from_environment(auth.accounts.connect)
+    if kept is not None:
+        try:
+            kept.push()
+        except Exception as error:  # the service writes it within ten minutes
+            said = str(error) if isinstance(error, ledger.LedgerError) else type(error).__name__
+            print(f"not written to the deletion list yet ({said}); the service will")
     return 0
 
 
@@ -1333,11 +1342,12 @@ def cmd_review(args: argparse.Namespace) -> int:
 def cmd_deletions(args: argparse.Namespace) -> int:
     """The list of deletions kept outside the database (permitnav.ledger; DELETION_LEDGER).
 
-    `status`: how many deletions are not on the list yet, and how many objects it has.
+    `status`: how many deletions are not on the list yet.
     `push`: write the ones that are not.
     `replay`: remove from the database whatever the list says was deleted. The service
     does this by itself each time it starts; this is for doing it by hand after a restore,
-    before the service is started."""
+    before the service is started (run `permitnav migrate` first: an older backup does not
+    have the columns this needs)."""
     from permitnav import ledger
 
     kept = ledger.from_environment()
@@ -1350,13 +1360,18 @@ def cmd_deletions(args: argparse.Namespace) -> int:
         elif args.action == "replay":
             found = kept.replay()
             print(
-                f"{found.listed} deletions on the list ({found.objects} objects); removed again:"
+                f"{found.objects} new objects with {found.listed} deletions; removed again:"
                 f" {found.conversations} conversations, {found.accounts} accounts"
             )
+            if found.skipped:
+                print(f"{found.skipped} entries this version cannot read were left")
         else:
             print(f"{kept.waiting()} deletions not on the list yet")
     except ledger.LedgerError as error:
         print(f"failed: {error}")
+        return 1
+    except Exception as error:  # an older database without the columns, the database away
+        print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
         return 1
     return 0
 

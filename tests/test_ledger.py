@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,10 +21,19 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from permitnav.account import Account
 from permitnav.api import create_app
+from permitnav.auth.routes import PAUSED
 from permitnav.conversations import Conversations
-from permitnav.ledger import Bucket, Directory, Ledger, LedgerError, store_from
+from permitnav.ledger import (
+    COVER_DAYS,
+    REFRESH_DAYS,
+    Bucket,
+    Directory,
+    Ledger,
+    LedgerError,
+    store_from,
+)
 from tests.test_account import machine
-from tests.test_api import TOKEN
+from tests.test_api import AUTH, TOKEN
 from tests.test_auth import ANNA
 from tests.test_conversations import BERIT, FOLLOW_ON, QUESTION, Site, answered, count, person, rows
 
@@ -78,6 +89,23 @@ def ledger(url: str, where: Path) -> Ledger:
     return Ledger(Directory(where), lambda: psycopg.connect(url))
 
 
+class Outside(Directory):
+    """A directory standing in for the bucket: kept where the database's backups do not
+    reach, which a plain directory is not taken to be."""
+
+    external = True
+
+
+def soon(done, seconds: float = 5.0) -> bool:
+    """Wait a little for something done in the background."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if done():
+            return True
+        time.sleep(0.02)
+    return bool(done())
+
+
 def test_every_deletion_reaches_the_list_and_the_list_names_nobody(
     corpus: str, tmp_path: Path
 ) -> None:
@@ -103,6 +131,36 @@ def test_every_deletion_reaches_the_list_and_the_list_names_nobody(
     Conversations(corpus).delete(ids["anna"], ids["second"])
     assert kept.push() == 1 and len(Directory(tmp_path).names()) == 2
     assert (tmp_path / name).read_text(encoding="utf-8") == text
+    # The same batch has the same name: written twice, it is there once.
+    Directory(tmp_path).put(name, text.encode())
+    assert len(Directory(tmp_path).names()) == 2
+
+
+def test_a_deletion_stays_on_the_list_past_every_backup_that_could_hold_it(
+    corpus: str, tmp_path: Path
+) -> None:
+    """The bucket removes an object 30 days after it was made, entries and backups alike
+    and in no promised order. So a deletion is written again while it is young enough for
+    a backup to hold what it names, and no longer."""
+    ids = filled(corpus)
+    kept = ledger(corpus, tmp_path)
+    Conversations(corpus).delete(ids["anna"], ids["first"])
+    assert kept.push() == 1 and kept.push() == 0
+
+    def aged(deleted_days: int, written_days: int) -> None:
+        with psycopg.connect(corpus) as conn:
+            conn.execute(
+                "UPDATE deletion_record SET deleted_at = now() - make_interval(days => %s),"
+                " ledgered_at = now() - make_interval(days => %s)",
+                (deleted_days, written_days),
+            )
+
+    aged(REFRESH_DAYS - 1, REFRESH_DAYS - 1)
+    assert kept.push() == 0  # written recently enough
+    aged(REFRESH_DAYS + 1, REFRESH_DAYS + 1)
+    assert kept.push() == 1 and kept.push() == 0  # written again, in a new object
+    aged(COVER_DAYS + 1, REFRESH_DAYS + 1)
+    assert kept.push() == 0  # older than any backup that could hold it: no longer
 
 
 def test_a_restored_backup_does_not_keep_what_was_deleted_after_it(
@@ -119,18 +177,24 @@ def test_a_restored_backup_does_not_keep_what_was_deleted_after_it(
 
     found = ledger(restored, tmp_path).replay()
 
-    assert (found.objects, found.listed, found.accounts) == (1, 3, 1)
+    assert (found.objects, found.listed, found.accounts, found.skipped) == (1, 3, 1, 0)
+    assert found.conversations == 2  # Anna's one, and Berit's with her account
     assert rows(restored, "SELECT id FROM conversation") == [(ids["second"],)]
     assert rows(restored, "SELECT email FROM app_user") == [(ANNA,)]
     assert count(restored, "message") == 2  # the one conversation Anna kept
-    # It is noted as deleted there too, and as already on the list.
+    # It is noted as deleted there too. And because it was back and had to be removed, it
+    # goes on the list afresh: a backup made while it was back must not outlive its entry.
     assert count(restored, "deletion_record") == 3
-    assert ledger(restored, tmp_path).waiting() == 0
-    # Applied again, and applied to the database that was never restored: nothing to do.
+    assert ledger(restored, tmp_path).waiting() == 3
+    assert ledger(restored, tmp_path).push() == 3
+    assert len(Directory(tmp_path).names()) == 2
+    # Applied again: the objects are known, nothing is read and nothing removed. And the
+    # database that was never restored reads only what it did not write itself.
     again = ledger(restored, tmp_path).replay()
-    assert (again.conversations, again.accounts) == (0, 0)
+    assert (again.objects, again.conversations, again.accounts) == (0, 0, 0)
     untouched = ledger(live, tmp_path).replay()
-    assert (untouched.conversations, untouched.accounts) == (0, 0)
+    assert (untouched.objects, untouched.conversations, untouched.accounts) == (1, 0, 0)
+    assert ledger(live, tmp_path).waiting() == 0  # nothing was back there: nothing to re-list
     assert count(live, "conversation") == 1 and count(live, "app_user") == 1
 
 
@@ -139,7 +203,7 @@ def test_the_service_removes_what_a_restore_brought_back_before_it_serves_anyone
 ) -> None:
     site = Site(corpus)
     machine(site.provider)
-    kept = ledger(corpus, tmp_path)
+    kept = Ledger(Outside(tmp_path), lambda: psycopg.connect(corpus))
     site.app = create_app(site.service, token=TOKEN, auth=site.auth, store=site.store, ledger=kept)
     with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
         for one in (anna, anna, berit):
@@ -150,13 +214,14 @@ def test_the_service_removes_what_a_restore_brought_back_before_it_serves_anyone
             assert anna.get("/auth/config").json()["deletions_replayed"] is True
             mine = [c["id"] for c in anna.get("/conversations").json()["conversations"]]
             assert len(mine) == 2 and Directory(tmp_path).names() == []
-            # Each way of deleting is on the list as soon as it has answered.
+            # Each way of deleting is on the list right after it has answered (written
+            # behind the answer, so that nobody waits for the bucket).
             assert anna.post("/conversations/delete", json={"id": mine[0]}).status_code == 200
-            assert len(Directory(tmp_path).names()) == 1
+            assert soon(lambda: len(Directory(tmp_path).names()) == 1)
             assert anna.post("/conversations/delete-all").json() == {"deleted": 1}
-            assert len(Directory(tmp_path).names()) == 2
+            assert soon(lambda: len(Directory(tmp_path).names()) == 2)
             assert anna.post("/account/delete", json={"confirm": ANNA}).status_code == 200
-            assert len(Directory(tmp_path).names()) == 3 and kept.waiting() == 0
+            assert soon(lambda: len(Directory(tmp_path).names()) == 3 and kept.waiting() == 0)
 
         # The backup is restored and the service is started over it.
         assert count(restored, "conversation") == 3 and count(restored, "app_user") == 2
@@ -175,30 +240,117 @@ def test_the_service_removes_what_a_restore_brought_back_before_it_serves_anyone
             assert [str(c) for (c,) in rows(restored, "SELECT id FROM conversation")] == hers
         assert count(restored, "user_session") == 1  # Berit's own, untouched
     assert "removed what a restore brought back: 2 conversations, 1 accounts" in caplog.text
+    assert "the deletion list was applied: 3 new objects, 3 deletions on them" in caplog.text
     assert ANNA not in caplog.text
+    # A list kept in a plain directory is not claimed as the safeguard.
+    plain = Site(corpus)
+    plain.app = create_app(
+        plain.service,
+        token=TOKEN,
+        auth=plain.auth,
+        store=plain.store,
+        ledger=ledger(corpus, tmp_path),
+    )
+    with plain.browser() as visitor:
+        assert "deletions_replayed" not in visitor.get("/auth/config").json()
 
 
 class Down:
     """A list that cannot be reached, then can."""
 
-    def __init__(self, inner: Directory) -> None:
-        self.inner, self.down = inner, True
+    external = True
+
+    def __init__(self, inner: Directory, status: int | None = None) -> None:
+        self.inner, self.down, self.status = inner, True, status
+
+    def _away(self) -> LedgerError:
+        return LedgerError("the deletion list could not be reached (TimeoutError)", self.status)
 
     def put(self, name: str, body: bytes) -> None:
         if self.down:
-            raise LedgerError("the deletion list could not be reached (TimeoutError)")
+            raise self._away()
         self.inner.put(name, body)
 
     def names(self) -> list[str]:
         if self.down:
-            raise LedgerError("the deletion list could not be reached (TimeoutError)")
+            raise self._away()
         return self.inner.names()
 
     def get(self, name: str) -> bytes:
         return self.inner.get(name)
 
 
-def test_a_list_that_cannot_be_reached_never_stops_a_deletion_or_the_start(
+def test_nobodys_account_is_served_until_the_list_has_been_applied(
+    corpus: str, tmp_path: Path, caplog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backup is restored and the list cannot be read as the service starts. It starts,
+    and goes on answering questions asked with a token; but no account is served, because
+    what was deleted after the backup is back in the database until the list is applied.
+    It is tried again by itself, and then accounts are served, without what was deleted."""
+    site = Site(corpus)
+    machine(site.provider)
+    with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
+        for one in (anna, berit):
+            assert one.post("/ask", json={"question": QUESTION}).status_code == 200
+    with copy_of(corpus) as restored:
+        with site.browser(ANNA) as anna:
+            assert anna.post("/account/delete", json={"confirm": ANNA}).status_code == 200
+        assert ledger(corpus, tmp_path).push() == 2
+
+        again = Site(restored)
+        store = Down(Directory(tmp_path))
+        kept = Ledger(store, lambda: psycopg.connect(restored))
+        retry = threading.Event()
+        real_wait = threading.Event.wait
+
+        def wait(self: threading.Event, timeout: float | None = None) -> bool:
+            # The half-minute between tries, cut short for the test once it says so.
+            if timeout == 30.0:
+                retry.wait(10)
+                return real_wait(self, 0.01)
+            return real_wait(self, timeout)
+
+        monkeypatch.setattr(threading.Event, "wait", wait)
+        again.app = create_app(
+            again.service, token=TOKEN, auth=again.auth, store=again.store, ledger=kept
+        )
+        with again.browser(BERIT) as berit, again.browser() as with_token:
+            assert "the deletion list was not applied" in caplog.text
+            assert count(restored, "app_user") == 2  # Anna is back in the database
+            # No account is served: not hers (were her cookie still valid), not anyone's.
+            for path in ("/me", "/conversations"):
+                paused = berit.get(path)
+                assert (paused.status_code, paused.json()) == (503, {"detail": PAUSED})
+            assert berit.post("/ask", json={"question": QUESTION}).status_code == 503
+            assert berit.post("/account/export").status_code == 503
+            # Answering with a token, which is nobody's account, goes on.
+            assert (
+                with_token.post("/ask", json={"question": QUESTION}, headers=AUTH).status_code
+                == 200
+            )
+            assert with_token.get("/health").status_code == 200
+            # The list can be read again: applied by itself, and accounts are served.
+            store.down = False
+            retry.set()
+            assert soon(lambda: berit.get("/me").status_code == 200)
+            assert rows(restored, "SELECT email FROM app_user") == [(BERIT,)]
+            assert len(berit.get("/conversations").json()["conversations"]) == 1
+
+
+def test_a_list_that_is_refused_or_not_there_stops_the_start(corpus: str, tmp_path: Path) -> None:
+    """A wrong DELETION_LEDGER (no such bucket, no permission) is not mended by waiting:
+    the service does not start claiming a safeguard it does not have."""
+    site = Site(corpus)
+    for status in (401, 403, 404):
+        kept = Ledger(Down(Directory(tmp_path), status), lambda: psycopg.connect(corpus))
+        site.app = create_app(
+            site.service, token=TOKEN, auth=site.auth, store=site.store, ledger=kept
+        )
+        with pytest.raises(RuntimeError, match="DELETION_LEDGER cannot be used"), site.browser():
+            pass
+
+
+def test_a_list_that_cannot_be_reached_never_stops_a_deletion(
     corpus: str, tmp_path: Path, caplog
 ) -> None:
     site = Site(corpus)
@@ -206,34 +358,102 @@ def test_a_list_that_cannot_be_reached_never_stops_a_deletion_or_the_start(
         for _ in range(2):
             assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
     store = Down(Directory(tmp_path))
+    store.down = False
     kept = Ledger(store, lambda: psycopg.connect(corpus))
     site.app = create_app(site.service, token=TOKEN, auth=site.auth, store=site.store, ledger=kept)
-    with site.browser(ANNA) as anna:  # the service starts although the list cannot be read
-        assert "the deletion list was not applied" in caplog.text
+    with site.browser(ANNA) as anna:
+        store.down = True  # the bucket goes away after the start
         assert anna.post("/conversations/delete-all").json() == {
             "deleted": 2
         }  # deleted all the same
+        assert soon(lambda: "deletions not written to the list yet" in caplog.text)
         assert kept.waiting() == 2 and Directory(tmp_path).names() == []
-        assert "deletions not written to the list yet" in caplog.text
     store.down = False
     assert kept.push() == 2 and kept.waiting() == 0  # written by the next try
     assert ANNA not in caplog.text and QUESTION not in caplog.text
 
 
-def test_a_list_this_version_cannot_read_removes_nothing(corpus: str, tmp_path: Path) -> None:
+def test_the_housekeeping_writes_what_was_not_written_and_what_the_service_deleted_itself(
+    corpus: str, tmp_path: Path
+) -> None:
+    """Not every deletion comes from a request that writes it at once: an account left
+    under an old id is removed at sign-in, and an unfinished deletion by the service. The
+    housekeeping, which runs as the service starts and every ten minutes, writes them."""
+    site = Site(corpus)
+    machine(site.provider)
+    with site.browser(ANNA) as anna:
+        assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
+    with site.browser(ANNA, subject="uid-anna-again"):  # a new id: the old account goes
+        pass
+    assert count(corpus, "deletion_record") == 2 and Directory(tmp_path).names() == []
+    kept = Ledger(Outside(tmp_path), lambda: psycopg.connect(corpus))
+    site.app = create_app(site.service, token=TOKEN, auth=site.auth, store=site.store, ledger=kept)
+    with site.browser() as visitor:  # the service starts: its housekeeping runs
+        assert visitor.get("/health").status_code == 200
+        assert soon(lambda: kept.waiting() == 0)
+    assert len(Directory(tmp_path).names()) == 1
+
+
+def test_an_entry_this_version_cannot_read_does_not_stop_the_others(
+    corpus: str, tmp_path: Path, caplog
+) -> None:
+    """A list of deletions only ever adds: what can be read is applied; what cannot (a
+    kind from a later version, a broken line) is counted, said, and read again next time."""
     ids = filled(corpus)
     lines = [
-        {
-            "kind": "conversation",
-            "id": str(ids["first"]),
-            "deleted_at": "2026-11-30T10:00:00+00:00",
-        },
-        {"kind": "everything", "id": str(uuid.uuid4()), "deleted_at": "2026-11-30T10:00:00+00:00"},
+        json.dumps(
+            {
+                "kind": "conversation",
+                "id": str(ids["first"]),
+                "deleted_at": "2026-11-30T10:00:00+00:00",
+            }
+        ),
+        json.dumps(
+            {
+                "kind": "everything",
+                "id": str(uuid.uuid4()),
+                "deleted_at": "2026-11-30T10:00:00+00:00",
+            }
+        ),
+        "{not json",
+        json.dumps({"kind": "user", "id": "not-an-id", "deleted_at": "2026-11-30T10:00:00+00:00"}),
     ]
-    (tmp_path / "x.jsonl").write_text("\n".join(json.dumps(e) for e in lines), encoding="utf-8")
-    with pytest.raises(LedgerError):
-        ledger(corpus, tmp_path).replay()
-    assert count(corpus, "conversation") == 3
+    (tmp_path / "x.jsonl").write_text("\n".join(lines), encoding="utf-8")
+    (tmp_path / "y.jsonl").write_text(
+        json.dumps(
+            {
+                "kind": "conversation",
+                "id": str(ids["hers"]),
+                "deleted_at": "2026-11-30T10:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    found = ledger(corpus, tmp_path).replay()
+    assert (found.objects, found.listed, found.conversations, found.skipped) == (2, 2, 2, 3)
+    assert rows(corpus, "SELECT id FROM conversation") == [(ids["second"],)]
+    # The object read whole is known now; the one with unread entries is read again.
+    assert rows(corpus, "SELECT name FROM ledger_object") == [("y.jsonl",)]
+    assert ledger(corpus, tmp_path).replay().objects == 1
+    site = Site(corpus)
+    site.app = create_app(
+        site.service, token=TOKEN, auth=site.auth, store=site.store, ledger=ledger(corpus, tmp_path)
+    )
+    with site.browser() as visitor:
+        assert visitor.get("/me").status_code == 401  # served: not paused by what it cannot read
+    assert "the deletion list has 3 entries this version cannot read" in caplog.text
+
+
+def test_more_deletions_than_one_object_holds_are_all_written(
+    corpus: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = filled(corpus)
+    monkeypatch.setattr("permitnav.ledger.BATCH", 2)
+    Conversations(corpus).delete_all(ids["anna"])
+    assert Account(lambda: psycopg.connect(corpus)).delete(ids["berit"])
+    kept = ledger(corpus, tmp_path)
+    assert kept.push() == 4 and kept.waiting() == 0
+    assert len(Directory(tmp_path).names()) == 2
 
 
 def test_the_bucket_is_only_ever_added_to_with_the_machines_credential() -> None:
@@ -243,7 +463,8 @@ def test_the_bucket_is_only_ever_added_to_with_the_machines_credential() -> None
     def fetch(method: str, url: str, body: bytes | None, headers: dict[str, str]):
         calls.append((method, url, body, headers))
         if url.startswith("http://169.254.169.254/"):
-            return replies.get("token", (200, b'{"access_token": "machine-token"}'))
+            granted = b'{"access_token": "machine-token", "expires_in": 3600}'
+            return replies.get("token", (200, granted))
         for part, reply in replies.items():
             if part in url:
                 return reply
@@ -257,12 +478,14 @@ def test_the_bucket_is_only_ever_added_to_with_the_machines_credential() -> None
     assert "name=deletions%2Fa.jsonl" in url and "ifGenerationMatch=0" in url  # never over one
     assert headers["Authorization"] == "Bearer machine-token"
     assert calls[-2][3] == {"Metadata-Flavor": "Google"}
-    replies["upload"] = (412, b"")  # there already: an earlier try got through
+    replies["upload"] = (412, b"")  # there already: the name is the content, written before
     bucket.put("a.jsonl", b"{}\n")
+    assert [url for _, url, _, _ in calls].count(calls[0][1]) == 1  # the credential is kept
     replies["upload"] = (403, b'{"error": "who@example.org may not"}')
     with pytest.raises(LedgerError) as refused:
         bucket.put("b.jsonl", b"{}\n")
     assert str(refused.value) == "the deletion list was not written (HTTP 403)"  # not its words
+    assert refused.value.status == 403 and refused.value.misconfigured
     # Listing follows the pages, and gives the names without the prefix.
     pages = iter(
         [
@@ -290,7 +513,7 @@ def test_the_bucket_is_only_ever_added_to_with_the_machines_credential() -> None
     replies.clear()
     replies["token"] = (404, b"")
     with pytest.raises(LedgerError, match="no credential"):
-        bucket.names()
+        Bucket("the-bucket", "deletions/", fetch).names()
 
     def unreachable(method: str, url: str, body: bytes | None, headers: dict[str, str]):
         raise OSError("no route to host for who@example.org")

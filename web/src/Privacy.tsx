@@ -41,8 +41,9 @@ export function Privacy({ told }: { told: Told }) {
   // loading, or unreachable): described as kept, the case that tells a person more.
   const kept = known ? known.conversations : true;
   // Whether this server lists deletions outside its database and applies them again after
-  // a restore. Not known: not claimed.
-  const replayed = known?.replayed === true;
+  // a restore: yes, no, or not known (still loading, or unreachable), which is neither
+  // claimed nor denied.
+  const replayed = known ? known.replayed === true : null;
   return (
     <main className="notice">
       <article>
@@ -336,14 +337,22 @@ export function Privacy({ told }: { told: Told }) {
           schedule, without a guaranteed time
           {kept ? ", so a deleted conversation or account remains in backups for about 40 days before it is gone for good" : ", so a deleted account remains in backups for about 40 days before it is gone for good"}.
         </p>
-        {replayed ? (
+        {replayed === null ? (
+          <p className="notice-gap">
+            Whether this server keeps a list of deletions outside its database, and applies it again after a restore,
+            could not be loaded just now. Reload the page to see it.
+          </p>
+        ) : replayed ? (
           <p>
             If the database ever had to be restored from a backup, the backup would hold what was deleted after it was
-            made. So that it does not come back, each deletion is also written to a list kept outside the database:
-            an identifier and a time, with no content and no address. Each time the service starts, it removes from
-            the database everything on that list before it answers anyone. A deletion is written to the list right
-            after it is made; if that fails, it is tried again every ten minutes. A deletion made in the last moments
-            before the database is lost may not have reached the list.
+            made. So that it does not stay, each deletion of a conversation or an account is also written to a list
+            kept outside the database: an identifier and a time, with no content and no address. Each time the service
+            starts, it removes from the database everything on that list, and until it has done so nobody's account is
+            served. A deletion you make here is written to the list right after it is made, and one that the service
+            or the operator completes, within ten minutes; if writing fails, it is tried again every ten minutes. What
+            the list does not cover: a deletion that had not reached it when the database was lost, or that was asked
+            for and had not finished, would come back with the backup; and so would a saved answer you withdrew, which
+            is not on the list.
           </p>
         ) : (
           <p>
@@ -357,7 +366,7 @@ export function Privacy({ told }: { told: Told }) {
         <ul>
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
-            address{replayed ? ", in the database and on the list described above (where it is removed after 30 days, like a backup)" : ""}.
+            address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.
           </li>
           <li>
             <strong>Public legal text:</strong> the passages of law and of Migrationsverket's pages that answers were
