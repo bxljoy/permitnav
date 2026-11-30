@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askStream, DAILY_LIMIT, messageFor, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
+import { ApiError, askBody, askStream, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -15,6 +15,8 @@ function streamOf(chunks: string[], status = 200): Response {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+const HERE: Place = { kept: false, history: [], conversation: "c0nversation-id-0001" };
 
 describe("server-sent events", () => {
   it("accepts CRLF line breaks and 'data:' without a space", () => {
@@ -34,25 +36,25 @@ describe("server-sent events", () => {
     const chunks = [whole.slice(0, 17), whole.slice(17, 60), whole.slice(60)]; // mid-event splits
     vi.stubGlobal("fetch", vi.fn(async () => streamOf(chunks)));
     const stages: string[] = [];
-    const answer = await askStream("t", "q?", null, [], "c0nversation-id-0001", (s) => stages.push(s));
+    const answer = await askStream("t", "q?", null, HERE, (s) => stages.push(s));
     expect(stages).toEqual(["searching", "writing"]);
     expect(answer.text).toBe("Svar.");
   });
 
   it("turns an error event, or a stream without an answer, into a message", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: error\ndata: {"status":502,"message":"x"}\n\n'])));
-    await expect(askStream("t", "q?", null, [], "c0nversation-id-0001", () => {})).rejects.toBeInstanceOf(ApiError);
+    await expect(askStream("t", "q?", null, HERE, () => {})).rejects.toBeInstanceOf(ApiError);
     vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: stage\ndata: {"stage":"searching"}\n\n'])));
-    await expect(askStream("t", "q?", null, [], "c0nversation-id-0001", () => {})).rejects.toThrow("could not be prepared");
+    await expect(askStream("t", "q?", null, HERE, () => {})).rejects.toThrow("could not be prepared");
     vi.stubGlobal("fetch", vi.fn(async () => streamOf([], 401)));
-    await expect(askStream("t", "q?", null, [], "c0nversation-id-0001", () => {})).rejects.toMatchObject({ signedOut: true });
+    await expect(askStream("t", "q?", null, HERE, () => {})).rejects.toMatchObject({ signedOut: true });
   });
 
   it("says the daily limit was reached, whether it comes as a status or as an event", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: error\ndata: {"status":429,"message":"x"}\n\n'])));
-    await expect(askStream("t", "q?", null, [], "c0nversation-id-0001", () => {})).rejects.toThrow(DAILY_LIMIT);
+    await expect(askStream("t", "q?", null, HERE, () => {})).rejects.toThrow(DAILY_LIMIT);
     vi.stubGlobal("fetch", vi.fn(async () => streamOf([], 429)));
-    await expect(askStream("t", "q?", null, [], "c0nversation-id-0001", () => {})).rejects.toThrow(DAILY_LIMIT);
+    await expect(askStream("t", "q?", null, HERE, () => {})).rejects.toThrow(DAILY_LIMIT);
     expect(messageFor(502)).not.toBe(DAILY_LIMIT);
   });
 
@@ -60,7 +62,7 @@ describe("server-sent events", () => {
     const whole = `event: answer\ndata: ${JSON.stringify(ANSWER)}\n\n`;
     const fetched = vi.fn(async (_url: string, _init?: RequestInit) => streamOf([whole]));
     vi.stubGlobal("fetch", fetched);
-    await askStream("t", "q?", null, ["earlier"], "c0nversation-id-0001", () => {});
+    await askStream("t", "q?", null, { kept: false, history: ["earlier"], conversation: "c0nversation-id-0001" }, () => {});
     expect(JSON.parse(String(fetched.mock.calls[0][1]?.body))).toEqual({ question: "q?", as_of: null, history: ["earlier"], conversation: "c0nversation-id-0001" });
 
     const posted = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ saved: true }), { status: 200 }));
@@ -152,3 +154,76 @@ describe("asking the server who is signed in", () => {
     expect(await signOut()).toBe(false);
   });
 });
+
+describe("conversations kept in an account", () => {
+  const ID = "3f0e3c1e-58a7-4f0e-9a51-2c6f0d1b7a10";
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+  it("sends a question with the stored conversation it continues, and none of the browser's own history", () => {
+    // ... and with how many of its stored turns this page shows, so a page that is behind is told.
+    expect(askBody("q?", "2026-12-01", { kept: true, id: ID, seen: 4 })).toEqual({ question: "q?", as_of: "2026-12-01", conversation_id: ID, turns_seen: 4 });
+    expect(askBody("q?", null, { kept: true, id: null, seen: 0 })).toEqual({ question: "q?", as_of: null, conversation_id: null });
+  });
+
+  it("says a conversation is gone or full in those words, only where a conversation is meant", async () => {
+    expect(messageFor(404, true)).toBe(CONVERSATION_GONE);
+    expect(messageFor(409, true)).toBe(CONVERSATION_FULL);
+    expect(messageFor(409, true, TOO_MANY_CONVERSATIONS)).toBe(TOO_MANY_CONVERSATIONS);
+    expect(messageFor(409, true, CONVERSATION_CHANGED)).toBe(CONVERSATION_CHANGED);
+    expect(messageFor(409, true, "DROP TABLE; anything a server might say")).toBe(CONVERSATION_FULL); // only words this page knows
+    expect(messageFor(404)).not.toBe(CONVERSATION_GONE);
+    expect(messageFor(429, true)).toBe(DAILY_LIMIT);
+    vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: error\ndata: {"status":404,"message":"x"}\n\n'])));
+    await expect(askStream(SESSION, "q?", null, { kept: true, id: ID, seen: 2 }, () => {})).rejects.toMatchObject({ message: CONVERSATION_GONE, status: 404 });
+  });
+
+  it("tells a refusal the server gave from a reply that never arrived", async () => {
+    const place: Place = { kept: true, id: ID, seen: 2 };
+    // The server said no: nothing was asked or kept, and the status says so.
+    vi.stubGlobal("fetch", vi.fn(async () => streamOf([], 429)));
+    await expect(askStream(SESSION, "q?", null, place, () => {})).rejects.toMatchObject({ status: 429 });
+    vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: error\ndata: {"status":502,"message":"x"}\n\n'])));
+    await expect(askStream(SESSION, "q?", null, place, () => {})).rejects.toMatchObject({ status: 502 });
+    // Lost on the way: the answer may have been written and kept all the same.
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network"); }));
+    await expect(askStream(SESSION, "q?", null, place, () => {})).rejects.toMatchObject({ status: undefined });
+    vi.stubGlobal("fetch", vi.fn(async () => streamOf(['event: stage\ndata: {"stage":"writing"}\n\n'])));
+    await expect(askStream(SESSION, "q?", null, place, () => {})).rejects.toMatchObject({ status: undefined });
+  });
+
+  it("sends a click with the saved answer it belongs to", async () => {
+    const posted = vi.fn(async (_url: string, _init?: RequestInit) => json({ saved: true }));
+    vi.stubGlobal("fetch", posted);
+    expect(await rate(SESSION, null, true, ID)).toBe(true);
+    expect(JSON.parse(String(posted.mock.calls[0][1]?.body))).toEqual({ helpful: true, trace_id: null, message_id: ID });
+  });
+
+  it("names a conversation in the body, never in the address, and sends no token", async () => {
+    const fetched = vi.fn(async (url: string, _init?: RequestInit) =>
+      url === "/conversations" ? json({ conversations: [{ id: ID, title: "T", updated_at: "2026-11-30T10:00:00Z" }] }) : json({ id: ID, title: "T", turns: [{ role: "user", at: "a", text: "q?" }] }),
+    );
+    vi.stubGlobal("fetch", fetched);
+    expect(await listConversations()).toEqual([{ id: ID, title: "T", updated_at: "2026-11-30T10:00:00Z" }]);
+    expect(await openConversation(ID)).toEqual([{ role: "user", at: "a", text: "q?" }]);
+    await deleteConversation(ID);
+    for (const [url, init] of fetched.mock.calls) {
+      expect(url).not.toContain(ID);
+      expect(JSON.stringify(init?.headers ?? {})).not.toContain("Authorization");
+    }
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual(["/conversations", "/conversations/open", "/conversations/delete"]);
+    expect(JSON.parse(String(fetched.mock.calls[2][1]?.body))).toEqual({ id: ID });
+  });
+
+  it("takes a conversation that is already gone for deleted, and any other failure for not deleted", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "no such conversation" }, 404)));
+    await expect(deleteConversation(ID)).resolves.toBeUndefined();
+    await expect(openConversation(ID)).rejects.toThrow(CONVERSATION_GONE);
+    vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "not deleted" }, 500)));
+    await expect(deleteConversation(ID)).rejects.toThrow("still in your account");
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 401)));
+    await expect(listConversations()).rejects.toMatchObject({ signedOut: true });
+    vi.stubGlobal("fetch", vi.fn(async () => json({ unexpected: true })));
+    expect(await listConversations()).toEqual([]);
+  });
+});
+

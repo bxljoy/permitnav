@@ -789,7 +789,8 @@ def test_the_kind_is_a_tag_on_the_trace_and_the_judges_fate_an_attribute(spans) 
     finished = spans.get_finished_spans()
     asks = [dict(s.attributes or {}) for s in finished if s.name == "ask"]
     tops = [dict(s.attributes or {}) for s in finished if s.parent is None]
-    expected = [["kind:answered"], ["kind:error"], ["kind:failed"]]
+    # ... beside whose question it was, as a label: here the shared access token's
+    expected = [[f"kind:{k}", "traffic:token"] for k in ("answered", "error", "failed")]
     assert [list(a["langfuse.trace.tags"]) for a in asks] == expected
     assert [list(t["langfuse.trace.tags"]) for t in tops] == expected  # the first row too
     assert [a.get("permitnav.judge") for a in asks] == ["queued", None, "ineligible"]
@@ -813,7 +814,7 @@ def test_any_crash_while_answering_is_counted_as_a_question_without_an_answer(sp
     with TestClient(create_app(service, token=TOKEN), raise_server_exceptions=False) as c:
         assert c.post("/ask", json={"question": "Lönekrav?"}, headers=AUTH).status_code == 500
     (ask,) = [dict(s.attributes or {}) for s in spans.get_finished_spans() if s.name == "ask"]
-    assert list(ask["langfuse.trace.tags"]) == ["kind:error"]
+    assert list(ask["langfuse.trace.tags"]) == ["kind:error", "traffic:token"]
     assert len(service.failures) == 1  # or an outage would show as a day of valid outputs
 
 

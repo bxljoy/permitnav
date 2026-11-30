@@ -159,6 +159,13 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     2026-11-30 (the maintainer's decision; docs/DESIGN.md). Unset or `closed`, new accounts
     are made only for `AUTH_ALLOWED_EMAILS` and existing accounts keep working: the way to
     stop new sign-ups in a hurry without locking anyone out.
+  - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, off). With accounts
+    on, a signed-in person's questions and answers are kept in PostgreSQL and come back on
+    any device; without it, or with an access token, a conversation lives in its browser.
+    It needs `AUTH_ENABLED` (the service refuses to start otherwise) and the page that
+    shows stored conversations. Switching it off again stops storing and hides what is
+    stored; it deletes nothing. A deleted conversation is still in the nightly backups
+    until they age out (30 days): docs/DESIGN.md, "Step 4".
   - **A shadow judge, to try another judge before switching to it** (off unless set):
     `SHADOW_JUDGE_MODEL` (with `SHADOW_JUDGE_REASONING_EFFORT`, `SHADOW_JUDGE_LIMIT`, default
     100 answers, and `SHADOW_JUDGE_BUDGET_USD`, default 1). After the deployed judge has

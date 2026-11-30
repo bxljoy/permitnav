@@ -140,6 +140,15 @@ button:disabled { cursor: default; opacity: 0.55; }
 
 .rate { display: inline-flex; align-items: center; gap: 0.2rem; }
 .ai-notice.recorded { margin-top: 0.5rem; }
+.ai-notice.kept { margin-top: 0.5rem; }
+/* The bar and, in an account, the list of conversations under it: one row of the page's grid.
+   min-width 0 all the way down, or a long title in the list would widen the whole page. */
+.top { min-width: 0; }
+.conversations { min-width: 0; display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem max(16px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--surface); font-size: 0.9rem; }
+.conversations label { display: flex; align-items: center; gap: 0.5rem; min-width: 0; flex: 1 1 auto; }
+.conversations select { min-width: 0; width: 100%; flex: 1 1 auto; max-width: 32rem; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.3rem 0.5rem; text-overflow: ellipsis; }
+.conversations .quiet { white-space: nowrap; flex: 0 0 auto; }
+.unsaved { font-size: 0.85rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.75rem 0 0; }
 .answer-foot { display: grid; gap: 0.35rem; font-size: 0.8rem; color: var(--muted); }
 .answer-meta { margin: 0; display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; }
 .answer-actions { display: flex; flex-wrap: wrap; gap: 0.3rem 0.6rem; align-items: center; }

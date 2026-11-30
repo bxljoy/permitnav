@@ -186,6 +186,37 @@ def shadow_judge(llm: LLM, release: str | None = None) -> shadow.Shadow | None:
     )
 
 
+def judge_item(
+    answer: Answer, question: str, history: list[str], language: str, trace_id: str | None
+) -> CalibrationItem:
+    """An answer as a faithfulness judge is given it: the question, the answer, every
+    source its model was shown (the source's own words, without editorial notes) and the
+    earlier questions it was built from. Also what a stored answer's evidence must
+    reproduce (permitnav.conversations)."""
+    return CalibrationItem(
+        id=trace_id or "",
+        question=question,
+        language=language,
+        expected_kind="",
+        reference_answer="",
+        kind=answer.kind,
+        answer=answer.text,
+        sources=[
+            {
+                "marker": s.marker,
+                "role": s.role,
+                "heading": s.heading,
+                "dates": s.dates,
+                "text": s.text,
+            }
+            for s in answer.sources
+        ],
+        # What the answer was built from: the last few earlier questions (intake),
+        # not everything a client sent along.
+        turns=[h for h in history if h.strip()][-MAX_HISTORY:],
+    )
+
+
 @dataclass
 class Online:
     database_url: str | None = None
@@ -198,6 +229,9 @@ class Online:
     # judge's scores; None: not recorded.
     release: str | None = None
     judge_version: str | None = None
+    # Called with (trace id, judge version, status, verdict or None) once an answer has
+    # been judged: set by the API when conversations are stored (permitnav.conversations).
+    on_judged: Callable[[str | None, str | None, str, Verdict | None], None] | None = None
     # A second judge read against the first on the maintainer's own questions; None: off.
     shadow: shadow.Shadow | None = None
     _pool: ThreadPoolExecutor = field(
@@ -269,28 +303,7 @@ class Online:
         trace_id: str | None,
     ) -> None:
         """Queue the answer for the judge; raises when the service is shutting down."""
-        item = CalibrationItem(
-            id=trace_id or "",
-            question=question,
-            language=language,
-            expected_kind="",
-            reference_answer="",
-            kind=answer.kind,
-            answer=answer.text,
-            sources=[
-                {
-                    "marker": s.marker,
-                    "role": s.role,
-                    "heading": s.heading,
-                    "dates": s.dates,
-                    "text": s.text,
-                }
-                for s in answer.sources
-            ],
-            # What the answer was built from: the last few earlier questions (intake),
-            # not everything a client sent along.
-            turns=[h for h in history if h.strip()][-MAX_HISTORY:],
-        )
+        item = judge_item(answer, question, history, language, trace_id)
         # A copy of this request's context: its trace, and its trace settings.
         self._pool.submit(contextvars.copy_context().run, self._judge, item, trace_id)
 
@@ -393,6 +406,7 @@ class Online:
         except Exception as error:  # the answer is long gone; never the text, only the type
             log.error("live judge failed: %s", type(error).__name__)
         finally:
+            self._keep_judgement(trace_id, status, judged[0] if judged else None)
             try:
                 counted = {"judge": status}
                 if faithful is not None:
@@ -413,6 +427,16 @@ class Online:
                 # the queue is free again.
                 if judged is not None and status == "completed":
                     self._hand_to_shadow(item, trace_id, *judged)
+
+    def _keep_judgement(self, trace_id: str | None, status: str, verdict: Verdict | None) -> None:
+        """Hand the judgement to whoever keeps it with the answer (`on_judged`: the
+        conversation store). Its words quote the answer: they go there and nowhere else."""
+        if self.on_judged is None:
+            return
+        try:
+            self.on_judged(trace_id, self.judge_version, status, verdict)
+        except Exception as error:  # never the text, only the type
+            log.error("judgement not kept with its answer: %s", type(error).__name__)
 
     def _hand_to_shadow(
         self, item: CalibrationItem, trace_id: str | None, verdict: Verdict, latency_s: float
