@@ -543,11 +543,10 @@ def create_app(
             # be short of a deletion. Not served on that footing; the operator decides
             # (`permitnav deletions status`, then `deletions accept`).
             log.error(
-                "the deletion list could not be verified: %d objects unreadable, %d missing,"
-                " end old: %s; no account is served until it is",
-                len(found.unreadable),
-                len(found.missing),
-                found.ends is not None,
+                "the deletion list could not be verified: %d open question(s) (%s);"
+                " no account is served until they are answered",
+                len(found.open),
+                ", ".join(one.id for one in found.open),
             )
             return False
         return True
@@ -576,7 +575,17 @@ def create_app(
             # running service, or a list that has lost a part since, closes accounts too.
             # A list that merely cannot be reached just now does not (it was applied).
             try:
-                found = ledger.replay()
+                # Not asked at these looks: whether an old end is the end. On a database
+                # that was verified when the service started, that only means that writing
+                # to the list has not worked lately, which is said below and does not
+                # close anything; a start asks.
+                found = ledger.replay(ask_end=False)
+                if found.stale_h is not None:
+                    log.error(
+                        "the deletion list has not been written to for %d hours: deletions"
+                        " made since are not on it",
+                        found.stale_h,
+                    )
                 if found.conversations or found.accounts:
                     log.warning(
                         "the deletion list removed %d conversations and %d accounts"
@@ -586,11 +595,10 @@ def create_app(
                     )
                 if not found.verified:
                     log.error(
-                        "the deletion list can no longer be verified: %d objects unreadable,"
-                        " %d missing, end old: %s; no account is served until it is",
-                        len(found.unreadable),
-                        len(found.missing),
-                        found.ends is not None,
+                        "the deletion list can no longer be verified: %d open question(s) (%s);"
+                        " no account is served until they are answered",
+                        len(found.open),
+                        ", ".join(one.id for one in found.open),
                     )
                     state["replayed"] = False
                     threading.Thread(target=until_replayed, args=(stopping,), daemon=True).start()

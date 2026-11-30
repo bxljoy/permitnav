@@ -24,26 +24,31 @@ disk, and the notice does not claim the safeguard for it). Unset: there is no li
 service says so when it starts, and a restore brings back what was deleted after the
 backup.
 
-The list can be checked, and is. Each object begins with a line naming the object written
-before it, so the objects form a chain. When the list is applied, every object new to the
-database must be readable in full and must lead back, through objects that are there, to
-one the database already knows: an object that cannot be read, or a link that points at an
-object that is not there, means the list may be short of a deletion. What can be read is
-still applied (a list of deletions only ever adds), but the result is "not verified", and
-the service serves no account until the operator has looked and said what to do
-(`permitnav deletions accept`). Three more things are checked, because a chain alone does
-not show a list that is simply not there:
-- every object this database knows of and that is young enough still to be in the bucket
-  must be there (a list looked for in the wrong place is empty, not unreadable);
-- when there are objects new to the database, the newest of them must be recent: an object
-  is written every day whether or not anything was deleted (`push`, a "heartbeat"), so a
-  list whose newest object is days old has lost its end, or the service was down that
-  long, and which of the two is the operator's to say (`deletions accept-end`);
-- nothing is written to the list, and no unfinished deletion is completed, from a database
-  whose list has not been applied (permitnav.api).
-What still cannot be shown: a database restored from a backup made before the list was
-first used, looking in a place that holds nothing. The restore procedure checks the
-setting for that case.
+The list can be checked, and is. Each object begins with a line giving its number in the
+list, the name of the object before it and when it was written, and is named by a hash of
+what it holds; the database keeps the number and time of every object it has taken in. So
+a look at the list can tell:
+- an object that is not what was written (its hash), or cannot be read in full;
+- a gap: numbers missing between objects that are there, among those young enough that the
+  bucket has not started removing them;
+- that the database is ahead of the list: an object it took in not long ago is not there
+  (the list lost it, or is being looked for in the wrong place);
+- that the list's end is old: an object is written every day whether or not anything was
+  deleted, so if the newest object anywhere, in the bucket or known to the database, is
+  more than a day old when the service starts, either the end of the list is lost, or
+  writing to it had stopped, or the service was down that long. The database cannot tell
+  which; the operator says.
+Whatever a look finds wrong is written down as an open question (`ledger_question`), and
+stays open until the operator has decided (`permitnav deletions accept`) or a later look
+finds the thing itself put right. Never because the evidence went away: the bucket removes
+old objects by itself, and that must not answer a question. What can be read is applied
+all the same (a list of deletions only ever adds); but while any question is open the
+service serves no account, and nothing is written to the list.
+
+What cannot be shown: a database restored from a backup made before the list was first
+used, looking in a place that holds nothing (it knows no object and finds none; the restore
+procedure checks the setting for that); and the loss of the list's last day, within the 26
+hours the end is allowed to be old.
 
 An entry must outlive every backup that could hold what it names. The bucket removes each
 object 30 days after it was made, backups and entries alike, with no promise of the order,
@@ -59,6 +64,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import ssl
 import time
 import urllib.error
@@ -67,7 +73,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -78,15 +84,15 @@ from permitnav import account, db
 
 log = logging.getLogger("permitnav.ledger")
 
-FORMAT = 1  # of an object: a first line naming the one before it, then one line a deletion
+FORMAT = 2  # of an object: a first line (its number, the one before it, when), then deletions
 BATCH = 5000  # records in one object
 HEARTBEAT_H = 24  # an object is written at least this often, deletions or not
-END_SLACK_H = 26  # the newest object new to a database must be younger than this
+END_SLACK_H = 26  # the newest object anywhere must be younger than this when the service starts
 PRESENT_DAYS = 25  # an object this young must still be in the bucket (it removes at 30 days)
-END = "end:"  # in ledger_object: the operator accepted that the list ends at this object
-PUSH_LOCK = "permitnav.ledger.push"  # one writer at a time: the chain has one end
+PUSH_LOCK = "permitnav.ledger.push"  # one writer at a time: the list has one end
 REFRESH_DAYS = 20  # a deletion is written to the list again this often...
 COVER_DAYS = 45  # ...until it is this old: past any backup that could hold what it names
+NAMED = re.compile(r"^\d{4}-\d{2}-\d{2}-([0-9a-f]{32})\.jsonl$")  # the day, a hash of the body
 METADATA_TOKEN = "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"  # noqa: S105
 STORAGE = "https://storage.googleapis.com"
 TIMEOUT_S = 15
@@ -245,30 +251,75 @@ class Bucket:
 
 
 @dataclass(frozen=True)
-class Replayed:
-    objects: int  # how many objects of the list were new to this database, and read
-    listed: int  # how many deletions they hold
-    conversations: int  # how many of those were still in the database, and were removed
-    accounts: int
-    unreadable: tuple[str, ...] = ()  # objects with something in them that could not be read
-    missing: tuple[str, ...] = ()  # objects that should be there (named, or known) and are not
-    ends: tuple[str, str] | None = None  # the newest new object and when it was written, if old
+class Question:
+    """Something a look at the list found wrong with it, to be answered before any account
+    is served. `id` says what kind and about which object ("unreadable:<name>",
+    "absent:<name>", "gap:<name>", "end:<name>"); `said` says it in words."""
 
-    @property
-    def verified(self) -> bool:
-        """Everything new was read in full, leads back to what the database knows, is
-        recent, and everything the database knows should be there is there."""
-        return not self.unreadable and not self.missing and self.ends is None
+    id: str
+    said: str
 
 
 @dataclass(frozen=True)
-class _Read:
-    names: list[str]  # objects new to this database
+class Replayed:
+    objects: int  # how many objects of the list were new to this database
+    listed: int  # how many deletions they hold
+    conversations: int  # how many of those were still in the database, and were removed
+    accounts: int
+    open: tuple[Question, ...] = ()  # what is wrong with the list and not yet answered
+    stale_h: float | None = None  # hours since the list's newest object, when more than a day
+
+    @property
+    def verified(self) -> bool:
+        """Nothing about the list is in question."""
+        return not self.open
+
+
+@dataclass(frozen=True)
+class _Object:
+    name: str
+    seq: int
+    written_at: datetime
+
+
+@dataclass(frozen=True)
+class _Look:
+    new: int  # objects new to this database, read whole or not
+    whole: list[_Object]  # of them, those read in full, the lowest number first
     listed: dict[tuple[str, uuid.UUID], datetime]
-    whole: list[str]  # of them, those read in full and linked, the oldest first
-    unreadable: tuple[str, ...]
-    missing: tuple[str, ...]
-    ends: tuple[str, str] | None
+    found: dict[str, str]  # every question this look raises, by id
+    cured: set[str]  # open questions from earlier looks that this look finds put right
+    open: tuple[Question, ...]  # what stays in question after this look
+    stale_h: float | None
+
+
+def _head(line: str) -> _Object:
+    """An object's first line: its number, the object before it, when it was written."""
+    head = json.loads(line)
+    if not isinstance(head, dict) or head.get("ledger") != FORMAT:
+        raise ValueError("not a first line")
+    seq, previous = head["seq"], head["previous"]
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+        raise ValueError("not a number in the list")
+    if previous is not None and not isinstance(previous, str):
+        raise TypeError("not a name")
+    at = datetime.fromisoformat(head["written_at"])
+    if at.tzinfo is None:
+        raise ValueError("a time without its zone")
+    return _Object("", seq, at)
+
+
+def _entry(line: str) -> tuple[tuple[str, uuid.UUID], datetime]:
+    entry = json.loads(line)
+    if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+        raise TypeError("not an entry")
+    kind = entry["kind"]
+    if kind not in ("conversation", "user"):
+        raise ValueError("a kind this version does not know")
+    return (kind, uuid.UUID(entry["id"])), datetime.fromisoformat(entry["deleted_at"])
+
+
+UNREADABLE = (ValueError, KeyError, TypeError, IndexError, AttributeError)
 
 
 class Ledger:
@@ -292,13 +343,19 @@ class Ledger:
         returns how many. When there is nothing to write and nothing was written for a
         day, an object with no deletions is written, so that the list always shows how
         recently it was alive. Written first, marked as written after: a failure in
-        between writes them once more next time, which does no harm (applying a deletion
-        twice is applying it once). One writer at a time, so that each object names the
-        one before it and no other."""
+        between writes them once more next time, which does no harm. One writer at a
+        time, so that each object has the next number and names the one before it.
+
+        Nothing is written while a question about the list is open: a database that may
+        not have caught up with the list must not add to it (LedgerError)."""
         written = 0
         while True:
             with self._connect() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (PUSH_LOCK,))
+                if conn.execute(
+                    "SELECT 1 FROM ledger_question WHERE closed_at IS NULL LIMIT 1"
+                ).fetchone():
+                    raise LedgerError("nothing is written to the list while a question is open")
                 rows = conn.execute(
                     "SELECT kind, id, deleted_at FROM deletion_record WHERE ledgered_at IS NULL"
                     " OR (ledgered_at < now() - make_interval(days => %s)"
@@ -307,17 +364,18 @@ class Ledger:
                     (REFRESH_DAYS, COVER_DAYS, BATCH),
                 ).fetchall()
                 last = conn.execute(
-                    "SELECT name, applied_at > now() - make_interval(hours => %s)"
-                    " FROM ledger_object WHERE note IS NULL"
-                    " ORDER BY applied_at DESC, name DESC LIMIT 1",
-                    (HEARTBEAT_H,),
+                    "SELECT name, seq, written_at FROM ledger_object"
+                    " ORDER BY seq DESC, written_at DESC, name DESC LIMIT 1"
                 ).fetchone()
-                if not rows and last is not None and last[1]:
-                    return written  # nothing to write, and the list was alive today
+                now = self._now()
+                alive = last is not None and last[2] > now - timedelta(hours=HEARTBEAT_H)
+                if not rows and alive:
+                    return written  # nothing to write, and the list was written to today
                 head = {
                     "ledger": FORMAT,
+                    "seq": (last[1] if last else 0) + 1,
                     "previous": last[0] if last else None,
-                    "written_at": self._now().isoformat(),
+                    "written_at": now.isoformat(),
                 }
                 lines = [json.dumps(head)]
                 lines += [
@@ -325,8 +383,9 @@ class Ledger:
                     for kind, one, at in rows
                 ]
                 body = ("\n".join(lines) + "\n").encode()
-                # Named by the day and by what it holds.
-                name = f"{self._now():%Y-%m-%d}-{hashlib.sha256(body).hexdigest()[:32]}.jsonl"
+                # Named by the day and by what it holds: what is read back under this
+                # name can be checked against it.
+                name = f"{now:%Y-%m-%d}-{hashlib.sha256(body).hexdigest()[:32]}.jsonl"
                 self._store.put(name, body)
                 conn.execute(
                     "UPDATE deletion_record SET ledgered_at = now() WHERE (kind, id) IN"
@@ -334,118 +393,168 @@ class Ledger:
                     ([row[0] for row in rows], [row[1] for row in rows]),
                 )
                 conn.execute(
-                    "INSERT INTO ledger_object (name, applied_at) VALUES (%s, clock_timestamp())"
+                    "INSERT INTO ledger_object (name, seq, written_at) VALUES (%s, %s, %s)"
                     " ON CONFLICT DO NOTHING",
-                    (name,),
+                    (name, head["seq"], now),
                 )
             written += len(rows)
             if len(rows) < BATCH:
                 return written
 
-    def _read(self) -> _Read:
-        """The objects of the list that are new to this database, what they say was
-        deleted, and whether the list is all there: read in full, hanging together,
-        holding what this database knows it should, and not ending long ago."""
+    def _look(self, ask_end: bool) -> _Look:
+        """Read what is new on the list and say what, if anything, is wrong with it.
+        Changes nothing. `ask_end`: also ask about an end that is more than a day old (at
+        a start, when the database may be a restored one; not at the looks in between,
+        where it only means that writing has not worked lately, which is logged)."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT name, note IS NULL AND applied_at > now() - make_interval(days => %s)"
-                " FROM ledger_object",
-                (PRESENT_DAYS,),
-            ).fetchall()
-        known = {row[0] for row in rows}
+            known = {
+                name: (seq, at)
+                for name, seq, at in conn.execute(
+                    "SELECT name, seq, written_at FROM ledger_object"
+                ).fetchall()
+            }
+            asked = {
+                one: closed is not None
+                for one, closed in conn.execute(
+                    "SELECT id, closed_at FROM ledger_question"
+                ).fetchall()
+            }
+            still = dict(
+                conn.execute(
+                    "SELECT id, said FROM ledger_question WHERE closed_at IS NULL"
+                ).fetchall()
+            )
         present = self._store.names()
         there = set(present)
-        # What this database wrote or applied not long ago must still be in the bucket: a
-        # list looked for in the wrong place, or emptied, is not "nothing to do".
-        missing = {name for name, recent in rows if recent and name not in there}
-        names = [name for name in present if name not in known]
+        now = self._now()
+        young = now - timedelta(days=PRESENT_DAYS)
+        found: dict[str, str] = {}
+        # The database ahead of the list: what it took in not long ago must still be there.
+        for name, (seq, at) in known.items():
+            if at > young and name not in there:
+                found[f"absent:{name}"] = (
+                    f"{name} (number {seq}, written {at:%Y-%m-%d %H:%M} UTC) was taken in by this"
+                    " database and is not on the list: the list has lost it, or is being looked"
+                    " for in the wrong place. What it held cannot be known from here"
+                )
+        places: dict[str, tuple[int, datetime]] = {n: known[n] for n in present if n in known}
         listed: dict[tuple[str, uuid.UUID], datetime] = {}
-        written: dict[str, datetime] = {}  # of the objects read in full and linked
-        unreadable: list[str] = []
-        newest: tuple[datetime, str] | None = None
-        for name in names:
-            lines = [
-                line
-                for line in self._store.get(name).decode(errors="replace").splitlines()
-                if line.strip()
-            ]
-            good = linked = True
-            at_all: datetime | None = None
-            try:  # the first line: which object was written before this one, and when
-                head = json.loads(lines[0])
-                if not isinstance(head, dict) or head["ledger"] != FORMAT:
-                    raise ValueError("not a first line")
-                previous = head["previous"]
-                if previous is not None and not isinstance(previous, str):
-                    raise TypeError(previous)
-                at_all = datetime.fromisoformat(head["written_at"])
-                if at_all.tzinfo is None:
-                    raise ValueError("a time without its zone")
-                if previous and previous not in known and previous not in there:
-                    missing.add(previous)
-                    linked = False
-            except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        whole: list[_Object] = []
+        new = [name for name in present if name not in known]
+        for name in new:
+            raw = self._store.get(name)
+            named = NAMED.match(name)
+            good = not named or hashlib.sha256(raw).hexdigest()[:32] == named.group(1)
+            lines = [line for line in raw.decode(errors="replace").splitlines() if line.strip()]
+            placed: _Object | None = None
+            try:
+                placed = _head(lines[0])
+            except UNREADABLE:
                 good = False
                 lines = [""] + lines  # no first line to trust: every line is tried as an entry
             for line in lines[1:]:
                 try:
-                    entry = json.loads(line)
-                    if not isinstance(entry, dict) or not isinstance(entry["id"], str):
-                        raise TypeError("not an entry")
-                    kind, one = entry["kind"], uuid.UUID(entry["id"])
-                    at = datetime.fromisoformat(entry["deleted_at"])
-                    if kind not in ("conversation", "user"):
-                        raise ValueError(kind)
-                except (ValueError, KeyError, TypeError, AttributeError):
+                    what, at = _entry(line)
+                except UNREADABLE:
                     good = False
                     continue
-                listed[(kind, one)] = at
-            if not good:
-                unreadable.append(name)
+                listed[what] = at
+            if placed is not None:
+                # Where it stands in the list is known even if something in it is not.
+                places[name] = (placed.seq, placed.written_at)
+            if good and placed is not None:
+                whole.append(_Object(name, placed.seq, placed.written_at))
+            else:
+                found[f"unreadable:{name}"] = (
+                    f"{name} could not be read in full, or is not what was written under that"
+                    " name; what could be read of it was applied"
+                )
+        # Gaps, among the objects young enough that the bucket is not yet removing them.
+        written = {seq: at for seq, at in known.values()}  # by number, of what is known
+        ordered = sorted(places.items(), key=lambda item: (item[1][0], item[1][1], item[0]))
+        for index, (name, (seq, at)) in enumerate(ordered):
+            if at <= young:
                 continue
-            assert at_all is not None
-            if newest is None or (at_all, name) > newest:
-                newest = (at_all, name)
-            if linked:
-                written[name] = at_all
-            # Read in full but naming an object that is not there: not taken in, so that
-            # the gap is found again each time until it is resolved.
-        # The newest object new to this database must be recent: one is written every day.
-        # If it is days old, either the end of the list is lost or the service was down
-        # that long; the database cannot tell which, so the operator says.
-        ends = None
-        if newest is not None and f"{END}{newest[1]}" not in known:
-            age = self._now() - newest[0]
-            if age.total_seconds() > END_SLACK_H * 3600:
-                ends = (newest[1], newest[0].isoformat())
-                # Not taken in while the question is open, or it would be "known" at the
-                # next look and the question forgotten.
-                written.pop(newest[1], None)
-        whole = sorted(written, key=lambda name: (written[name], name))
-        return _Read(names, listed, whole, tuple(unreadable), tuple(sorted(missing)), ends)
-
-    def inspect(self) -> Replayed:
-        """What `replay` would find, without changing anything."""
-        read = self._read()
-        return Replayed(
-            len(read.names), len(read.listed), 0, 0, read.unreadable, read.missing, read.ends
+            if index == 0:
+                # The oldest object there, and not the first ever. Fine if the one before
+                # it is known to this database and old enough for the bucket to have
+                # removed it; otherwise, being young, it should not be the oldest.
+                prior = written.get(seq - 1)
+                expired = prior is not None and prior <= young
+                if seq > 1 and not expired and at > young + timedelta(days=1):
+                    found[f"gap:{name}"] = (
+                        f"{name} is number {seq} and the oldest on the list, though it is young:"
+                        " the objects before it should still be there, and what they held"
+                        " cannot be known from here"
+                    )
+                continue
+            before, (before_seq, _) = ordered[index - 1]
+            if seq == before_seq:
+                found[f"gap:{name}"] = f"{name} and {before} are both number {seq}: two writers"
+            elif seq != before_seq + 1:
+                found[f"gap:{name}"] = (
+                    f"{seq - before_seq - 1} object(s) are missing before {name} (numbers"
+                    f" {before_seq + 1} to {seq - 1}); what they held cannot be known from here"
+                )
+        # The end: the newest object anywhere, on the list or known to this database.
+        stale_h = None
+        times = [(at, name) for name, (_, at) in {**known, **places}.items()]
+        if times:
+            at, name = max(times)
+            hours = (now - at).total_seconds() / 3600
+            if hours > END_SLACK_H:
+                stale_h = hours
+                if ask_end:
+                    found[f"end:{name}"] = (
+                        f"the list's newest object, {name}, was written {at:%Y-%m-%d %H:%M} UTC,"
+                        f" {hours:.0f} hours ago, and one is written every day: either the end of"
+                        " the list is lost, or writing to it had stopped, or the service was"
+                        " down since then. Deletions made after that time are not on it"
+                    )
+        # Earlier questions this look finds put right: the thing itself, not its absence.
+        intact = {one.name for one in whole} | {n for n in present if n in known}
+        cured: set[str] = set()
+        for one in still:
+            if one in found:
+                continue
+            kind, _, name = one.partition(":")
+            if (
+                (kind == "absent" and name in there)
+                or (kind == "unreadable" and name in intact)
+                or (kind == "gap" and name in places and places[name][1] > young)
+            ):
+                cured.add(one)
+        open_now = {q: said for q, said in still.items() if q not in cured}
+        open_now |= {q: said for q, said in found.items() if not asked.get(q, False)}
+        return _Look(
+            len(new),
+            sorted(whole, key=lambda one: (one.seq, one.written_at, one.name)),
+            listed,
+            found,
+            cured,
+            tuple(Question(q, said) for q, said in sorted(open_now.items())),
+            stale_h,
         )
 
-    def replay(self) -> Replayed:
+    def inspect(self, ask_end: bool = True) -> Replayed:
+        """What `replay` would find, without changing anything."""
+        look = self._look(ask_end)
+        return Replayed(look.new, len(look.listed), 0, 0, look.open, look.stale_h)
+
+    def replay(self, ask_end: bool = True) -> Replayed:
         """Remove from the database whatever the list says was deleted, and note it as
         deleted there too. Only the objects this database has not taken in are read. One
         transaction: everything they list, or nothing.
 
-        What can be read is applied even when something cannot be, or an object is
-        missing: a list of deletions only ever adds. But the result then says so
-        (`verified` is False), an object not read in full is read again next time, and
-        whoever called decides what may be served meanwhile."""
-        read = self._read()
+        What can be read is applied even when something is wrong with the list: a list of
+        deletions only ever adds. What is wrong is written down as open questions, and the
+        result is then not `verified`: whoever called decides what may be served."""
+        look = self._look(ask_end)
         conversations = accounts = 0
         with self._connect() as conn, conn.transaction():
             # Conversations before accounts, so that each is counted as what it was (an
             # account takes its conversations with it).
-            for (kind, one), at in sorted(read.listed.items(), key=lambda entry: entry[0][0]):
+            for (kind, one), at in sorted(look.listed.items(), key=lambda entry: entry[0][0]):
                 if kind == "user":
                     removed = account.remove(conn, one) is not None
                     accounts += removed
@@ -466,40 +575,43 @@ class Ledger:
                     " WHERE %(removed)s",
                     {"kind": kind, "id": one, "at": at, "removed": removed},
                 )
-            for name in read.whole:  # the oldest first: the last taken in is the list's end
+            for one in look.whole:
                 conn.execute(
-                    "INSERT INTO ledger_object (name, applied_at) VALUES (%s, clock_timestamp())"
+                    "INSERT INTO ledger_object (name, seq, written_at) VALUES (%s, %s, %s)"
                     " ON CONFLICT DO NOTHING",
-                    (name,),
+                    (one.name, one.seq, one.written_at),
+                )
+            for one, said in look.found.items():
+                conn.execute(
+                    "INSERT INTO ledger_question (id, said) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (one, said),
+                )
+            if look.cured:
+                conn.execute(
+                    "UPDATE ledger_question SET closed_at = now(),"
+                    " note = 'put right: found so at a later look' WHERE id = ANY(%s)"
+                    " AND closed_at IS NULL",
+                    (sorted(look.cured),),
                 )
         return Replayed(
-            len(read.names),
-            len(read.listed),
-            conversations,
-            accounts,
-            read.unreadable,
-            read.missing,
-            read.ends,
+            look.new, len(look.listed), conversations, accounts, look.open, look.stale_h
         )
 
-    def accept_end(self, name: str, note: str) -> None:
-        """The operator's decision that the list really does end at this object (the
-        service was down since; nothing was deleted after it), although it is old."""
-        self.accept(f"{END}{name.strip()}", note)
-
-    def accept(self, name: str, note: str) -> None:
-        """The operator's decision about one object: one that cannot be read is not to be
-        read again, or one that is missing is to be taken as known. Kept with its reason.
-        After this the list can be verified again; what that object held, if anything, is
-        the operator's to have dealt with."""
+    def accept(self, question: str, note: str) -> None:
+        """The operator's decision on one open question, after looking into it: the list
+        is to be taken as it is in that respect. Kept with its reason. For something that
+        is gone and cannot be recovered, this accepts that deletions it held may be back."""
         note = " ".join(note.split())
         if len(note) < 12:
             raise LedgerError("say why, in words: the decision is kept with its reason")
+        asked = {one.id: one.said for one in self.inspect().open}
+        if question not in asked:
+            raise LedgerError("no such open question (permitnav deletions status lists them)")
         with self._connect() as conn, conn.transaction():
             conn.execute(
-                "INSERT INTO ledger_object (name, note) VALUES (%s, %s)"
-                " ON CONFLICT (name) DO UPDATE SET note = EXCLUDED.note",
-                (name.strip(), note),
+                "INSERT INTO ledger_question (id, said, closed_at, note) VALUES (%s, %s, now(), %s)"
+                " ON CONFLICT (id) DO UPDATE SET closed_at = now(), note = EXCLUDED.note",
+                (question, asked[question], f"accepted by the operator: {note}"),
             )
 
     def used(self) -> bool:

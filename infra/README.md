@@ -144,22 +144,26 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   kept a list with `DELETION_LEDGER` unset (`DELETION_LEDGER=off` to do without on purpose).
   Never set, the API says so at each start and a restore brings back what was deleted
   after the backup; the privacy notice says which is the case.
-  **If accounts answer 503 "signed-in use is paused"**, the list could not be applied or
-  verified: `sudo $C logs api | grep -i "deletion list"` says which. Unreachable mends
-  itself. "could not be verified" needs you: `sudo $C exec api permitnav deletions status`
-  says what is wrong, one line each:
-  - *could not be read in full*: look at it (`gcloud storage cat gs://<bucket>/deletions/<name>`),
-    make sure what it lists is deleted, then `deletions accept <name> --reason "..."`.
-  - *should be on the list and is not there*: first check `DELETION_LEDGER` names the right
-    bucket and prefix. If it does, recover the object from the bucket's 7 days of soft delete
-    (`gcloud storage restore`), or restore a newer backup. Only if neither is possible:
-    `deletions accept <name> --reason "..."`, which accepts that whatever it listed as
-    deleted, and anything on objects lost before it, may be back. Say so in the reason.
-  - *the list's newest object was written days ago*: if the service was down since then,
-    `deletions accept-end <name> --reason "down from ... to ..."`; if it was not, the end of
-    the list is lost: treat it as the case above.
-  Accounts are served again at the next try (within ten minutes; `sudo $C restart api` at
-  once).
+  **If accounts answer 503 "signed-in use is paused"**, the list could not be applied or is
+  in question: `sudo $C logs api | grep -i "deletion list"` says which. Unreachable mends
+  itself. A question needs you: `sudo $C exec api permitnav deletions status` prints each
+  open question with its id and what it means:
+  - `unreadable:<object>`: look at it (`gcloud storage cat gs://<bucket>/deletions/<object>`)
+    and make sure what it lists is deleted.
+  - `absent:<object>` or `gap:<object>`: first check that `DELETION_LEDGER` names the right
+    bucket and prefix (an `absent` question closes by itself once the object is found). If
+    it does, recover the missing objects from the bucket's 7 days of soft delete
+    (`gcloud storage ls --soft-deleted`, `gcloud storage restore`), or restore a newer
+    backup.
+  - `end:<object>`: the list's newest object is more than a day old. If the service was
+    simply down since then, that is the answer. If it was running, writing to the list had
+    failed (the API's log says "deletions not written to the list yet") and the deletions
+    made since are on no list.
+  When a question cannot be put right:
+  `sudo $C exec api permitnav deletions accept '<question id>' --reason "<what you found>"`.
+  That accepts the list as it is in that respect, including that deletions it no longer
+  shows may be back; the reason is kept. Accounts are served again at the next try (within
+  ten minutes; `sudo $C restart api` at once).
 - **Daily spend cap:** the site declines questions once a day's model spend reaches
   `DAILY_SPEND_CAP_USD` (default 5, Stockholm days; set it in `.env` to change it, then
   `sudo $C up -d`). It limits what a leaked access token can cost; normal use is a few cents

@@ -11,6 +11,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import psycopg
+
 from permitnav import db
 from permitnav.answering.answerer import AnswerConfig
 from permitnav.corpus.chunking import STRATEGIES
@@ -1156,6 +1158,13 @@ def cmd_users(args: argparse.Namespace) -> int:
     from permitnav.auth.routes import from_environment
     from permitnav.auth.sessions import Accounts
 
+    auth = None if args.action == "role" else from_environment()
+    closed = _not_applied(auth.accounts.connect if auth else None)
+    if closed:
+        # A database that has not caught up with the list of deletions may hold accounts
+        # their owners deleted: nothing is read from it or changed in it by address.
+        print(f"not done: {closed} (permitnav deletions status)")
+        return 1
     if args.action == "role":
         if args.role is None:
             print("users role <email> <user|maintainer>")
@@ -1167,7 +1176,6 @@ def cmd_users(args: argparse.Namespace) -> int:
         many = "s" if changed != 1 else ""
         print(f"{changed} account{many} now {args.role}; signed out everywhere")
         return 0
-    auth = from_environment()
     if auth is None:
         print("accounts are switched off here (AUTH_ENABLED)")
         return 1
@@ -1183,10 +1191,6 @@ def cmd_users(args: argparse.Namespace) -> int:
             return 2
         from permitnav.review import Refused, Review
 
-        closed = _not_applied()
-        if closed:
-            print(f"not made: {closed} (permitnav deletions status)")
-            return 1
         operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
         try:
             for user_id in ids:
@@ -1241,22 +1245,32 @@ def cmd_users(args: argparse.Namespace) -> int:
     return 0
 
 
-def _not_applied() -> str | None:
+def _not_applied(connect: Callable[[], psycopg.Connection] | None = None) -> str | None:
     """Why nothing of anyone's may be read just now, or None. Where deletions are listed
     outside the database, a database that has not taken in the whole list may be a
     restored one, holding what its owner deleted: the operator's tools read nothing from
     it either, until the list has been applied."""
     from permitnav import ledger
 
-    kept = ledger.from_environment()
-    if kept is None:
-        return None
+    kept = ledger.from_environment(connect)
     try:
+        if kept is None:
+            # No list set here. On a database that has kept one, that is a setting gone
+            # missing, not a database with nothing to catch up with.
+            if ledger.switched_off():
+                return None
+            try:
+                used = ledger.Ledger(ledger.Directory("/nonexistent"), connect).used()
+            except psycopg.errors.UndefinedTable:
+                return None  # a database from before the list
+            if used:
+                return "this database has kept a deletion list and DELETION_LEDGER is not set here"
+            return None
         found = kept.inspect()
     except ledger.LedgerError as error:
         return f"the deletion list could not be read ({error})"
     if found.objects or not found.verified:
-        return "the deletion list has not been applied to this database"
+        return "the deletion list has not been applied to this database, or is in question"
     return None
 
 
@@ -1378,23 +1392,15 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 
 def _unverified(found: Replayed) -> None:
-    for name in found.unreadable:
-        print(f"NOT VERIFIED: {name} could not be read in full")
-    for name in found.missing:
-        print(
-            f"NOT VERIFIED: {name} should be on the list and is not there. What it held, and"
-            " whether objects before it are gone too, cannot be known from here: recover it"
-            " from the bucket's soft delete, or restore a newer backup. Accepting it means"
-            " accepting that deletions may be back."
-        )
-    if found.ends:
-        print(
-            f"NOT VERIFIED: the list's newest object, {found.ends[0]}, was written"
-            f" {found.ends[1]}; one is written every day. Either the end of the list is lost"
-            " or the service was down since then (then: deletions accept-end)."
-        )
+    for one in found.open:
+        print(f"IN QUESTION  {one.id}\n    {one.said}.")
     if not found.verified:
-        print("no account is served until this is resolved (see infra/README.md)")
+        print(
+            "No account is served while a question is open. Recover what is missing (the"
+            " bucket keeps removed objects 7 days) or restore a newer backup; if that cannot"
+            " be done: permitnav deletions accept <question> --reason <why>, which accepts"
+            " that deletions the list no longer shows may be back. See infra/README.md."
+        )
 
 
 def cmd_deletions(args: argparse.Namespace) -> int:
@@ -1403,13 +1409,11 @@ def cmd_deletions(args: argparse.Namespace) -> int:
     `status`: how many deletions are not on the list yet, and whether the list can be
     verified: every object new to this database read in full, and none missing.
     `push`: write the ones that are not.
-    `accept <object> --reason <why>`: the operator's decision about an object that cannot
-    be read, or one that is missing, after looking into it: taken as dealt with, so that
-    the list can be verified again and accounts served. Kept with its reason. For an
-    object that is gone and cannot be recovered, this accepts that whatever it listed as
-    deleted may be back.
-    `accept-end <object> --reason <why>`: the list's newest object is old, and that is
-    right (the service was down since then): it really is the end.
+    `accept <question> --reason <why>`: the operator's decision on one open question
+    (`status` lists them, each with its id), after looking into it: the list is taken as
+    it is in that respect, so that accounts can be served again. Kept with its reason. For
+    something that is gone and cannot be recovered, this accepts that whatever it listed
+    as deleted may be back.
     `replay`: remove from the database whatever the list says was deleted. The service
     does this by itself each time it starts; this is for doing it by hand after a restore,
     before the service is started (run `permitnav migrate` first: an older backup does not
@@ -1422,6 +1426,11 @@ def cmd_deletions(args: argparse.Namespace) -> int:
         return 1
     try:
         if args.action == "push":
+            closed = _not_applied()
+            if closed:
+                # A database that has not caught up with the list must not add to it.
+                print(f"not written: {closed} (permitnav deletions status)")
+                return 1
             print(f"{kept.push()} deletions written to the list")
         elif args.action == "replay":
             found = kept.replay()
@@ -1430,21 +1439,18 @@ def cmd_deletions(args: argparse.Namespace) -> int:
                 f" {found.conversations} conversations, {found.accounts} accounts"
             )
             _unverified(found)
-        elif args.action in ("accept", "accept-end"):
+        elif args.action == "accept":
             if not args.name or not args.reason:
-                print(f"deletions {args.action} <object name> --reason <why>")
+                print("deletions accept <question id> --reason <why>")
                 return 2
-            if args.action == "accept":
-                kept.accept(args.name, args.reason)
-            else:
-                kept.accept_end(args.name, args.reason)
-            print(f"{args.name}: noted; the list is checked again at the next try")
+            kept.accept(args.name, args.reason)
+            print(f"{args.name}: accepted; the list is looked at again at the next try")
         else:
             print(f"{kept.waiting()} deletions not on the list yet")
             found = kept.inspect()
             print(f"{found.objects} objects new to this database, {found.listed} deletions on them")
             if found.verified:
-                print("the list is verified: all of it was read, and nothing it names is missing")
+                print("nothing about the list is in question")
             _unverified(found)
     except ledger.LedgerError as error:
         print(f"failed: {error}")
@@ -2705,9 +2711,9 @@ def main(argv: list[str] | None = None) -> int:
     dl = sub.add_parser(
         "deletions", help="the list of deletions outside the database: status, push, replay"
     )
-    dl.add_argument("action", choices=["status", "push", "replay", "accept", "accept-end"])
-    dl.add_argument("name", nargs="?", help="accept: the object's name")
-    dl.add_argument("--reason", help="accept: why it is taken as dealt with")
+    dl.add_argument("action", choices=["status", "push", "replay", "accept"])
+    dl.add_argument("name", nargs="?", help="accept: the question's id, as `status` prints it")
+    dl.add_argument("--reason", help="accept: why the list is taken as it is")
     dl.set_defaults(run=cmd_deletions)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"

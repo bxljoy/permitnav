@@ -6,10 +6,12 @@
 ALTER TABLE deletion_record ADD COLUMN ledgered_at timestamptz;
 CREATE INDEX ON deletion_record (deleted_at) WHERE ledgered_at IS NULL;
 
--- Which objects of the list this database has already taken in (written by it, or applied
--- to it): the service reads only the others when it starts. A restore brings back the
--- backup's copy of this table, so exactly the objects written since that backup are read
--- again, which are the ones that hold what the backup does not know was deleted.
+-- Which objects of the list this database has taken in (written by it, or applied to it),
+-- each with its number in the list and when it was written: the service reads only the
+-- others when it starts, and can tell whether it is level with the list, behind it (a
+-- restore: the objects written since the backup are read again) or ahead of it (the list is
+-- short of objects this database knows, or is being looked for in the wrong place).
+--
 -- Dropped first, and never "IF NOT EXISTS": a restore with `pg_restore --clean` of a backup
 -- from before this migration leaves a table the backup does not have. Kept, it would still
 -- "know" every object, nothing would be read again, and everything deleted since the
@@ -17,10 +19,23 @@ CREATE INDEX ON deletion_record (deleted_at) WHERE ledgered_at IS NULL;
 DROP TABLE IF EXISTS ledger_object;
 CREATE TABLE ledger_object (
   name        text        PRIMARY KEY,
+  seq         bigint      NOT NULL,
+  written_at  timestamptz NOT NULL,
   applied_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX ON ledger_object (seq);
 
--- Why an object counts as taken in without having been read whole: the operator looked at
--- an object that could not be read, or at the gap a missing one left, and decided
--- (`permitnav deletions accept`). NULL: written or applied in the ordinary way.
-ALTER TABLE ledger_object ADD COLUMN note text;
+-- What a look at the list found wrong with it, kept until it is answered: an object that
+-- cannot be read, one that should be there and is not, a gap, an end that is days old.
+-- While any is open, no account is served. A question is closed by the operator's decision
+-- (`permitnav deletions accept`, kept here with its reason) or by a later look that finds
+-- the thing itself put right; never by the evidence going away (the bucket removes old
+-- objects by itself, and a question must not be answered by that).
+DROP TABLE IF EXISTS ledger_question;
+CREATE TABLE ledger_question (
+  id          text        PRIMARY KEY,
+  said        text        NOT NULL,
+  first_seen  timestamptz NOT NULL DEFAULT now(),
+  closed_at   timestamptz,
+  note        text
+);
