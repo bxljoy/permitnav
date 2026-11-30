@@ -9,6 +9,9 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import psycopg
 
 from permitnav import db
 from permitnav.answering.answerer import AnswerConfig
@@ -20,6 +23,9 @@ STATUTES = {
     "2005:716": "Utlänningslag",
     "2006:97": "Utlänningsförordning",
 }
+
+if TYPE_CHECKING:
+    from permitnav.ledger import Replayed
 
 
 def _raw_dir() -> Path:
@@ -1152,6 +1158,13 @@ def cmd_users(args: argparse.Namespace) -> int:
     from permitnav.auth.routes import from_environment
     from permitnav.auth.sessions import Accounts
 
+    auth = None if args.action == "role" else from_environment()
+    closed = _not_applied(auth.accounts.connect if auth else None)
+    if closed:
+        # A database that has not caught up with the list of deletions may hold accounts
+        # their owners deleted: nothing is read from it or changed in it by address.
+        print(f"not done: {closed} (permitnav deletions status)")
+        return 1
     if args.action == "role":
         if args.role is None:
             print("users role <email> <user|maintainer>")
@@ -1163,7 +1176,6 @@ def cmd_users(args: argparse.Namespace) -> int:
         many = "s" if changed != 1 else ""
         print(f"{changed} account{many} now {args.role}; signed out everywhere")
         return 0
-    auth = from_environment()
     if auth is None:
         print("accounts are switched off here (AUTH_ENABLED)")
         return 1
@@ -1221,7 +1233,45 @@ def cmd_users(args: argparse.Namespace) -> int:
             )
             return 1
     print(f"{gone} account{'s' if gone != 1 else ''} deleted, here and at the sign-in service")
+    from permitnav import ledger
+
+    kept = ledger.from_environment(auth.accounts.connect)
+    if kept is not None:
+        try:
+            kept.push()
+        except Exception as error:  # the service writes it within ten minutes
+            said = str(error) if isinstance(error, ledger.LedgerError) else type(error).__name__
+            print(f"not written to the deletion list yet ({said}); the service will")
     return 0
+
+
+def _not_applied(connect: Callable[[], psycopg.Connection] | None = None) -> str | None:
+    """Why nothing of anyone's may be read just now, or None. Where deletions are listed
+    outside the database, a database that has not taken in the whole list may be a
+    restored one, holding what its owner deleted: the operator's tools read nothing from
+    it either, until the list has been applied."""
+    from permitnav import ledger
+
+    kept = ledger.from_environment(connect)
+    try:
+        if kept is None:
+            # No list set here. On a database that has kept one, that is a setting gone
+            # missing, not a database with nothing to catch up with.
+            if ledger.switched_off():
+                return None
+            try:
+                used = ledger.Ledger(ledger.Directory("/nonexistent"), connect).used()
+            except psycopg.errors.UndefinedTable:
+                return None  # a database from before the list
+            if used:
+                return "this database has kept a deletion list and DELETION_LEDGER is not set here"
+            return None
+        found = kept.inspect()
+    except ledger.LedgerError as error:
+        return f"the deletion list could not be read ({error})"
+    if found.objects or not found.verified:
+        return "the deletion list has not been applied to this database, or is in question"
+    return None
 
 
 def cmd_review(args: argparse.Namespace) -> int:
@@ -1242,6 +1292,11 @@ def cmd_review(args: argparse.Namespace) -> int:
     from permitnav.review import NEEDS_AGREEMENT, PURPOSES, Refused, Review
 
     review = Review()
+    if args.action in ("show", "find"):
+        closed = _not_applied()
+        if closed:
+            print(f"not shown: {closed} (permitnav deletions status)")
+            return 1
     if args.action == "flagged":
         found = review.flagged(args.days)
         for one in found:
@@ -1255,7 +1310,13 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.action == "log":
         entries = review.log(args.days)
         for e in entries:
-            what = f"answer {e.message_id}" if e.message_id else f"conversation {e.conversation_id}"
+            what = (
+                f"answer {e.message_id}"
+                if e.message_id
+                else f"conversation {e.conversation_id}"
+                if e.conversation_id
+                else "an account"
+            )
             print(
                 f"{e.at:%Y-%m-%d %H:%M}  {e.operator}  {e.purpose or '(none given)'}  "
                 f"{e.command}  {what}  reason: {e.reason}"
@@ -1327,6 +1388,100 @@ def cmd_review(args: argparse.Namespace) -> int:
             print(f"  check: {c['status']}, faithful: {c['faithful']}; {c['reason']}")
             for claim in c["unsupported"] or []:
                 print(f"    unsupported: {claim}")
+    return 0
+
+
+def _unverified(found: Replayed) -> None:
+    for one in found.open:
+        print(f"IN QUESTION  {one.id}\n    {one.said}.")
+    if not found.verified:
+        print(
+            "While a question is open the service serves no account (one about the list's"
+            " end is asked when the service starts, not while it runs). Recover what is"
+            " missing (the bucket keeps removed objects 7 days) or restore a newer backup;"
+            " if that cannot be done: permitnav deletions accept <question> --reason <why>,"
+            " which accepts that deletions the list no longer shows may be back. See"
+            " infra/README.md."
+        )
+
+
+def cmd_deletions(args: argparse.Namespace) -> int:
+    """The list of deletions kept outside the database (permitnav.ledger; DELETION_LEDGER).
+
+    `status`: how many deletions are not on the list yet, and what, if anything, is in
+    question about the list.
+    `check`: the same in one line, for the nightly job: exits 1 when something needs a
+    person (a question open, deletions waiting for more than an hour, a list not written
+    to for hours).
+    `push`: write the ones that are not.
+    `accept <question> --reason <why>`: the operator's decision on one open question
+    (`status` lists them, each with its id), after looking into it: the list is taken as
+    it is in that respect, so that accounts can be served again. Kept with its reason. For
+    something that is gone and cannot be recovered, this accepts that whatever it listed
+    as deleted may be back.
+    `replay`: remove from the database whatever the list says was deleted. The service
+    does this by itself each time it starts; this is for doing it by hand after a restore,
+    before the service is started (run `permitnav migrate` first: an older backup does not
+    have the columns this needs)."""
+    from permitnav import ledger
+
+    kept = ledger.from_environment()
+    if kept is None:
+        print("no deletion list here (DELETION_LEDGER is not set)")
+        return 1
+    try:
+        if args.action == "push":
+            closed = _not_applied()
+            if closed:
+                # A database that has not caught up with the list must not add to it.
+                print(f"not written: {closed} (permitnav deletions status)")
+                return 1
+            print(f"{kept.push()} deletions written to the list")
+        elif args.action == "replay":
+            found = kept.replay()
+            print(
+                f"{found.objects} new objects with {found.listed} deletions; removed again:"
+                f" {found.conversations} conversations, {found.accounts} accounts"
+            )
+            _unverified(found)
+        elif args.action == "accept":
+            if not args.name or not args.reason:
+                print("deletions accept <question id> --reason <why>")
+                return 2
+            kept.accept(args.name, args.reason)
+            print(f"{args.name}: accepted; the list is looked at again at the next try")
+        elif args.action == "check":
+            found = kept.inspect()
+            with db.connect() as conn:
+                late = conn.execute(
+                    "SELECT count(*) FROM deletion_record WHERE ledgered_at IS NULL"
+                    " AND deleted_at < now() - interval '1 hour'"
+                ).fetchone()
+            waiting = late[0] if late else 0
+            wrong = [one.id for one in found.open]
+            if waiting:
+                wrong.append(f"{waiting} deletions not written to the list for over an hour")
+            if found.stale_h is not None and not any(w.startswith("end:") for w in wrong):
+                wrong.append(f"the list not written to for {found.stale_h:.0f} hours")
+            if wrong:
+                print(f"DELETION LIST NEEDS ATTENTION: {'; '.join(wrong)}")
+                return 1
+            print(
+                "DELETION LIST OK: applied, nothing in question, written to in the last two hours"
+            )
+        else:
+            print(f"{kept.waiting()} deletions not on the list yet")
+            found = kept.inspect()
+            print(f"{found.objects} objects new to this database, {found.listed} deletions on them")
+            if found.verified:
+                print("nothing about the list is in question")
+            _unverified(found)
+    except ledger.LedgerError as error:
+        print(f"failed: {error}")
+        return 1
+    except Exception as error:  # an older database without the columns, the database away
+        print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+        return 1
     return 0
 
 
@@ -2577,6 +2732,13 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
+    dl = sub.add_parser(
+        "deletions", help="the list of deletions outside the database: status, push, replay"
+    )
+    dl.add_argument("action", choices=["status", "check", "push", "replay", "accept"])
+    dl.add_argument("name", nargs="?", help="accept: the question's id, as `status` prints it")
+    dl.add_argument("--reason", help="accept: why the list is taken as it is")
+    dl.set_defaults(run=cmd_deletions)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"
     )

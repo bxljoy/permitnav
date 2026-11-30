@@ -10,7 +10,7 @@ import { authConfig, type Operator } from "./api";
 /** What the page knows of the server: who runs it (`null`: the server did not say) and
  * whether it keeps the conversations of signed-in people. "loading" and "failed" are not
  * "the server did not say": the page must not report as missing what it has not been told. */
-export type Told = "loading" | "failed" | { operator: Operator | null; conversations: boolean };
+export type Told = "loading" | "failed" | { operator: Operator | null; conversations: boolean; replayed?: boolean };
 
 export const UPDATED = "30 November 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
@@ -40,6 +40,10 @@ export function Privacy({ told }: { told: Told }) {
   // Whether signed-in people's conversations are kept on this server. Not known (still
   // loading, or unreachable): described as kept, the case that tells a person more.
   const kept = known ? known.conversations : true;
+  // Whether this server lists deletions outside its database and applies them again after
+  // a restore: yes, no, or not known (still loading, or unreachable), which is neither
+  // claimed nor denied.
+  const replayed = known ? known.replayed === true : null;
   return (
     <main className="notice">
       <article>
@@ -333,17 +337,41 @@ export function Privacy({ told }: { told: Told }) {
           schedule, without a guaranteed time
           {kept ? ", so a deleted conversation or account remains in backups for about 40 days before it is gone for good" : ", so a deleted account remains in backups for about 40 days before it is gone for good"}.
         </p>
-        <p>
-          One limit to know about: if the database ever had to be restored from a backup, what was deleted after that
-          backup was made would come back with it. The safeguard against this, a list of deletions kept outside the
-          database and applied again after a restore, is not built yet.
-        </p>
+        {replayed === null ? (
+          <p className="notice-gap">
+            Whether this server keeps a list of deletions outside its database, and applies it again after a restore,
+            could not be loaded just now. Reload the page to see it.
+          </p>
+        ) : replayed ? (
+          <p>
+            If the database ever had to be restored from a backup, the backup would hold what was deleted after it was
+            made. So that it does not stay, each deletion of a conversation or an account is also written to a list
+            kept outside the database: an identifier and a time, with no content and no address. Each time the service
+            starts, it removes from the database everything on that list, and until it has done so nobody's account is
+            served. If the list cannot be reached, no account is served until it can. If it cannot be read in full,
+            does not hold what this database knows it should, or was last written to more than two hours before the
+            service starts, no account is served until the operator has looked into it. If a part of the list is lost
+            and cannot be recovered, the operator can only accept that loss, and what was deleted on that part would
+            then be back. A deletion you make here is written to the list right after it is made, and one that the service
+            or the operator completes, within ten minutes; if writing fails, it is tried again every ten minutes. What
+            the list does not cover: a deletion that had not reached it when the database was lost, or that was asked
+            for and had not finished, would come back with the backup; and so would a saved answer you withdrew, which
+            is not on the list. The loss of the list's last two hours would not be noticed. A restore also signs
+            everyone out.
+          </p>
+        ) : (
+          <p>
+            One limit to know about: if the database ever had to be restored from a backup, what was deleted after
+            that backup was made would come back with it. The safeguard against this, a list of deletions kept
+            outside the database and applied again after a restore, is not in use on this server.
+          </p>
+        )}
 
         <h3>Not removed</h3>
         <ul>
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
-            address. It is what the safeguard above will work from.
+            address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.
           </li>
           <li>
             <strong>Public legal text:</strong> the passages of law and of Migrationsverket's pages that answers were
@@ -422,7 +450,12 @@ export default function PrivacyPage() {
   useEffect(() => {
     document.title = "Privacy and terms · PermitNav";
     authConfig().then(
-      (config) => setTold({ operator: config.operator ?? null, conversations: config.conversations === true }),
+      (config) =>
+        setTold({
+          operator: config.operator ?? null,
+          conversations: config.conversations === true,
+          replayed: config.deletions_replayed === true,
+        }),
       () => setTold("failed"), // the rest of the page is still worth reading
     );
   }, []);

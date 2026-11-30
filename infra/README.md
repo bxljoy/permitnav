@@ -97,11 +97,99 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   indexes the new one, all in one transaction, and logs each as `reread` (never `changed`).
 - **Backups:** nightly at 03:30 UTC (`systemctl list-timers permitnav-backup.timer`), kept
   30 days. The VM can create, list and read backups, but not delete or overwrite them. Restore
-  on the VM:
+  on the VM. Nobody may be served from the restored data, no backup taken of it and no deploy
+  run over it before the deletions made since the backup have been applied to it again. As
+  root, holding the deploy lock for the whole of it:
   ```
-  gcloud storage cp gs://<bucket>/db/<file>.dump /tmp/restore.dump
-  sudo $C exec -T db pg_restore --clean --if-exists -U permitnav -d permitnav < /tmp/restore.dump
+  sudo flock /run/permitnav-deploy.lock bash -s <<'RESTORE'
+  set -euo pipefail
+  cd /opt/permitnav
+  C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
+  # The list must be the one the service has been writing to: a place that holds nothing
+  # would be found out only if this database had used the list before its backup.
+  grep -qx 'DELETION_LEDGER=gs://<backup bucket>/deletions' .env || { echo "check DELETION_LEDGER"; exit 1; }
+  systemctl stop permitnav-backup.timer
+  gcloud storage cp gs://<backup bucket>/db/<file>.dump /tmp/restore.dump
+  $C stop api
+  # Into an emptied database, in one transaction: --clean would leave tables the backup
+  # does not have (the list's own bookkeeping among them), and a half-restored database
+  # must never be what a start finds.
+  $C exec -T db psql -U permitnav -d permitnav -v ON_ERROR_STOP=1 \
+    -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public' -c 'CREATE EXTENSION IF NOT EXISTS vector'
+  $C exec -T db pg_restore --single-transaction --no-owner -U permitnav -d permitnav < /tmp/restore.dump
+  $C exec -T db psql -U permitnav -d permitnav -c 'TRUNCATE user_session'
+  $C exec -T db psql -U permitnav -d permitnav \
+    -c 'SELECT id, deletion_requested_at FROM app_user WHERE deletion_requested_at IS NOT NULL'
+  $C up -d api
+  rm /tmp/restore.dump
+  RESTORE
+  sudo $C logs api | grep -i "deletion list"
+  sudo systemctl start permitnav-backup.timer
   ```
+  `TRUNCATE user_session` signs everyone out: a restore brings back sessions that had been
+  ended since the backup. An account the last query lists was being deleted when the backup
+  was made; the service completes that deletion ten minutes after it has started and applied
+  the list. If that is wrong for one of them (the person was told nothing was deleted), clear
+  its mark within those ten minutes:
+  `sudo $C exec -T db psql -U permitnav -d permitnav -c "UPDATE app_user SET deletion_requested_at = NULL WHERE id = '<id>'"`.
+  **After a restore the API normally asks one question before it serves any account**: the
+  list's newest object is older than two hours, because the service was down that long.
+  `sudo $C exec api permitnav deletions status` shows it with the time that object was
+  written. If that time is when the service stopped (up to about 70 minutes before it
+  stopped or the database was lost, whichever came first), the list is whole: `sudo $C exec api permitnav deletions accept 'end:<object>' --reason "the service
+  stopped at ..."`. If the service ran on after that time, deletions made since are not on
+  the list: see the `end:` case below before accepting. The API applies
+  the list of deletions each time it starts and logs "the deletion list was applied: N new
+  objects, M deletions on them; removed what a restore brought back: X conversations, Y
+  accounts". Until it has, it serves no account (signed-in requests answer 503), and
+  `permitnav review show` and `find` and every `users` command do nothing (`review flagged`
+  and `log` still list ids and times). Start the backup timer again only
+  after that line. By hand, with the API stopped:
+  `sudo $C run --rm api sh -c "permitnav migrate && permitnav deletions replay"`.
+- **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
+  every deletion of a conversation or an account is also written there, as an id and a time,
+  so that a restore does not bring it back. `permitnav deletions status` says how many are
+  not written yet (normally 0) and whether the list is verified. A bucket that does not
+  exist or may not be used stops the API's start, and so does starting a database that has
+  kept a list with `DELETION_LEDGER` unset (`DELETION_LEDGER=off` to do without on purpose).
+  Never set, the API says so at each start and a restore brings back what was deleted
+  after the backup; the privacy notice says which is the case.
+  **If accounts answer 503 "signed-in use is paused"**, the list could not be applied or is
+  in question: `sudo $C logs api | grep -i "deletion list"` says which. Unreachable mends
+  itself. A question needs you: `sudo $C exec api permitnav deletions status` prints each
+  open question with its id and what it means:
+  - `unreadable:<object>`: look at it (`gcloud storage cat gs://<bucket>/deletions/<object>`)
+    and make sure what it lists is deleted.
+  - `absent:<object>` or `gap:<object>`: first check that `DELETION_LEDGER` names the right
+    bucket and prefix (an `absent` question closes by itself once the object is found). If
+    it does, recover the missing objects from the bucket's 7 days of soft delete
+    (`gcloud storage ls --soft-deleted`, `gcloud storage restore`), or restore a newer
+    backup.
+  - `end:<object>`: the list's newest object is more than two hours old, and one is written
+    every hour while the service runs. First check `DELETION_LEDGER` (a wrong place can end
+    here too). If the service stopped at about the time shown, that is the list's end and
+    nothing is missing. If it was running after that time, writing to the list had failed
+    (the API's log says "deletions not written to the list yet"; the nightly job reports it)
+    and the deletions made since are on no list: accepting means they may be back. If
+    accounts were closed over another question since that time, nothing was written and
+    nothing could be deleted: that is the list's end too. The answer holds for two hours;
+    if the list still ends there at a later start, it is asked again. While the list is
+    more than two hours stale, `review`, `users` and `deletions push` also stay closed
+    until this is answered, even on a service that is running. Not asked about: the loss of
+    the list's last two hours, and a restore made within two hours of its newest object.
+  - `foreign:<object>`: the place named holds another list than this database's. Check
+    `DELETION_LEDGER`; do not accept this unless you know why that object is there. If the
+    place is right and this database was first started against a wrong or empty one (it
+    then began a list of its own), restore the backup again with the right setting; do not
+    accept.
+  - `gap:<object>` saying "two writers": two objects were given one number (an upload that
+    arrived late). Both were applied; accept it.
+  When a question cannot be put right:
+  `sudo $C exec api permitnav deletions accept '<question id>' --reason "<what you found>"`.
+  That accepts the list as it is in that respect, including that deletions it no longer
+  shows may be back; the reason is kept. Accounts are served again at the next try (within
+  ten minutes. A restart is sooner but is a start: if the list's newest object is by then
+  more than two hours old, it asks about the end as well).
 - **Daily spend cap:** the site declines questions once a day's model spend reaches
   `DAILY_SPEND_CAP_USD` (default 5, Stockholm days; set it in `.env` to change it, then
   `sudo $C up -d`). It limits what a leaked access token can cost; normal use is a few cents

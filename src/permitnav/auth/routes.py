@@ -49,6 +49,10 @@ SESSION_MAX_AGE = 30 * 24 * 3600  # the cookie's; the database decides when a se
 PENDING_TTL = 15 * 60
 STATE_TTL = 10 * 60
 CLOSED = "registration is not open yet"
+# While the service is making sure it holds nothing that was deleted (permitnav.ledger).
+PAUSED = (
+    "Signed-in use is paused while the service checks its record of deletions. Try again later."
+)
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 Email = Annotated[str, StringConstraints(min_length=3, max_length=254, strip_whitespace=True)]
@@ -116,6 +120,10 @@ class Auth:
     per_client: Limiter = field(default_factory=lambda: Limiter(20, 3600))
     per_address: Limiter = field(default_factory=lambda: Limiter(3, 3600))
     sent: Limiter = field(default_factory=lambda: Limiter(200, 3600))
+    # True while nobody's account may be served: after a start, until the list of deletions
+    # kept outside the database has been applied (what a restore brought back must be gone
+    # before anyone can see it). Set by the app; never true where there is no such list.
+    paused: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
         if len(self.secret) < sealed.MIN_SECRET_CHARS:
@@ -127,6 +135,8 @@ class Auth:
 
     def user(self, request: Request) -> User | None:
         """Whose session the request carries, if any."""
+        if self.paused():
+            raise HTTPException(status_code=503, detail=PAUSED)
         try:
             return self.accounts.user_for(request.cookies.get(SESSION))
         except Exception as error:  # the database away: said plainly, logged by type only
@@ -234,7 +244,11 @@ def operator() -> dict[str, str]:
 
 
 def add_routes(
-    app: FastAPI, auth: Auth | None, index: str | None = None, conversations: bool = False
+    app: FastAPI,
+    auth: Auth | None,
+    index: str | None = None,
+    conversations: bool = False,
+    ledger: bool = False,
 ) -> None:
     """`/auth/config` always (the page asks it what to show); the rest only with accounts.
     `conversations`: a signed-in person's conversations are kept on the server, which the
@@ -251,6 +265,9 @@ def add_routes(
             "google": auth.identity.google,
             "registration": auth.accounts.registration,
             "conversations": conversations,
+            # Said only where it is so: deletions are also listed outside the database
+            # and applied again after a restore (the notice words its backups by this).
+            **({"deletions_replayed": True} if ledger else {}),
             **about,
         }
 
@@ -315,6 +332,9 @@ def add_routes(
         return _finish(response, lambda: auth.identity.finish_email_link(email, given.code))
 
     def _finish(response: Response, identify: Callable[[], Any]) -> dict[str, bool]:
+        if auth.paused():
+            # No account is made, found or signed in to while none may be served.
+            raise HTTPException(status_code=503, detail=PAUSED)
         try:
             _, user_session = auth.accounts.sign_in(identify())
         except IdentityError as error:

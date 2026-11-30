@@ -55,6 +55,24 @@ elif [ -n "$capped" ]; then
   fi
 fi
 
+# The list of deletions kept outside the database (permitnav.ledger), where one is set: a
+# question open about it, deletions not written to it, or a list not written to for hours
+# needs a person, and nothing else would say so (the service's own log is not watched). An
+# ERROR here raises the same alert as a failed refresh.
+if grep -q '^DELETION_LEDGER=gs://' .env; then
+  set +e
+  "${C[@]}" run --rm -T api permitnav deletions check > "$log" 2>&1
+  list_status=$?
+  set -e
+  list=$({ grep -E '^DELETION LIST' "$log" || true; } | tail -1)
+  if [ "$list_status" -ne 0 ] || [ -z "$list" ]; then
+    report ERROR "refresh: ${list:-the deletion list could not be checked (exit $list_status)}; see infra/README.md"
+    tail -20 "$log"
+  else
+    report INFO "refresh: $list"
+  fi
+fi
+
 set +e
 "${C[@]}" run --rm -T api permitnav refresh > "$log" 2>&1
 refresh=$?

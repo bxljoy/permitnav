@@ -25,6 +25,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import anyio
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from opentelemetry import context as otel_context
@@ -40,6 +41,7 @@ from pydantic import (
 )
 
 from permitnav import conversations, tracing
+from permitnav import ledger as ledgers
 from permitnav import quota as quotas
 from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
@@ -361,6 +363,26 @@ def _first_part(error: Exception) -> str:
     return str(error).split(":", 1)[0][:80]
 
 
+def _has_kept_a_list(connect: Callable[[], Any]) -> bool:
+    """Whether this database has ever kept or applied a list of deletions. A database from
+    before the list has no such table: no. Anything else that goes wrong is not "no": the
+    start stops, because not knowing must not be taken for nothing to worry about."""
+    try:
+        return ledgers.Ledger(ledgers.Directory("/nonexistent"), connect).used()
+    except psycopg.errors.UndefinedTable:
+        return False
+    except Exception as error:
+        raise RuntimeError(
+            f"whether this database kept a list of deletions is not known ({type(error).__name__})"
+        ) from None
+
+
+def _said(error: BaseException) -> str:
+    """What may be logged of a failure of the deletion list: its own fixed wording, or the
+    type of anything else."""
+    return str(error) if isinstance(error, ledgers.LedgerError) else type(error).__name__
+
+
 def _crashed(error: BaseException) -> None:
     """Log a crash while answering by its type and the place it was raised, never its
     message or a traceback: an exception's text can repeat what it was working on (a
@@ -435,6 +457,7 @@ def create_app(
     store: Conversations | None = None,
     quota: Quota | None = None,
     account: Account | None = None,
+    ledger: ledgers.Ledger | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -445,7 +468,9 @@ def create_app(
     much one signed-in person may ask (permitnav.quota); with accounts from the environment
     it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given.
     `account`: a person's copy of their data and the deletion of their account
-    (permitnav.account); made over the accounts' own database when not given."""
+    (permitnav.account); made over the accounts' own database when not given. `ledger`:
+    the list of deletions kept outside the database (permitnav.ledger); with accounts from
+    the environment it is from the environment too (DELETION_LEDGER)."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
     ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
@@ -458,23 +483,157 @@ def create_app(
         store = Conversations()
     if store is not None and auth is None:
         raise RuntimeError("conversations are kept for accounts: there are none")
+    if ours and auth is not None and ledger is None:
+        ledger = ledgers.from_environment(auth.accounts.connect)
+    if auth is not None and ledger is not None:
+        # Closed until the list has been applied, from the first moment: an app whose
+        # start-up never ran (mounted inside another, or under a server that skips it)
+        # serves no account, instead of serving a database nobody checked.
+        auth.paused = lambda: not state.get("replayed", False)
     if auth is not None and account is None:
         secret = auth.secret
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
+    stopping = threading.Event()  # set when the service stops: its threads end
+
+    def listed() -> None:
+        """Write the deletions just made to the list outside the database. Never the
+        person's problem: what cannot be written now is written by the housekeeping."""
+        if ledger is None:
+            return
+        try:
+            ledger.push()
+        except Exception as error:
+            log.error("deletions not written to the list yet: %s", _said(error))
+
+    def listed_soon() -> None:
+        """The same, without making the person who deleted wait for it."""
+        if ledger is not None:
+            threading.Thread(target=listed, daemon=True).start()
+
+    def replayed(starting: bool = False, ask_end: bool = True) -> bool:
+        """Remove again whatever the list outside the database says was deleted (after a
+        restore, that is what a backup brought back). True when it was done. Until it is,
+        nobody's account is served (`auth.paused`). `starting`: a list that is refused or
+        not there stops the start, since waiting does not mend a wrong setting."""
+        if ledger is None:
+            return True
+        try:
+            found = ledger.replay(ask_end=ask_end)
+            if (
+                ask_end
+                and found.stale_h is not None
+                and not any(one.id.startswith("end:") for one in found.open)
+            ):
+                # The list's end is old and the operator has answered for it. While this
+                # process stays closed over something else, nothing can be deleted and
+                # nothing is written: the answer goes on holding, and is not asked for
+                # again every two hours (a new start asks).
+                state["end_answered"] = True
+        except ledgers.LedgerError as error:
+            if starting and error.misconfigured:
+                raise RuntimeError(f"DELETION_LEDGER cannot be used: {error}") from None
+            log.error("the deletion list was not applied: %s", _said(error))
+            return False
+        except Exception as error:
+            log.error("the deletion list was not applied: %s", _said(error))
+            return False
+        # Said at every start, so that "applied, nothing to remove" can be told from "did
+        # not run".
+        log.warning(
+            "the deletion list was applied: %d new objects, %d deletions on them;"
+            " removed what a restore brought back: %d conversations, %d accounts",
+            found.objects,
+            found.listed,
+            found.conversations,
+            found.accounts,
+        )
+        if not found.verified:
+            # Something on the list could not be read, or part of it is not there: it may
+            # be short of a deletion. Not served on that footing; the operator decides
+            # (`permitnav deletions status`, then `deletions accept`).
+            log.error(
+                "the deletion list could not be verified: %d open question(s) (%s);"
+                " no account is served until they are answered",
+                len(found.open),
+                ", ".join(one.id for one in found.open),
+            )
+            return False
+        return True
+
+    def until_replayed(stop: threading.Event, ask_end: bool = True, every_s: float = 30.0) -> None:
+        """The list could not be read or verified: tried again until it is (every half
+        minute at first, then less often), and signed-in use waits for that. `ask_end`: as
+        at a start. Not when a running service closed itself over a question: nothing is
+        written to the list while it is closed, so its end grows old for that reason
+        alone, and asking about that as well would only teach the operator to wave it by."""
+        while not stop.wait(every_s):
+            if replayed(ask_end=ask_end and not state.get("end_answered", False)):
+                state["replayed"] = True
+                return
+            every_s = min(every_s * 2, FINISH_EVERY_S)
 
     def housekeeping() -> None:
         """What must happen whether or not anybody is using the site: deletions that did
-        not finish are completed, and counts of questions older than they are kept go."""
+        not finish are completed, deletions are written to the list outside the database,
+        and counts of questions older than they are kept go."""
         assert auth is not None and account is not None
+        if not state.get("replayed", False):
+            # A database whose list of deletions has not been applied may be a restored
+            # one: nothing is completed from its marks and nothing is written to the list
+            # from its records until it is known to be whole.
+            return
+        if ledger is not None:
+            # Looked at again every time, not only at the start: a restore made under a
+            # running service, or a list that has lost a part since, closes accounts too.
+            # A list that merely cannot be reached just now does not (it was applied).
+            try:
+                # Not asked at these looks: whether an old end is the end. On a database
+                # that was verified when the service started, that only means that writing
+                # to the list has not worked lately, which is said below and does not
+                # close anything; a start asks.
+                found = ledger.replay(ask_end=False)
+                if found.stale_h is not None:
+                    log.error(
+                        "the deletion list has not been written to for %d hours: deletions"
+                        " made since are not on it",
+                        found.stale_h,
+                    )
+                if found.conversations or found.accounts:
+                    log.warning(
+                        "the deletion list removed %d conversations and %d accounts"
+                        " that were back in the database",
+                        found.conversations,
+                        found.accounts,
+                    )
+                if not found.verified:
+                    log.error(
+                        "the deletion list can no longer be verified: %d open question(s) (%s);"
+                        " no account is served until they are answered",
+                        len(found.open),
+                        ", ".join(one.id for one in found.open),
+                    )
+                    state["replayed"] = False
+                    threading.Thread(
+                        target=until_replayed, args=(stopping, False), daemon=True
+                    ).start()
+                    return
+            except Exception as error:
+                log.error("the deletion list was not looked at this time: %s", _said(error))
+        # Not on the first pass after a start: a deletion left unfinished in a restored
+        # backup is completed ten minutes after the start, not at it, so that whoever
+        # restored has the time the procedure gives them to look at the accounts marked.
+        state["passes"] = state.get("passes", 0) + 1
         try:
-            done, waiting = account.finish_pending(
-                auth.identity.delete_account, prepare=auth.identity.prepare_removal
-            )
-            if done or waiting:
-                log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
+            if state["passes"] > 1:
+                done, waiting = account.finish_pending(
+                    auth.identity.delete_account, prepare=auth.identity.prepare_removal
+                )
+                if done or waiting:
+                    log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
         except Exception as error:
             log.error("unfinished deletions not looked for: %s", type(error).__name__)
+        listed()
         try:
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
@@ -530,7 +689,28 @@ def create_app(
             keep = getattr(state["service"], "keep_judgements", None)
             if keep is not None:
                 keep(store.judged)
-        stop = threading.Event()
+        stop = stopping
+        stop.clear()
+        state["passes"] = 0
+        state["end_answered"] = False
+        if auth is not None and ledger is None and ours:
+            # A database that has kept a list, started without one (a rebuilt server whose
+            # settings were written again without it): not served as if nothing were
+            # missing. Leaving the list behind on purpose is said: DELETION_LEDGER=off.
+            if not ledgers.switched_off() and _has_kept_a_list(auth.accounts.connect):
+                raise RuntimeError(
+                    "this database has kept a list of deletions and DELETION_LEDGER is not set"
+                    " (set it, or DELETION_LEDGER=off to do without)"
+                )
+            log.warning(
+                "no deletion list (DELETION_LEDGER): a restore brings back what was deleted"
+            )
+        # Before anyone is served: after a restore, this start is what removes again what
+        # had been deleted. If the list cannot be read now, the service starts, but nobody's
+        # account is served until it has been (answering questions with a token goes on).
+        state["replayed"] = replayed(starting=True)
+        if not state["replayed"]:
+            threading.Thread(target=until_replayed, args=(stop,), daemon=True).start()
         if auth is not None and account is not None:
             # Deletions that were asked for and did not finish (the process stopped, or
             # the sign-in service gave no answer): completed as the service starts, and
@@ -548,6 +728,8 @@ def create_app(
             tracing.flush()  # send the last traces
 
     app = FastAPI(title="PermitNav", version="0.0.1", lifespan=lifespan)
+    if auth is not None and account is not None:
+        app.state.housekeeping = housekeeping  # what runs every ten minutes, for tests to run
     app.add_middleware(_RequestSpan)
     quiet_access_log()
 
@@ -656,6 +838,7 @@ def create_app(
                 raise HTTPException(status_code=500, detail="not deleted") from None
             if not gone:
                 raise HTTPException(status_code=404, detail=NO_CONVERSATION)
+            listed_soon()
             return {"deleted": True}
 
         @app.post("/conversations/delete-all", dependencies=[Depends(authorised)])
@@ -663,10 +846,12 @@ def create_app(
             """Remove every conversation of the person's, and leave the account."""
             user = person(http)
             try:
-                return {"deleted": store.delete_all(user.id)}
+                gone = store.delete_all(user.id)
             except Exception as error:
                 _crashed(error)
                 raise HTTPException(status_code=500, detail="not deleted") from None
+            listed_soon()
+            return {"deleted": gone}
 
     if auth is not None and account is not None:
 
@@ -728,6 +913,7 @@ def create_app(
             except Exception as error:  # before anything was asked of anyone
                 _crashed(error)
                 raise HTTPException(status_code=503, detail=NOT_DELETED) from None
+            listed_soon()
             clear_cookie(response, SESSION)
             return {"deleted": True}
 
@@ -1117,6 +1303,8 @@ def create_app(
         auth,
         os.path.join(web_dir or "", "index.html") if built else None,
         conversations=store is not None,
+        # Claimed only for a list kept where the database's disk and backups do not reach.
+        ledger=ledger is not None and ledger.external,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so

@@ -154,7 +154,7 @@ describe("the privacy notice", () => {
     expect(words).toContain("removed 30 days after it is made and can still be recovered for 7 days after that");
     expect(words).toContain("a deleted conversation or account remains in backups for about 40 days");
     expect(words).toContain("what was deleted after that backup was made would come back with it");
-    expect(words).toContain("is not built yet");
+    expect(words).toContain("is not in use on this server");
     // The four things the notice keeps apart about deleting.
     for (const heading of [
       "Removed at once from our database",
@@ -186,6 +186,32 @@ describe("the privacy notice", () => {
     // The day's count of questions: kept apart from the account, on purpose, and said so.
     expect(words).toContain("so that deleting an account does not start a new count");
     expect(words).toContain("removed after 35 days");
+  });
+
+  it("claims the safeguard against a restore only where the server says it has it", () => {
+    const safe = text(page({ operator: { name: "Example AB" }, conversations: true, replayed: true }));
+    expect(safe).toContain("each deletion of a conversation or an account is also written to a list kept outside the database");
+    expect(safe).toContain("until it has done so nobody's account is served");
+    expect(safe).toContain("If the list cannot be reached, no account is served until it can.");
+    expect(safe).toContain("or was last written to more than two hours before the service starts, no account is served until the operator has looked into it");
+    expect(safe).toContain("The loss of the list's last two hours would not be noticed.");
+    expect(safe).toContain("the operator can only accept that loss, and what was deleted on that part would then be back");
+    // What it cannot promise is said with it.
+    expect(safe).toContain("a deletion that had not reached it when the database was lost");
+    expect(safe).toContain("or that was asked for and had not finished");
+    expect(safe).toContain("a saved answer you withdrew, which is not on the list");
+    expect(safe).toContain("one that the service or the operator completes, within ten minutes");
+    expect(safe).toContain("kept some weeks longer than any backup that could still hold what was deleted");
+    expect(safe).not.toContain("is not in use on this server");
+    // The server said it has none: the limit, as before.
+    expect(words).toContain("is not in use on this server");
+    expect(words).not.toContain("written to a list kept outside the database");
+    // Not told yet, or could not be told: neither claimed nor denied.
+    for (const unknown of [text(page("loading")), text(page("failed"))]) {
+      expect(unknown).toContain("could not be loaded just now. Reload the page to see it.");
+      expect(unknown).not.toContain("is not in use on this server");
+      expect(unknown).not.toContain("written to a list kept outside the database");
+    }
   });
 
   it("says nothing is kept on the server where the server keeps no conversations", () => {

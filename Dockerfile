@@ -53,4 +53,4 @@ ARG PERMITNAV_VERSION=unknown
 ENV PERMITNAV_VERSION=$PERMITNAV_VERSION
 
 # Migrations are idempotent; then serve. One worker: bge-m3 takes ~2–3 GB of memory.
-CMD ["sh", "-c", "permitnav migrate && exec uvicorn permitnav.api:app --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["sh", "-c", "permitnav migrate && exec uvicorn permitnav.api:app --host 0.0.0.0 --port 8000 --workers 1 --lifespan on"]

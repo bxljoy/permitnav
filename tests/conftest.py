@@ -106,6 +106,7 @@ def _no_answer_settings_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENROUTER_DATA_POLICY", raising=False)  # read by every OpenRouterLLM
     monkeypatch.delenv("AUTH_ENABLED", raising=False)  # accounts: off unless a test sets them up
     monkeypatch.delenv("CONVERSATION_STORE", raising=False)
+    monkeypatch.delenv("DELETION_LEDGER", raising=False)  # deletions listed outside the database
     monkeypatch.delenv("OPERATOR_NAME", raising=False)  # read by /auth/config
     monkeypatch.delenv("OPERATOR_CONTACT", raising=False)
     monkeypatch.delenv("OPERATOR_POLICY", raising=False)

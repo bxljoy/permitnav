@@ -227,11 +227,13 @@ def test_when_it_is_not_known_whether_the_request_was_written_down_neither_is_sa
         Account(connect).delete(person(corpus, "uid-x", "x@example.org"), lambda *who: None)
 
 
-def test_a_deletion_cut_short_by_a_restart_is_completed_when_the_service_starts(
+def test_a_deletion_cut_short_by_a_restart_is_completed_by_the_service_itself(
     corpus: str, caplog
 ) -> None:
     """The process stopped between asking the sign-in service and committing: all that is
-    left is the mark. Starting the service completes it, here and at the sign-in service."""
+    left is the mark. The service completes it, here and at the sign-in service: not at
+    the moment it starts (whoever restored a backup has ten minutes to look at the accounts
+    it lists as marked), but at its next round."""
     site = Site(corpus)
     machine(site.provider)
     with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
@@ -248,11 +250,11 @@ def test_a_deletion_cut_short_by_a_restart_is_completed_when_the_service_starts(
     with site.browser() as nobody:  # the service starts, and does not wait for this
         assert nobody.get("/health").status_code == 200
         deadline = time.monotonic() + 10
-        while count(corpus, "app_user") > 1 and time.monotonic() < deadline:
-            time.sleep(0.05)
         while count(corpus, "usage_day") and time.monotonic() < deadline:
             time.sleep(0.05)
-    assert count(corpus, "usage_day") == 0  # old counts go without anybody asking anything
+        assert count(corpus, "usage_day") == 0  # old counts go without anybody asking
+        assert count(corpus, "app_user") == 2 and site.provider.calls == []  # not yet
+        site.app.state.housekeeping()  # the next round, ten minutes on
     assert ("accounts:delete", {"localId": f"uid-{ANNA}"}) in site.provider.calls
     assert rows(corpus, "SELECT email FROM app_user") == [(BERIT,)]
     assert count(corpus, "conversation") == 1

@@ -325,6 +325,7 @@ export interface AuthConfig {
   google?: boolean;
   registration?: "open" | "closed";
   conversations?: boolean; // a signed-in person's conversations are kept on the server
+  deletions_replayed?: boolean; // deletions are listed outside the database and applied again after a restore
 }
 
 const UNREACHABLE = "PermitNav could not be reached just now. Try again in a moment.";
