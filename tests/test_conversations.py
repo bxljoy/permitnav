@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
@@ -29,7 +30,15 @@ from permitnav.api import (
 )
 from permitnav.auth.routes import Auth, Limiter
 from permitnav.auth.sessions import Accounts
-from permitnav.conversations import Changed, Conversations, Full, NotFound, TooMany
+from permitnav.conversations import (
+    SCORED_DAYS,
+    Changed,
+    Click,
+    Conversations,
+    Full,
+    NotFound,
+    TooMany,
+)
 from permitnav.evals.judge import Judge, Verdict, _faithfulness_material
 from permitnav.llm.fake import ScriptedLLM
 from permitnav.online import Online, judge_item
@@ -454,14 +463,89 @@ def test_a_click_is_kept_with_ones_own_answer_only(corpus: str) -> None:
     store, anna, berit = Conversations(corpus), person(corpus), person(corpus, "uid-berit", BERIT)
     thread = store.thread(anna, None)
     kept = store.save(thread, QUESTION, answered(corpus), DAY)  # not traced: kept all the same
-    assert store.rated(berit, kept, False) is False
-    assert store.rated(anna, None, True) is False
-    assert store.rated(anna, uuid.uuid4(), True) is False
+    assert kept is not None
+    assert store.rate(berit, kept, False) is None
+    assert store.rate(anna, uuid.uuid4(), True) is None
     assert store.open(anna, thread.id).turns[1].rated is None
-    assert store.rated(anna, kept, False) is True
+    # What the click was to the answer: its first, the same again, a change of mind.
+    assert store.rate(anna, kept, False) == Click(first=True, changed=True, trace_id=None)
     assert store.open(anna, thread.id).turns[1].rated is False
+    assert store.rate(anna, kept, False) == Click(first=False, changed=False, trace_id=None)
+    assert store.rate(anna, kept, True) == Click(first=False, changed=True, trace_id=None)
+    assert store.open(anna, thread.id).turns[1].rated is True
     question = rows(corpus, "SELECT id FROM message WHERE role = 'user'")[0][0]
-    assert store.rated(anna, question, True) is False  # a question is not rated
+    assert store.rate(anna, question, True) is None  # a question is not rated
+    # The answer's own record is named while it is young enough to exist, and not after.
+    traced = store.save(store.thread(anna, None), QUESTION, answered(corpus), DAY, "a" * 32)
+    assert traced is not None
+    assert store.rate(anna, traced, True) == Click(True, True, "a" * 32)
+    with psycopg.connect(corpus) as conn:
+        conn.execute(
+            "UPDATE message SET created_at = now() - make_interval(days => %s) WHERE id = %s",
+            (SCORED_DAYS, traced),
+        )
+    assert store.rate(anna, traced, False) == Click(False, True, None)
+
+
+def test_two_first_clicks_sent_at_once_are_one_first_click(corpus: str) -> None:
+    store, anna = Conversations(corpus), person(corpus)
+    kept = store.save(store.thread(anna, None), QUESTION, answered(corpus), DAY)
+    assert kept is not None
+    answer_id: uuid.UUID = kept
+    clicks: list[Click | None] = []
+    threads = [
+        threading.Thread(target=lambda: clicks.append(store.rate(anna, answer_id, True)))
+        for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert len(clicks) == 8 and sum(1 for c in clicks if c is not None and c.first) == 1
+
+
+def test_a_signed_in_persons_click_is_on_their_own_answer_and_counted_once(site: Site) -> None:
+    """Nobody rates what they did not ask, and nobody moves the day's counts by clicking
+    again: the click is found by the answer's id, put on that answer's own record whatever
+    the browser names, and counted the first time only."""
+    with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
+        first = anna.post("/ask", json={"question": QUESTION}).json()
+        own = first["trace_id"]
+        click = {"helpful": True, "trace_id": "f" * 32, "message_id": first["message_id"]}
+        assert berit.post("/rating", json=click).json() == {"saved": False}
+        assert berit.post("/rating", json={"helpful": True, "trace_id": own}).json() == {
+            "saved": False  # a record's id alone is no answer of hers
+        }
+        assert getattr(site.service, "ratings", []) == []
+        for _ in range(3):
+            assert anna.post("/rating", json=click).json() == {"saved": True}
+        assert site.service.ratings == [(own, True)] and site.service.counted == [True]
+        # A change of mind: kept, the score replaced, the day's count left as it was.
+        assert anna.post("/rating", json={**click, "helpful": False}).json() == {"saved": True}
+        assert site.service.ratings == [(own, True), (own, False)]
+        assert site.service.counted == [True, False]
+        opened = anna.post("/conversations/open", json={"id": first["conversation_id"]}).json()
+        assert opened["turns"][1]["rated"] is False
+        # Without the answer's id there is nothing to tie it to: not taken.
+        assert anna.post("/rating", json={"helpful": True, "trace_id": own}).json() == {
+            "saved": False
+        }
+        # A click is never worth an error page. The answer cannot be looked up: not taken,
+        # and nothing counted. The counting fails: kept with the answer all the same.
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(site.store, "rate", lambda *_: 1 / 0)
+            reply = anna.post("/rating", json={**click, "helpful": True})
+            assert reply.status_code == 200 and reply.json() == {"saved": False}
+        assert len(site.service.ratings) == 2
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(site.service, "rate", lambda *_, **__: 1 / 0)
+            reply = anna.post("/rating", json={**click, "helpful": True})
+            assert reply.status_code == 200 and reply.json() == {"saved": True}
+        opened = anna.post("/conversations/open", json={"id": first["conversation_id"]}).json()
+        assert opened["turns"][1]["rated"] is True
+        anna.post("/conversations/delete", json={"id": first["conversation_id"]})
+        assert anna.post("/rating", json=click).json() == {"saved": False}
+        assert len(site.service.ratings) == 2
 
 
 def test_what_is_never_stored(corpus: str) -> None:

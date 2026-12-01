@@ -127,8 +127,8 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
         def answered(self, answer, question, history, trace_id) -> None:
             self.calls.append(("answered", answer.kind, question, history, trace_id))
 
-        def rated(self, trace_id, helpful) -> bool:
-            self.calls.append(("rated", trace_id, helpful))
+        def rated(self, trace_id, helpful, count=True) -> bool:
+            self.calls.append(("rated", trace_id, helpful) if count else ("changed", trace_id))
             return True
 
         def close(self) -> None:
@@ -145,9 +145,11 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
     )
     service.record(answer, "q", ["earlier"], "t")
     assert service.rate(None, False) is True
+    assert service.rate("t", True, count=False) is True  # a changed click: said as one
     service.close()
     assert online.calls == [
         ("answered", "answered", "q", ["earlier"], "t"),
         ("rated", None, False),
+        ("changed", "t"),
         ("close",),
     ]

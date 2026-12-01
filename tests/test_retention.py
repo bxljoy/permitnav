@@ -717,12 +717,16 @@ def test_a_click_is_not_sent_after_a_record_that_is_gone(
     corpus: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A score sent to Langfuse for a trace already deleted stays there on its own. So a
-    click on an answer old enough for that, or on one no longer stored, is counted and
-    kept with the answer, and not sent."""
+    click on an answer old enough for that is counted and kept with the answer, and not
+    put on a record; one on an answer no longer stored is not taken at all."""
     assert SCORED_DAYS < KEEP_DAYS  # stopped before the record goes, not after
     site = Site(corpus)
-    sent: list[str | None] = []
-    monkeypatch.setattr(site.service, "rate", lambda trace, helpful: sent.append(trace) or True)
+    sent: list[tuple[str | None, bool]] = []
+    monkeypatch.setattr(
+        site.service,
+        "rate",
+        lambda trace, helpful, count=True: sent.append((trace, count)) or True,
+    )
 
     def aged(days: float) -> None:
         with psycopg.connect(corpus) as conn:
@@ -731,29 +735,20 @@ def test_a_click_is_not_sent_after_a_record_that_is_gone(
                 (days * 86400,),
             )
 
-    with site.browser(ANNA) as anna, site.browser(BERIT) as berit:
+    with site.browser(ANNA) as anna:
         asked = anna.post("/ask", json={"question": QUESTION}).json()
-        click = {"helpful": True, "trace_id": asked["trace_id"], "message_id": asked["message_id"]}
-        assert anna.post("/rating", json=click).json() == {"saved": True}
-        assert berit.post("/rating", json=click).json() == {"saved": True}  # not hers: counted
+        trace = asked["trace_id"]
+        yes = {"helpful": True, "trace_id": trace, "message_id": asked["message_id"]}
+        no = {**yes, "helpful": False}
+        assert anna.post("/rating", json=yes).json() == {"saved": True}
         aged(KEEP_DAYS - 2)
-        assert anna.post("/rating", json=click).json() == {"saved": True}
+        assert anna.post("/rating", json=no).json() == {"saved": True}  # young enough still
         aged(KEEP_DAYS - 0.9)
-        assert anna.post("/rating", json=click).json() == {"saved": True}
+        assert anna.post("/rating", json=yes).json() == {"saved": True}  # kept; on no record
         assert rows(corpus, "SELECT rated FROM message WHERE role = 'assistant'") == [(True,)]
-        aged(1)
-
-        def away(*_: object) -> bool:
-            raise psycopg.OperationalError("the database is away")
-
-        with monkeypatch.context() as patched:  # not known whether it may be sent: not sent
-            patched.setattr(site.store, "scorable", away)
-            assert anna.post("/rating", json=click).status_code == 200
         anna.post("/conversations/delete-all", json={})
-        assert anna.post("/rating", json=click).json() == {"saved": True}
-        # An answer that was never stored has no age to go by: sent, and removed by age.
-        assert anna.post("/rating", json={"helpful": False, "trace_id": "9" * 32}).json()
-    assert sent == [asked["trace_id"], None, asked["trace_id"], None, None, None, "9" * 32]
+        assert anna.post("/rating", json=no).json() == {"saved": False}
+    assert sent == [(trace, True), (trace, False), (None, False)]
 
 
 def test_the_nightly_command_says_what_it_did_and_fails_when_a_person_is_needed(

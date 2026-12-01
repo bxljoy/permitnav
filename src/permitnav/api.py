@@ -117,7 +117,7 @@ class Service(Protocol):
         self, answer: Answer, question: str, history: list[str], trace_id: str | None
     ) -> str | None: ...
     def record_failure(self, trace_id: str | None) -> None: ...
-    def rate(self, trace_id: str | None, helpful: bool) -> bool: ...
+    def rate(self, trace_id: str | None, helpful: bool, count: bool = True) -> bool: ...
     def save_feedback(self, case: FeedbackIn) -> None: ...
     def withdraw_feedback(self, code: str) -> bool: ...
     def healthy(self) -> bool: ...
@@ -806,30 +806,39 @@ def create_app(
     def rating(given: RatingIn, http: Request) -> dict[str, bool]:
         """A person's click under an answer: helpful or not. Counted per day, and put on
         the answer's trace as a score. No text is sent or stored. `saved` is false when
-        the click could not be counted: the page then keeps its buttons. For a stored
-        answer of the person's own, the click is kept with it, so the page shows it again."""
+        the click was not taken: the page then keeps its buttons.
+
+        From a signed-in person, where answers are kept, a click is on one of their own
+        stored answers or it is nothing: found by the answer's id, put on that answer's own
+        trace (not on one the browser names), counted once per answer, and kept with the
+        answer so that the page shows it again. A change of mind replaces what is kept and
+        the score, and is not counted a second time. So nobody can rate what they did not
+        ask, or move the day's counts by clicking again.
+
+        Sent with an access token (which is nobody in particular), or where no answers are
+        kept, there is no answer to tie it to: it is counted as it comes, on the trace named."""
         user = _user(http)
-        trace = given.trace_id
-        if store is not None and user is not None and given.message_id is not None:
-            # A stored answer that is gone, another's, or old enough for its technical
-            # record to have been deleted: the click is counted and kept with the answer,
-            # and not sent after a record that is no longer there (permitnav.retention).
+        if store is not None and user is not None:
+            if given.message_id is None:
+                return {"saved": False}
             try:
-                if not store.scorable(user.id, given.message_id):
-                    trace = None
+                click = store.rate(user.id, given.message_id, given.helpful)
             except Exception as error:
-                log.error("rating's answer not looked up: %s", type(error).__name__)
-                trace = None
+                log.error("rating not kept with its answer: %s", type(error).__name__)
+                return {"saved": False}
+            if click is None:  # not an answer of theirs, or no longer there
+                return {"saved": False}
+            if click.changed:
+                try:
+                    state["service"].rate(click.trace_id, given.helpful, count=click.first)
+                except Exception as error:  # kept with the answer all the same
+                    log.error("rating not recorded: %s", type(error).__name__)
+            return {"saved": True}
         try:
-            saved = bool(state["service"].rate(trace, given.helpful))
+            saved = bool(state["service"].rate(given.trace_id, given.helpful))
         except Exception as error:  # a rating is not worth an error page
             log.error("rating not recorded: %s", type(error).__name__)
             saved = False
-        if store is not None and user is not None:
-            try:  # kept with the answer whether or not it was counted or traced
-                saved = store.rated(user.id, given.message_id, given.helpful) or saved
-            except Exception as error:
-                log.error("rating not kept with its answer: %s", type(error).__name__)
         return {"saved": saved}
 
     def person(http: Request) -> User:

@@ -47,8 +47,9 @@ class FakeService:
     def record_failure(self, trace_id) -> None:
         self.failures = [*getattr(self, "failures", []), trace_id]
 
-    def rate(self, trace_id, helpful) -> bool:
+    def rate(self, trace_id, helpful, count=True) -> bool:
         self.ratings = [*getattr(self, "ratings", []), (trace_id, helpful)]
+        self.counted = [*getattr(self, "counted", []), count]
         return self.counts
 
     def save_feedback(self, case) -> None:
@@ -673,7 +674,7 @@ def test_a_rating_is_a_click_and_the_trace_it_belongs_to() -> None:
 
 def test_a_rating_that_cannot_be_recorded_is_not_an_error_page(caplog) -> None:
     class Broken(FakeService):
-        def rate(self, trace_id, helpful) -> bool:
+        def rate(self, trace_id, helpful, count=True) -> bool:
             raise RuntimeError("database away")
 
     with client(Broken()) as c:
