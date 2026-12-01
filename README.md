@@ -6,7 +6,9 @@ It covers work permits (including the EU Blue Card), family members of work-perm
 
 > **Not legal advice.** PermitNav points to the rules; it cannot predict the outcome of an individual case. Always check with [Migrationsverket](https://www.migrationsverket.se).
 
-**Status:** phases 1–3 of 8 done: baseline RAG, evaluated retrieval and answering, and a deployed, traced, monitored service (private until the public beta). Built with an evaluation-first workflow: every change is measured on a reviewed golden set, and results on held-out questions are reported next to the tuned numbers, including where they fall short.
+**Live at [permitnav.pixel-evolve.com](https://permitnav.pixel-evolve.com/)**, free with an account (sign in by email link or Google).
+
+**Status:** phases 1–5 of 8 done and most of phase 6: baseline RAG, evaluated retrieval and answering, a deployed, traced, monitored service, rule versions by date, and a measured agentic layer; then the chat UI, accounts and stored conversations, with open registration ahead of a wider beta. Built with an evaluation-first workflow: every change is measured on a reviewed golden set, and results on held-out questions are reported next to the tuned numbers, including where they fall short.
 
 ## An answer
 
@@ -57,8 +59,8 @@ flowchart LR
 - **Sources:** utlänningslagen and utlänningsförordningen from the Riksdag's open API (one unit per section, with every wording dated by when it applies), about 230 Migrationsverket pages in Swedish and English (one unit per heading section, linked as translations), 97 in-scope Migration Court of Appeal rulings from the courts' CC0 API, and 15 of Migrationsverket's legal position papers.
 - **Time:** every question has an as-of date; only wordings that apply on that date are searched, and transitional provisions are added whenever a section they concern is retrieved.
 - **Hybrid retrieval:** vector search and BM25, fused with Reciprocal Rank Fusion, with English questions translated for keyword search (Swedish statute text does not match English words). Law and guidance are interleaved so plain-language pages cannot crowd out the law.
-- **Conversations:** a follow-on ("and can my spouse work too?") arrives with the earlier questions, which the client keeps; one cheap model call rewrites it into a complete question in the same language before searching, and the response shows how it was understood. The server stores nothing; a single question makes no extra call.
-- **Answering:** the model answers only from numbered sources, separates legal requirements from agency practice, asks one follow-up question when the answer depends on an unknown permit, says when the rules leave something to the case officer, and declines out-of-scope topics. Citations to sources it was not given are removed; quotes must be exact.
+- **Conversations:** a follow-on ("and can my spouse work too?") arrives with the earlier questions, which the client keeps; one cheap model call rewrites it into a complete question in the same language before searching, and the response shows how it was understood. A single question makes no extra call. A signed-in person's conversations are kept on the server, in PostgreSQL, until they delete them or their account; nothing removes them by age yet.
+- **Answering:** the model answers only from numbered sources, separates legal requirements from agency practice, asks one follow-up question when the answer depends on an unknown permit, says when the rules leave something to the case officer, and declines out-of-scope topics. Citations to sources it was not given are removed; quotes must be exact. A passage from a court ruling that holds someone else's words (Migrationsverket's decision, the lower court, the parties, a dissent) is shown to the model with a note saying so, so that a lower court's reasoning is not given as the Migration Court of Appeal's holding.
 
 ## Results
 
@@ -73,7 +75,7 @@ Measured on a reviewed golden set (64 development questions in English and Swedi
 | Answered in the question's language | 100% | 100% | 100% |
 
 - **The gap is reported, not hidden:** the development numbers were tuned on; the first hold-out showed 20 points less on situational questions, and the diagnosis (law sections missed when a question describes a situation in everyday words) is in [`docs/DESIGN.md`](docs/DESIGN.md), together with the fixes that did not work (a reranker, statute-style query rewriting, a looser "not settled" rule).
-- **The judge is evaluated too:** an LLM judge scores correctness against reference answers and faithfulness against the sources in separate calls, calibrated against 30 hand labels and 12 planted errors before use.
+- **The judge is evaluated too:** an LLM judge scores correctness against reference answers and faithfulness against the sources in separate calls, calibrated against 30 hand labels and 12 planted errors before use. The live judge on the site was chosen on a separate benchmark of 40 hand-labelled answers for faithfulness alone, then compared with the previous judge on real answers before the switch. How a change is evaluated, step by step, is in [`docs/EVALS.md`](docs/EVALS.md).
 - **Cost and latency:** about **$0.0012** and **8 seconds** per question with Claude Haiku 5.5, measured from traces.
 
 ### The agentic layer (phase 5), measured before it was built
@@ -95,8 +97,9 @@ What the negative results share: the system can be made to find more law, but ch
 - **Evaluation in CI, without models or keys:** every pull request runs the retrieval eval against a published corpus snapshot with recorded query embeddings, so it is deterministic and works for forks; it fails if recall or MRR drops. After each merge and nightly, a smoke slice of 12 stable golden questions runs with the real model to catch provider drift.
 - **Deployment:** one VM in Stockholm (Terraform), Docker Compose behind Caddy (HTTPS), only HTTPS reachable (port 80 redirects), SSH through Google's IAP tunnel, nightly backups the VM can add to but not delete.
 - **Deploy on merge, pull-based:** the server checks `main` every five minutes, re-verifies the commit's CI results, deploys, waits for the health check, and rolls back if it fails; GitHub holds no credentials for the server.
-- **Observability:** OpenTelemetry traces to Langfuse (EU) with tokens and cost per model call, metadata only in production (the text of a question is recorded only for the maintainer's own, sent with a separate token); online evals as scores on those traces and counts per day (answer kinds, second model calls, a live faithfulness judge, a helpful/not helpful click), none of them holding text; uptime checks from six regions and email alerts for downtime, failed backups and failed deploys.
-- **Privacy:** EU hosting, no question text in traces or logs (except the maintainer's own questions, by a token of their own), a token-protected API until the beta; provider choices for real users' data are set out in decision D15.
+- **Observability:** OpenTelemetry traces to Langfuse (EU) with tokens and cost per model call, metadata only in production (except 33 of the maintainer's own questions, kept for a judge comparison), and deleted after 21 days by a nightly job because the plan keeps them for ever; online evals as scores on those traces and counts per day (answer kinds, second model calls, a live faithfulness judge, a helpful/not helpful click), none of them holding text; uptime checks from six regions and email alerts for downtime, failed backups and failed deploys.
+- **Accounts and privacy:** sign-in by email link or Google (Google Identity Platform), a session cookie, no password. EU hosting; no user's question text in traces or logs. A privacy notice at `/privacy` says what is kept, who receives it and for how long; a person can download a copy of their data and delete their account, and a deletion is not undone by restoring a backup. Provider choices for users' data are set out in decision D15.
+- **Limits:** 30 questions per person per Stockholm day, a burst limit, and a site-wide daily spending cap on model calls.
 
 ## Repository
 
@@ -154,7 +157,7 @@ npm run dev        # Vite on localhost:5173, proxying /ask, /source and /auth-ch
 npm test           # unit tests;  npm run typecheck;  npm run build -> web/dist
 ```
 
-The conversation and the token stay in the browser's local storage; the page loads nothing from other sites.
+With accounts and the conversation store on, a signed-in person's conversations are kept on the server; without accounts (a local run), the conversation and the token stay in the browser's local storage. The page loads nothing from other sites.
 
 ## How it was built
 
