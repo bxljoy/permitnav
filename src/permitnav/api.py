@@ -61,6 +61,8 @@ from permitnav.feedback import (
 from permitnav.quota import Quota
 from permitnav.retention import Retention, RetentionError
 from permitnav.retention import from_environment as retention_from_environment
+from permitnav.retention import production as retention_production
+from permitnav.retention import sweep as retention_sweep
 from permitnav.review import Review
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
@@ -474,8 +476,8 @@ def create_app(
     (permitnav.account); made over the accounts' own database when not given. `ledger`:
     the list of deletions kept outside the database (permitnav.ledger); with accounts from
     the environment it is from the environment too (DELETION_LEDGER). `keeper`: removes
-    Langfuse's records of deleted answers (permitnav.retention); likewise from the
-    environment (the Langfuse keys) when accounts are."""
+    Langfuse's records of what was deleted here (permitnav.retention); likewise from the
+    environment (the Langfuse keys) when accounts are, and on the production site only."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
     ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
@@ -490,7 +492,7 @@ def create_app(
         raise RuntimeError("conversations are kept for accounts: there are none")
     if ours and auth is not None and ledger is None:
         ledger = ledgers.from_environment(auth.accounts.connect)
-    if ours and auth is not None and keeper is None:
+    if ours and auth is not None and keeper is None and retention_production():
         keeper = retention_from_environment(auth.accounts.connect)
     if auth is not None and ledger is not None:
         # Closed until the list has been applied, from the first moment: an app whose
@@ -642,18 +644,19 @@ def create_app(
             log.error("unfinished deletions not looked for: %s", type(error).__name__)
         listed()
         if keeper is not None:
-            # Langfuse's records of answers that were deleted here go too, within these
-            # ten minutes; what cannot be removed now stays on the list for the next round.
+            # Langfuse's records of what was deleted here go too, within these ten
+            # minutes; what cannot be removed now stays on the list for the next round.
             try:
                 gone = keeper.flush()
                 if gone:
-                    log.warning("records of %d deleted answers removed at Langfuse", gone)
+                    log.warning("records of %d deleted questions removed at Langfuse", gone)
             except Exception as error:
                 said = str(error) if isinstance(error, RetentionError) else type(error).__name__
-                log.error("records of deleted answers not removed at Langfuse yet: %s", said)
+                log.error("records of deleted questions not removed at Langfuse yet: %s", said)
         try:
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
+                retention_sweep(conn)
             Review(auth.accounts.connect).sweep()  # records of readings: a year
         except Exception as error:
             log.error("old usage or old records not removed: %s", type(error).__name__)
@@ -797,12 +800,23 @@ def create_app(
         the answer's trace as a score. No text is sent or stored. `saved` is false when
         the click could not be counted: the page then keeps its buttons. For a stored
         answer of the person's own, the click is kept with it, so the page shows it again."""
+        user = _user(http)
+        trace = given.trace_id
+        if store is not None and user is not None and given.message_id is not None:
+            # A stored answer that is gone, another's, or old enough for its technical
+            # record to have been deleted: the click is counted and kept with the answer,
+            # and not sent after a record that is no longer there (permitnav.retention).
+            try:
+                if not store.scorable(user.id, given.message_id):
+                    trace = None
+            except Exception as error:
+                log.error("rating's answer not looked up: %s", type(error).__name__)
+                trace = None
         try:
-            saved = bool(state["service"].rate(given.trace_id, given.helpful))
+            saved = bool(state["service"].rate(trace, given.helpful))
         except Exception as error:  # a rating is not worth an error page
             log.error("rating not recorded: %s", type(error).__name__)
             saved = False
-        user = _user(http)
         if store is not None and user is not None:
             try:  # kept with the answer whether or not it was counted or traced
                 saved = store.rated(user.id, given.message_id, given.helpful) or saved
@@ -1130,6 +1144,16 @@ def create_app(
             if top is not None:
                 tracing.label(top)
                 tracing.text(top, input=request.question)
+            if thread is not None and store is not None:
+                # Whatever comes of the question, its record carries the conversation's
+                # label: noted, so that it is deleted when the conversation is.
+                try:
+                    store.traced(thread.id, tracing.trace_id(current))
+                except Exception as error:
+                    log.error(
+                        "a question's record not noted with its conversation: %s",
+                        type(error).__name__,
+                    )
 
             def describe(kind: str, judge: str | None = None) -> None:
                 """What the question came to, as a tag to filter traces by (a description,

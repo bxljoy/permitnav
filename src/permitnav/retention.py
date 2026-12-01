@@ -8,19 +8,22 @@ after 30 days, and past that they can no longer even be listed to be deleted. So
 records are removed from here, by rule, while they can still be found:
 
 - **By age.** Every record of the production site older than `KEEP_DAYS` (21) is deleted
-  (`prune`, run every night). The nine days between that and the 30 at which a record can
-  no longer be listed are the margin for nights on which this did not run.
-- **With the answer.** When a stored answer is deleted (a conversation, all of them, an
-  account), its record is deleted too, without waiting for its age: a trigger puts its
-  trace id on a list (`trace_removal`, migration 017) and `flush` works the list off.
-- **Never the kept ones.** The records of the shadow-judge comparison (`judge_shadow`, the
-  maintainer's own questions, asked for that purpose) are evaluation material and are
-  exempt from both rules; if that list cannot be read, nothing is deleted at all. Records
-  of anything but the production site (evaluation runs on the golden set, made from a
-  developer's machine) are not touched either: they hold no person's questions.
+  (`prune`, run every night): the traces, and any score left without its trace (a click
+  on "Helpful?" that came after its trace had gone). Records can be listed from 29 days
+  back, so eight nights may fail before a record is lost to this.
+- **With what it belonged to.** When a stored answer or a conversation is deleted, the
+  records of its questions are deleted too, without waiting for their age: triggers put
+  the trace ids on a list (`trace_removal`, migration 017) and `flush` works the list off.
+- **Never the kept ones.** The records named in `trace_kept` (the shadow-judge
+  comparison's: the maintainer's own questions, asked for that purpose) are evaluation
+  material and exempt from every rule here. That list is read before anything is deleted;
+  if it cannot be read, or is empty where nobody has said that nothing is kept, nothing is
+  deleted at all. Records of anything but the production site (made on a developer's
+  machine) are not touched either.
 
-Deleting at Langfuse is asynchronous there (minutes). Nothing here logs an id's content:
-ids and counts only.
+Only the production site deletes (PERMITNAV_ENV): a developer's machine holds the same
+keys and another database, whose lists say nothing about the site's. Deleting at Langfuse
+is asynchronous there (minutes). Nothing here logs more than counts and fixed wordings.
 """
 
 from __future__ import annotations
@@ -50,8 +53,12 @@ LISTABLE_DAYS = 30  # the plan's limit: older records can no longer be listed, s
 MARGIN_DAYS = 1  # not asked for right at the limit, where the answer may already be "nothing"
 PRODUCTION = "production"  # the environment the site's own records carry (permitnav.tracing)
 PAGE = 1000  # observations per request
+SCORE_PAGE = 100  # scores per request: the most Langfuse gives
+MAX_PAGES = 500  # of one listing: more than that is a listing that does not end
 BATCH = 100  # trace ids per delete request
 PAUSE_S = 2.2  # between requests: the plan allows 30 a minute
+PRUNE_BUDGET_S = 30 * 60  # a night's run stops by itself: the refresh waits behind it
+FLUSH_BUDGET_S = 5 * 60
 QUEUE_DAYS = 35  # a queued id older than this names a record that can no longer be found
 LANGFUSE_EU = "https://cloud.langfuse.com"
 TIMEOUT_S = 60
@@ -61,7 +68,8 @@ Fetch = Callable[[str, str, bytes | None, dict[str, str]], tuple[int, bytes]]
 
 
 class RetentionError(Exception):
-    """Langfuse could not be asked, or refused. A fixed wording and a status."""
+    """Langfuse could not be asked, or refused, or nothing may be deleted as things stand.
+    A fixed wording, never Langfuse's own words."""
 
 
 def _fetch(method: str, url: str, body: bytes | None, headers: dict[str, str]) -> tuple[int, bytes]:
@@ -74,9 +82,20 @@ def _fetch(method: str, url: str, body: bytes | None, headers: dict[str, str]) -
         return error.code, error.read()
 
 
+def _stamp(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(frozen=True)
+class Score:
+    id: str
+    trace: str | None  # the trace it is a score of; None: of something else, or not said
+    environment: str | None
+
+
 class Langfuse:
-    """The two things asked of Langfuse's own API: which traces have observations in a
-    span of time, and delete these traces."""
+    """What is asked of Langfuse's own API: which traces have observations in a span of
+    time, which scores were given in it, and delete these traces, or this score."""
 
     def __init__(
         self,
@@ -85,18 +104,28 @@ class Langfuse:
         host: str = LANGFUSE_EU,
         fetch: Fetch = _fetch,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         token = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
         self._headers = {"Authorization": f"Basic {token}"}
         self._host = host.rstrip("/")
         self._fetch = fetch
         self._sleep = sleep
+        self._clock = clock
+        self._until: float | None = None
+
+    def within(self, seconds: float) -> None:
+        """Nothing more is asked once this much time has passed: the run fails, saying so,
+        and what it did not reach is the next run's."""
+        self._until = self._clock() + seconds
 
     def _call(self, method: str, path: str, body: bytes | None = None) -> dict:
         headers = dict(self._headers)
         if body is not None:
             headers["Content-Type"] = "application/json"
         for _ in range(6):
+            if self._until is not None and self._clock() >= self._until:
+                raise RetentionError("out of time; the rest is left for the next run")
             try:
                 status, raw = self._fetch(method, f"{self._host}/api/public/{path}", body, headers)
             except Exception as error:  # a timeout, no route
@@ -109,7 +138,7 @@ class Langfuse:
                     wait = float(json.loads(raw)["details"]["retryAfterSeconds"])
                 except Exception:
                     wait = 30.0
-                self._sleep(min(90.0, wait + 1))
+                self._sleep(min(90.0, max(0.0, wait) + 1))
                 continue
             if status not in (200, 201, 202):
                 raise RetentionError(f"Langfuse answered HTTP {status}")
@@ -122,48 +151,103 @@ class Langfuse:
             return reply
         raise RetentionError("Langfuse kept answering that it was asked too fast")
 
-    def traces(self, start: datetime, end: datetime) -> dict[str, str | None]:
-        """Every trace with an observation that began in [start, end), with the
-        environment its observations carry (None: none was given)."""
-        found: dict[str, str | None] = {}
+    def _pages(self, path: str, query: dict[str, str | int]) -> list[dict]:
+        """Every row of a listing, page after page. A listing that does not end (the same
+        page offered again, or more pages than any listing here has) is an error, not a
+        night spent asking."""
+        rows: list[dict] = []
+        seen: set[str] = set()
         cursor = ""
-        while True:
-            query = {
-                "fromStartTime": start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "toStartTime": end.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "fields": "core,basic",
-                "limit": PAGE,
-            }
-            if cursor:
-                query["cursor"] = cursor
-            reply = self._call("GET", "v2/observations?" + urllib.parse.urlencode(query))
-            rows = reply.get("data")
-            if not isinstance(rows, list):
+        for _ in range(MAX_PAGES):
+            asked = dict(query, cursor=cursor) if cursor else query
+            reply = self._call("GET", f"{path}?" + urllib.parse.urlencode(asked))
+            page, meta = reply.get("data"), reply.get("meta") or {}
+            if (
+                not isinstance(page, list)
+                or not isinstance(meta, dict)
+                or not all(isinstance(row, dict) for row in page)
+            ):
                 raise RetentionError("Langfuse's answer could not be read")
-            for row in rows:
-                trace = row.get("traceId")
-                if isinstance(trace, str) and trace:
-                    environment = row.get("environment")
-                    found[trace] = found.get(trace) or (
-                        environment if isinstance(environment, str) else None
-                    )
-            cursor = (reply.get("meta") or {}).get("cursor") or ""
-            if not cursor or not rows:
-                return found
+            rows += page
+            cursor = meta.get("cursor") or ""
+            if not cursor or not page:
+                return rows
+            if not isinstance(cursor, str) or cursor in seen:
+                raise RetentionError("Langfuse's listing did not come to an end")
+            seen.add(cursor)
+        raise RetentionError("Langfuse's listing did not come to an end")
+
+    def traces(self, start: datetime, end: datetime) -> dict[str, set[str]]:
+        """Every trace with an observation that began in [start, end), with every
+        environment its observations carry ("" for an observation that carries none)."""
+        found: dict[str, set[str]] = {}
+        query: dict[str, str | int] = {
+            "fromStartTime": _stamp(start),
+            "toStartTime": _stamp(end),
+            "fields": "core,basic",
+            "limit": PAGE,
+        }
+        for row in self._pages("v2/observations", query):
+            trace = row.get("traceId")
+            if isinstance(trace, str) and trace:
+                environment = row.get("environment")
+                found.setdefault(trace, set()).add(
+                    environment if isinstance(environment, str) else ""
+                )
+        return found
+
+    def scores(self, start: datetime, end: datetime) -> list[Score]:
+        """Every score given in [start, end)."""
+        query: dict[str, str | int] = {
+            "fromTimestamp": _stamp(start),
+            "toTimestamp": _stamp(end),
+            "fields": "core,subject",
+            "limit": SCORE_PAGE,
+        }
+        found = []
+        for row in self._pages("v3/scores", query):
+            subject, environment = row.get("subject"), row.get("environment")
+            trace = None
+            if isinstance(subject, dict) and subject.get("kind") == "trace":
+                trace = subject.get("id") if isinstance(subject.get("id"), str) else None
+            if isinstance(row.get("id"), str) and row["id"]:
+                found.append(
+                    Score(row["id"], trace, environment if isinstance(environment, str) else None)
+                )
+        return found
 
     def delete(self, trace_ids: list[str]) -> None:
         for at in range(0, len(trace_ids), BATCH):
             batch = trace_ids[at : at + BATCH]
             self._call("DELETE", "traces", json.dumps({"traceIds": batch}).encode())
 
+    def delete_score(self, score_id: str) -> None:
+        self._call("DELETE", "scores/" + urllib.parse.quote(score_id, safe=""))
+
 
 @dataclass(frozen=True)
 class Pruned:
     listed: int  # traces found in the span looked at
     old: int  # of them, production records older than they are kept
-    kept: int  # of those, exempt (the shadow-judge comparison's)
+    kept: int  # of those, exempt
     deleted: int  # deleted by age (or, on a dry run, that would be)
-    queued: int  # deleted because their answers were (or would be)
+    queued: int  # deleted because what they belonged to was (or would be)
+    scores: int  # scores left without their trace, deleted (or that would be)
+    unsure: int  # traces not plainly the site's nor plainly not: left, and said
+    exempt: int  # how many records the kept list names
+
+
+def sweep(conn: psycopg.Connection) -> None:
+    """The lists kept here for this, emptied of what is too old to name a record that
+    still exists. Run by the service whether or not it deletes at Langfuse."""
+    conn.execute(
+        "DELETE FROM trace_removal WHERE requested_at < now() - make_interval(days => %s)",
+        (QUEUE_DAYS,),
+    )
+    conn.execute(
+        "DELETE FROM conversation_trace WHERE created_at < now() - make_interval(days => %s)",
+        (LISTABLE_DAYS,),
+    )
 
 
 class Retention:
@@ -172,22 +256,32 @@ class Retention:
         langfuse: Langfuse,
         connect: Callable[[], psycopg.Connection] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        nothing_kept: bool = False,
     ) -> None:
+        """`nothing_kept`: the operator's word that this site keeps no record for ever, so
+        that an empty list of kept records is what it should be and not a list lost."""
         self._langfuse = langfuse
         self._connect = connect or db.connect
         self._now = now
+        self._nothing_kept = nothing_kept
 
     def kept(self) -> set[str]:
-        """The records never deleted: the shadow-judge comparison's. Read from the database
-        every time, and if it cannot be read nothing is deleted (the error goes up)."""
+        """The records never deleted (`trace_kept`). Read from the database before every
+        deletion; if it cannot be read nothing is deleted (the error goes up), and neither
+        if it is empty where nobody has said that nothing is kept: an empty list is what a
+        wrong database, or one restored from before the list, looks like."""
         with self._connect() as conn:
-            return {row[0] for row in conn.execute("SELECT trace_id FROM judge_shadow").fetchall()}
+            kept = {row[0] for row in conn.execute("SELECT trace_id FROM trace_kept").fetchall()}
+        if not kept and not self._nothing_kept:
+            raise RetentionError(
+                "the list of records to keep is empty: nothing is deleted on that footing"
+                " (LANGFUSE_NOTHING_KEPT=1 if this site keeps none)"
+            )
+        return kept
 
     def flush(self, dry_run: bool = False) -> int:
-        """Delete at Langfuse the records of answers that were deleted here; how many. An
-        id stays on the list until Langfuse has taken the request; ids too old for their
-        record still to be found are dropped."""
-        kept = self.kept()
+        """Delete at Langfuse the records of what was deleted here; how many. An id stays
+        on the list until Langfuse has taken the request."""
         with self._connect() as conn:
             waiting = [
                 row[0]
@@ -195,38 +289,52 @@ class Retention:
                     "SELECT trace_id FROM trace_removal ORDER BY requested_at LIMIT 5000"
                 ).fetchall()
             ]
+        if not waiting:
+            return 0
+        kept = self.kept()  # before anything is deleted, every time
         wanted = [one for one in waiting if one not in kept]
         if dry_run:
             return len(wanted)
         if wanted:
+            self._langfuse.within(FLUSH_BUDGET_S)
             self._langfuse.delete(wanted)
         with self._connect() as conn, conn.transaction():
-            if waiting:
-                conn.execute("DELETE FROM trace_removal WHERE trace_id = ANY(%s)", (waiting,))
-            conn.execute(
-                "DELETE FROM trace_removal WHERE requested_at < now() - make_interval(days => %s)",
-                (QUEUE_DAYS,),
-            )
+            conn.execute("DELETE FROM trace_removal WHERE trace_id = ANY(%s)", (waiting,))
         return len(wanted)
 
     def prune(self, days: int = KEEP_DAYS, dry_run: bool = False) -> Pruned:
-        """Delete the production records older than `days`, and those of deleted answers.
-        The exempt ones are never deleted. A day at a time, so that a failure part of the
-        way leaves the older days done and the rest for the next night."""
+        """Delete the production records older than `days`, and those of what was deleted
+        here. The exempt ones are never deleted. A day at a time, the oldest first, so that
+        a failure part of the way leaves the older days done and the rest for the next
+        night; and a failure of the list of deleted answers does not stop the rule of age,
+        whose records cannot wait."""
         if days < 1 or days >= LISTABLE_DAYS - MARGIN_DAYS:
             raise ValueError("records can be kept between 1 and 28 days")
         kept = self.kept()  # first: without it, nothing is deleted
-        queued = self.flush(dry_run)
+        failed: Exception | None = None
+        queued = 0
+        try:
+            queued = self.flush(dry_run)
+        except Exception as error:
+            failed = error
+        self._langfuse.within(PRUNE_BUDGET_S)
         now = self._now()
         oldest = now - timedelta(days=LISTABLE_DAYS - MARGIN_DAYS)
         newest = now - timedelta(days=days)
-        listed = old = exempt = deleted = 0
+        listed = old = exempt = deleted = unsure = 0
+        seen: set[str] = set()
         start = oldest
         while start < newest:
             end = min(start + timedelta(days=1), newest)
             found = self._langfuse.traces(start, end)
             listed += len(found)
-            ours = [one for one, environment in found.items() if environment == PRODUCTION]
+            seen |= found.keys()
+            # The site's own, and nothing else: every observation says production. One
+            # that says two things, or nothing, is left where it is and said.
+            ours = [one for one, said in found.items() if said == {PRODUCTION}]
+            unsure += sum(1 for said in found.values() if PRODUCTION in said or "" in said) - len(
+                ours
+            )
             old += len(ours)
             going = [one for one in ours if one not in kept]
             exempt += len(ours) - len(going)
@@ -234,7 +342,26 @@ class Retention:
                 self._langfuse.delete(going)
             deleted += len(going)
             start = end
-        return Pruned(listed, old, exempt, deleted, queued)
+        # A trace takes its scores with it. What is left is a score given after its trace
+        # had gone: the site's, of a trace not kept and not found above.
+        orphans = [
+            score.id
+            for score in self._langfuse.scores(oldest, newest)
+            if score.environment == PRODUCTION
+            and score.trace is not None
+            and score.trace not in kept
+            and score.trace not in seen
+        ]
+        if not dry_run:
+            for one in orphans:
+                self._langfuse.delete_score(one)
+        if failed is not None:
+            raise failed
+        return Pruned(listed, old, exempt, deleted, queued, len(orphans), unsure, len(kept))
+
+
+def production() -> bool:
+    return os.environ.get("PERMITNAV_ENV", "").strip() == PRODUCTION
 
 
 def from_environment(connect: Callable[[], psycopg.Connection] | None = None) -> Retention | None:
@@ -244,4 +371,8 @@ def from_environment(connect: Callable[[], psycopg.Connection] | None = None) ->
     if not public or not secret:
         return None
     host = os.environ.get("LANGFUSE_HOST", "").strip() or LANGFUSE_EU
-    return Retention(Langfuse(public, secret, host), connect)
+    return Retention(
+        Langfuse(public, secret, host),
+        connect,
+        nothing_kept=os.environ.get("LANGFUSE_NOTHING_KEPT", "").strip() == "1",
+    )

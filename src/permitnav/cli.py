@@ -1489,36 +1489,79 @@ def cmd_traces(args: argparse.Namespace) -> int:
     """Langfuse's records of the site's questions, removed by rule (permitnav.retention).
 
     `prune`: delete the production site's records older than --days (21), and those of
-    answers that were deleted here. The shadow-judge comparison's records are never
-    deleted. Run every night by the refresh; --dry-run says what it would do.
-    `status`: how many records of deleted answers wait to be removed."""
+    what was deleted here. The records on the kept list are never deleted. Run every
+    night by the refresh; --dry-run says what it would do. Only the production site
+    deletes; anywhere else only a dry run is made.
+    `status`: how many records wait to be removed, and which are kept."""
     from permitnav import retention
 
-    kept = retention.from_environment()
-    if kept is None:
-        print("TRACES PRUNED: nothing to do (no Langfuse project is set here)")
-        return 0
+    keeper = retention.from_environment()
     if args.action == "status":
-        with db.connect() as conn:
-            row = conn.execute("SELECT count(*), min(requested_at) FROM trace_removal").fetchone()
-        waiting, since = row if row else (0, None)
+        try:
+            with db.connect() as conn:
+                waiting, since = conn.execute(
+                    "SELECT count(*), min(requested_at) FROM trace_removal"
+                ).fetchone() or (0, None)
+                kept = conn.execute(
+                    "SELECT why, count(*) FROM trace_kept GROUP BY why ORDER BY why"
+                ).fetchall()
+        except Exception as error:
+            print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+            return 1
         print(
-            f"{waiting} records of deleted answers wait to be removed"
+            f"{waiting} records of deleted questions wait to be removed"
             + (f", the oldest since {since:%Y-%m-%d %H:%M} UTC" if since else "")
         )
-        print(f"{len(kept.kept())} records are kept as evaluation material and never removed")
+        for why, n in kept:
+            print(f"{n} records are kept and never removed: {why}")
+        if not kept:
+            print(
+                "no record is kept: nothing is deleted on that footing, unless"
+                " LANGFUSE_NOTHING_KEPT=1 says that this site keeps none"
+            )
+        if keeper is None:
+            print("no Langfuse project is set here: nothing is removed from here")
         return 0
+    if keeper is None:
+        print("TRACES PRUNED: nothing to do (no Langfuse project is set here)")
+        return 0
+    days = retention.KEEP_DAYS if args.days is None else args.days
+    if not 1 <= days < retention.LISTABLE_DAYS - retention.MARGIN_DAYS:
+        print("failed: --days must be between 1 and 28")
+        return 1
+    if not args.dry_run and not retention.production():
+        print(
+            "failed: only the production site removes records (PERMITNAV_ENV=production):"
+            " this database's lists say nothing about the site's. --dry-run looks only"
+        )
+        return 1
+    if not args.dry_run and days < retention.KEEP_DAYS and not args.yes:
+        print(
+            f"failed: --days {days} deletes records the notice says are kept"
+            f" {retention.KEEP_DAYS} days; say --yes if that is meant"
+        )
+        return 1
     try:
-        done = kept.prune(args.days, dry_run=args.dry_run)
+        done = keeper.prune(days, dry_run=args.dry_run)
     except retention.RetentionError as error:
         print(f"failed: {error}")
         return 1
+    except Exception as error:  # the database away, an older database without the lists
+        print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+        return 1
     would = "would be " if args.dry_run else ""
     print(
-        f"TRACES PRUNED: {done.listed} found from {retention.LISTABLE_DAYS - 1} to {args.days}"
-        f" days old; {done.old} of the site's; {done.kept} kept as evaluation material;"
-        f" {done.deleted} {would}deleted; {done.queued} {would}deleted with their answers"
+        f"TRACES PRUNED: {done.listed} found from {retention.LISTABLE_DAYS - 1} to {days}"
+        f" days old; {done.old} of the site's; {done.kept} of them kept ({done.exempt} on the"
+        f" kept list); {done.deleted} {would}deleted; {done.queued} {would}deleted with what"
+        f" they belonged to; {done.scores} scores left without a trace {would}deleted"
     )
+    if done.unsure:
+        print(
+            f"failed: {done.unsure} records say neither plainly that they are the site's nor"
+            " that they are not (no environment, or two): left where they are; look at them"
+        )
+        return 1
     return 0
 
 
@@ -2780,8 +2823,9 @@ def main(argv: list[str] | None = None) -> int:
         "traces", help="Langfuse's records: remove the old ones and those of deleted answers"
     )
     tr.add_argument("action", choices=["prune", "status"])
-    tr.add_argument("--days", type=int, default=21, help="prune: older than this many days")
+    tr.add_argument("--days", type=int, help="prune: older than this many days (21)")
     tr.add_argument("--dry-run", action="store_true", help="prune: say what would be deleted")
+    tr.add_argument("--yes", action="store_true", help="prune: --days below 21 is meant")
     tr.set_defaults(run=cmd_traces)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"

@@ -43,7 +43,7 @@ describe("the account page", () => {
       "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",
       "Technical records of each question at Langfuse",
-      "those of your saved answers are deleted within minutes, any others after 21 days.",
+      "those of the questions in your conversations are deleted with them, usually within half an hour; any others the night after they are 21 days old.",
       "A note that an account was deleted (an identifier and the time)",
     ]) {
       expect(words).toContain(said);

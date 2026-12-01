@@ -238,11 +238,12 @@ export function Privacy({ told }: { told: Told }) {
             that groups the questions of one conversation, and your click on "Helpful?". No question or answer text,
             and no email address; the one exception is what the operator asks from their own maintainer account or
             token, which is recorded in full. Langfuse does not remove these records by itself, so we delete them: every
-            night, those of this site that are more than 21 days old.{" "}
+            night, those of this site that are more than 21 days old, so a record is normally gone within 22 days.{" "}
             {kept &&
-              "When you delete an answer, its record is asked to be deleted within about ten minutes, which Langfuse then carries out, usually within a quarter of an hour. "}
+              "When you delete a conversation or your account, we ask Langfuse within about ten minutes to delete the records of the questions asked in it, and try again every ten minutes if Langfuse cannot be reached. Langfuse then carries that out, usually within a quarter of an hour. "}
             Not deleted: the records of one test of the automatic check, made in November 2026 from the operator's
-            own questions, and records of test runs on made-up questions, which are nobody's.
+            own questions, and records made on the operator's own computer while developing and testing, which hold
+            no question asked on this site.
           </li>
         </ul>
         <p>Nobody else receives your data, unless a law obliges us to hand something over.</p>
@@ -326,8 +327,13 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           <li>
             <strong>The technical records at Langfuse:</strong>{" "}
-            {kept ? "21 days; the record of an answer you delete goes with it, within minutes." : "21 days."} They hold
-            no text and nothing that says whose they were.
+            {kept
+              ? "deleted the night after they are 21 days old; those of a conversation you delete go with it, usually within half an hour."
+              : "deleted the night after they are 21 days old."}{" "}
+            They hold no text, and nothing in them says whose they were
+            {kept &&
+              "; while a conversation is saved in your account, our database holds the identifiers of its questions' records, which is how we find them to delete them"}
+            .
           </li>
           {kept && (
             <li>

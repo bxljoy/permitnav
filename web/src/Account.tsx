@@ -164,9 +164,11 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
         <li>
-          Technical records of each question at Langfuse (timings, cost, which passages were found; no text and
-          nothing that says whose they were):{" "}
-          {conversations ? "those of your saved answers are deleted within minutes, any others after 21 days." : "21 days."}
+          Technical records of each question at Langfuse (timings, cost, which passages were found; no text, and
+          nothing in them says whose they were):{" "}
+          {conversations
+            ? "those of the questions in your conversations are deleted with them, usually within half an hour; any others the night after they are 21 days old."
+            : "deleted the night after they are 21 days old."}
         </li>
         {conversations && <li>If the operator read one of your conversations, the record of that reading (which conversation, when and why): one year.</li>}
       </ul>

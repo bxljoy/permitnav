@@ -146,12 +146,22 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   and `log` still list ids and times). Start the backup timer again only
   after that line. By hand, with the API stopped:
   `sudo $C run --rm api sh -c "permitnav migrate && permitnav deletions replay"`.
-- **Langfuse's records** are removed by rule, not kept: the site's own after 21 days, every
-  night (the refresh logs "TRACES PRUNED: ..."; an error there means they were not, and they
-  can only be found for 30 days), and a deleted answer's record within about ten minutes.
-  `sudo $C exec api permitnav traces status` says how many wait and how many are kept as
-  evaluation material; `permitnav traces prune --dry-run` says what a run would delete. The
-  records of the shadow-judge comparison (`judge_shadow`) are never deleted.
+- **Langfuse's records** are removed by rule, not kept (`docs/DESIGN.md`, "How long Langfuse
+  keeps its records"): the site's own the night after they are 21 days old (the refresh logs
+  "TRACES PRUNED: ..."), and those of a deleted conversation within about ten minutes.
+  `sudo $C exec api permitnav traces status` says how many wait and what is kept;
+  `permitnav traces prune --dry-run` says what a run would delete.
+  - An ERROR "Langfuse's old records were not all removed" gives the reason. Records can be
+    listed from 29 days back only, so after eight failed nights the oldest are out of reach:
+    do not leave it. "records say neither plainly ..." means a record without an environment,
+    or with two: look at it in Langfuse and delete it there by hand if it is the site's.
+  - The records named in the table `trace_kept` are never deleted (the shadow-judge
+    comparison's 33). While that table is empty nothing is deleted at all: an empty list is
+    what a wrong or an old database looks like. A site that keeps none says so with
+    `LANGFUSE_NOTHING_KEPT=1` in `.env`. Emptying `judge_shadow` (`permitnav shadow clear`)
+    does not touch the list.
+  - Only `PERMITNAV_ENV=production` deletes. On a developer's machine the command refuses
+    anything but `--dry-run`.
 - **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
   every deletion of a conversation or an account is also written there, as an id and a time,
   so that a restore does not bring it back. `permitnav deletions status` says how many are
