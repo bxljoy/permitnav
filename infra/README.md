@@ -58,7 +58,9 @@ cd /opt/permitnav
 C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
 ```
 
-- **Logs:** `sudo $C logs -f api caddy` (Caddy's access logs: path, status, timing; no bodies).
+- **Logs:** `sudo $C logs -f api` for the API; `sudo $C exec caddy tail -f /var/log/caddy/access.log`
+  for the web server's access log (path, status, timing; no bodies). Caddy's logs are files in
+  the `caddy_logs` volume, a new one each midnight UTC, removed after 30 days (`deploy/Caddyfile`).
 - **Updates deploy themselves:** every 5 minutes the VM checks `main`; for a new commit whose
   required checks passed, it pulls the API image CI built (`ghcr.io/bxljoy/permitnav-api`,
   run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy
@@ -95,11 +97,128 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   indexes the new one, all in one transaction, and logs each as `reread` (never `changed`).
 - **Backups:** nightly at 03:30 UTC (`systemctl list-timers permitnav-backup.timer`), kept
   30 days. The VM can create, list and read backups, but not delete or overwrite them. Restore
-  on the VM:
+  on the VM. Nobody may be served from the restored data, no backup taken of it and no deploy
+  run over it before the deletions made since the backup have been applied to it again. As
+  root, holding the deploy lock for the whole of it:
   ```
-  gcloud storage cp gs://<bucket>/db/<file>.dump /tmp/restore.dump
-  sudo $C exec -T db pg_restore --clean --if-exists -U permitnav -d permitnav < /tmp/restore.dump
+  sudo flock /run/permitnav-deploy.lock bash -s <<'RESTORE'
+  set -euo pipefail
+  cd /opt/permitnav
+  C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
+  # The list must be the one the service has been writing to: a place that holds nothing
+  # would be found out only if this database had used the list before its backup.
+  grep -qx 'DELETION_LEDGER=gs://<backup bucket>/deletions' .env || { echo "check DELETION_LEDGER"; exit 1; }
+  systemctl stop permitnav-backup.timer
+  gcloud storage cp gs://<backup bucket>/db/<file>.dump /tmp/restore.dump
+  $C stop api
+  # Into an emptied database, in one transaction: --clean would leave tables the backup
+  # does not have (the list's own bookkeeping among them), and a half-restored database
+  # must never be what a start finds.
+  $C exec -T db psql -U permitnav -d permitnav -v ON_ERROR_STOP=1 \
+    -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public' -c 'CREATE EXTENSION IF NOT EXISTS vector'
+  $C exec -T db pg_restore --single-transaction --no-owner -U permitnav -d permitnav < /tmp/restore.dump
+  $C exec -T db psql -U permitnav -d permitnav -c 'TRUNCATE user_session'
+  $C exec -T db psql -U permitnav -d permitnav \
+    -c 'SELECT id, deletion_requested_at FROM app_user WHERE deletion_requested_at IS NOT NULL'
+  $C up -d api
+  rm /tmp/restore.dump
+  RESTORE
+  sudo $C logs api | grep -i "deletion list"
+  sudo systemctl start permitnav-backup.timer
   ```
+  `TRUNCATE user_session` signs everyone out: a restore brings back sessions that had been
+  ended since the backup. An account the last query lists was being deleted when the backup
+  was made; the service completes that deletion ten minutes after it has started and applied
+  the list. If that is wrong for one of them (the person was told nothing was deleted), clear
+  its mark within those ten minutes:
+  `sudo $C exec -T db psql -U permitnav -d permitnav -c "UPDATE app_user SET deletion_requested_at = NULL WHERE id = '<id>'"`.
+  **After a restore the API normally asks one question before it serves any account**: the
+  list's newest object is older than two hours, because the service was down that long.
+  `sudo $C exec api permitnav deletions status` shows it with the time that object was
+  written. If that time is when the service stopped (up to about 70 minutes before it
+  stopped or the database was lost, whichever came first), the list is whole: `sudo $C exec api permitnav deletions accept 'end:<object>' --reason "the service
+  stopped at ..."`. If the service ran on after that time, deletions made since are not on
+  the list: see the `end:` case below before accepting. The API applies
+  the list of deletions each time it starts and logs "the deletion list was applied: N new
+  objects, M deletions on them; removed what a restore brought back: X conversations, Y
+  accounts". Until it has, it serves no account (signed-in requests answer 503), and
+  `permitnav review show` and `find` and every `users` command do nothing (`review flagged`
+  and `log` still list ids and times). Start the backup timer again only
+  after that line. By hand, with the API stopped:
+  `sudo $C run --rm api sh -c "permitnav migrate && permitnav deletions replay"`.
+- **Langfuse's records** are removed by rule, not kept (`docs/DESIGN.md`, "How long Langfuse
+  keeps its records"): the site's own the night after they are 21 days old (the refresh logs
+  "TRACES PRUNED: ..."), and those of a deleted conversation within about ten minutes.
+  `sudo $C exec api permitnav traces status` says how many wait and what is kept;
+  `permitnav traces prune --dry-run` says what a run would delete.
+  - An ERROR "Langfuse's old records were not all removed" gives the reason. Records can be
+    listed from 29 days back only, so after eight failed nights the oldest are out of reach:
+    do not leave it. "records say neither plainly ..." means a record without an environment,
+    or with two: look at it in Langfuse and delete it there by hand if it is the site's.
+  - The records named in the table `trace_kept` are never deleted (the shadow-judge
+    comparison's 33). The site says which list that is in `.env`, and nothing is deleted
+    unless the list in the database is that one. For this site (a count and a digest of the
+    ids, which gives none of them away):
+    `LANGFUSE_KEPT=33:b451362df4f5275f905adb1667b8754106c788cf60e4f7978fc818e58f942c2c`
+    (`none` for a site that keeps none.) `permitnav traces status` says "KEPT LIST OK",
+    "DIFFERS" or "NOT CONFIRMED".
+    - After a restore, or on any "DIFFERS": **do not change the setting.** Put the list
+      right from the copy of the ids kept outside the server,
+      `sudo $C exec api permitnav traces keep --why "<reason>" <id> <id> ...`, until it
+      says OK. A setting made to match a short list would let the missing records be deleted.
+    - On a rebuilt server whose `.env` is new: put the line above back.
+    - Emptying `judge_shadow` (`permitnav shadow clear`) does not touch the list.
+    - A later shadow round's records are NOT kept by themselves: they go at 21 days like
+      any other. Finish its review before then, or add them:
+      `permitnav traces keep --new-records --why "<reason>" <id> ...` prints the new
+      setting; put it in `.env` and here, then `sudo $C up -d api` (the running service
+      reads the setting at its start) and check that status says OK.
+  - Only `PERMITNAV_ENV=production` deletes. On a developer's machine the command refuses
+    anything but `--dry-run`.
+- **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
+  every deletion of a conversation or an account is also written there, as an id and a time,
+  so that a restore does not bring it back. `permitnav deletions status` says how many are
+  not written yet (normally 0) and whether the list is verified. A bucket that does not
+  exist or may not be used stops the API's start, and so does starting a database that has
+  kept a list with `DELETION_LEDGER` unset (`DELETION_LEDGER=off` to do without on purpose).
+  Never set, the API says so at each start and a restore brings back what was deleted
+  after the backup; the privacy notice says which is the case.
+  **If accounts answer 503 "signed-in use is paused"**, the list could not be applied or is
+  in question: `sudo $C logs api | grep -i "deletion list"` says which. Unreachable mends
+  itself. A question needs you: `sudo $C exec api permitnav deletions status` prints each
+  open question with its id and what it means:
+  - `unreadable:<object>`: look at it (`gcloud storage cat gs://<bucket>/deletions/<object>`)
+    and make sure what it lists is deleted.
+  - `absent:<object>` or `gap:<object>`: first check that `DELETION_LEDGER` names the right
+    bucket and prefix (an `absent` question closes by itself once the object is found). If
+    it does, recover the missing objects from the bucket's 7 days of soft delete
+    (`gcloud storage ls --soft-deleted`, `gcloud storage restore`), or restore a newer
+    backup.
+  - `end:<object>`: the list's newest object is more than two hours old, and one is written
+    every hour while the service runs. First check `DELETION_LEDGER` (a wrong place can end
+    here too). If the service stopped at about the time shown, that is the list's end and
+    nothing is missing. If it was running after that time, writing to the list had failed
+    (the API's log says "deletions not written to the list yet"; the nightly job reports it)
+    and the deletions made since are on no list: accepting means they may be back. If
+    accounts were closed over another question since that time, nothing was written and
+    nothing could be deleted: that is the list's end too. The answer holds for two hours;
+    if the list still ends there at a later start, it is asked again. While the list is
+    more than two hours stale, `review`, `users` and `deletions push` also stay closed
+    until this is answered, even on a service that is running. Not asked about: the loss of
+    the list's last two hours, and a restore made within two hours of its newest object.
+  - `foreign:<object>`: the place named holds another list than this database's. Check
+    `DELETION_LEDGER`; do not accept this unless you know why that object is there. If the
+    place is right and this database was first started against a wrong or empty one (it
+    then began a list of its own), restore the backup again with the right setting; do not
+    accept.
+  - `gap:<object>` saying "two writers": two objects were given one number (an upload that
+    arrived late). Both were applied; accept it.
+  When a question cannot be put right:
+  `sudo $C exec api permitnav deletions accept '<question id>' --reason "<what you found>"`.
+  That accepts the list as it is in that respect, including that deletions it no longer
+  shows may be back; the reason is kept. Accounts are served again at the next try (within
+  ten minutes. A restart is sooner but is a start: if the list's newest object is by then
+  more than two hours old, it asks about the end as well).
 - **Daily spend cap:** the site declines questions once a day's model spend reaches
   `DAILY_SPEND_CAP_USD` (default 5, Stockholm days; set it in `.env` to change it, then
   `sudo $C up -d`). It limits what a leaked access token can cost; normal use is a few cents
@@ -143,7 +262,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     tokens keep working beside it. Set up once, in the Google Cloud console of the project:
     1. Enable **Identity Platform**; add the providers **Email/Password with email link
        (passwordless) sign-in** and **Google**.
-    2. Settings: keep **Link accounts that use the same email**; turn on **email
+    2. Settings: keep **Link accounts that use the same email** (never switch it off: when
+       an address signs in under a new id, the account here under its old id is deleted,
+       which is only right while one address has one account there); turn on **email
        enumeration protection**; add the site's domain to **Authorized domains**.
     3. A **billing account** on the project: without one the provider sends 5 sign-in
        emails a day (25,000 with one).
@@ -155,8 +276,60 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
        `AUTH_REGISTRATION` stays `closed`; then `sudo $C up -d`.
     6. Sign in once, then give your account the maintainer's role on the server:
        `sudo $C exec api permitnav users role <your address> maintainer`, and sign in again.
-    `AUTH_REGISTRATION=open` lets anyone register: not before conversations, quotas,
-    deletion, export and the notices are in place (docs/DESIGN.md).
+    `AUTH_REGISTRATION=open` lets anyone register, and is what production runs since
+    2026-11-30 (the maintainer's decision; docs/DESIGN.md). Unset or `closed`, new accounts
+    are made only for `AUTH_ALLOWED_EMAILS` and existing accounts keep working: the way to
+    stop new sign-ups in a hurry without locking anyone out.
+  - **The privacy notice** (`/privacy`, linked from the sign-in screen and beside every
+    conversation). It names who runs the site and where to write, from `OPERATOR_NAME` and
+    `OPERATOR_CONTACT` (an email address or an https address) in this file. Both are public
+    once set; until they are, the notice says they are missing. `OPERATOR_POLICY` (optional,
+    an https address) links your own general privacy policy and says the notice is the one
+    that applies to PermitNav. Its wording describes what
+    this deployment does: if you change a provider, a model, where backups go or how long
+    they are kept, change `web/src/Privacy.tsx` and its date in the same change.
+  - **A limit per person** (with accounts on): each account may ask
+    `USER_DAILY_QUESTIONS` questions per Stockholm day (30 when not set; `0` for no limit
+    per person; anything else that is not a whole number stops the start), and at most 6
+    in a minute. The maintainer's role is not limited, and an access token is nobody in
+    particular: for it, and for the site as a whole, `DAILY_SPEND_CAP_USD` is the limit.
+    A person's count for today: `usage_day`, under a key that names nobody.
+  - **Reading a conversation** (only for a reason the privacy notice gives; every reading is
+    recorded before anything is shown). `sudo $C exec api permitnav review flagged` lists what
+    the automatic check flagged (ids, no text). To read one:
+    `sudo $C exec -e PERMITNAV_OPERATOR=<your name> api permitnav review show --message <id>
+    --purpose flagged --reason "<why, in words>"`. Purposes: `reported`, `flagged`,
+    `incident`, `security`; `--conversation <id>` for a whole conversation (not with
+    `flagged`); `--who` for the account's address (only `reported` and `security`).
+    For a report by email or a fault, find what to read first: `permitnav review find --trace
+    <trace id>` (names nobody) or `review find --address <email> --purpose reported --reason
+    "..."` (recorded). `permitnav review log` prints the record, which is kept a year. Write
+    the reason as why, not who: no names or addresses in it. Do not read the tables with
+    `psql`: that goes around the record, and the notice tells people it is not done.
+  - **Deleting an account and exporting its data.** A signed-in person does both at
+    `/account`. For someone who writes in and cannot sign in:
+    `sudo $C exec -e PERMITNAV_OPERATOR=<your name> api permitnav users export <address>
+    --out /tmp/copy.json --reason "<why>"` (recorded like a reading) (one file per account with that
+    address, readable by its owner only; `sudo docker cp` it out, send it to them and
+    remove it) and
+    `sudo $C exec api permitnav users delete <address>`. Deleting removes the account at the
+    sign-in service too, with the VM's own credential; that needs the one-permission role
+    in `infra/main.tf` (`firebaseauth.users.delete`), applied with
+    `terraform apply -target=google_project_iam_custom_role.delete_sign_in_accounts
+    -target=google_project_iam_member.vm_delete_sign_in_accounts` (applied 2026-11-30).
+    Without it, deleting answers "could not be deleted just now", deletes nothing, and the
+    API's log says "the server may not remove accounts at the identity provider". A deletion
+    that did not finish (the log says "account deletion not finished, will be completed")
+    is completed by the API itself at its next start and every ten minutes; nothing needs
+    doing by hand, and `sudo $C restart api` does it at once.
+  - **Stored conversations** (`CONVERSATION_STORE=1`; built 2026-11-30, on in production
+    since that day). With accounts
+    on, a signed-in person's questions and answers are kept in PostgreSQL and come back on
+    any device; without it, or with an access token, a conversation lives in its browser.
+    It needs `AUTH_ENABLED` (the service refuses to start otherwise) and the page that
+    shows stored conversations. Switching it off again stops storing and hides what is
+    stored; it deletes nothing. A deleted conversation is still in the nightly backups
+    until they age out (30 days): docs/DESIGN.md, "Step 4".
   - **A shadow judge, to try another judge before switching to it** (off unless set):
     `SHADOW_JUDGE_MODEL` (with `SHADOW_JUDGE_REASONING_EFFORT`, `SHADOW_JUDGE_LIMIT`, default
     100 answers, and `SHADOW_JUDGE_BUDGET_USD`, default 1). After the deployed judge has

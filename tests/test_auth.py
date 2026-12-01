@@ -486,6 +486,7 @@ def test_signing_in_by_email_link_gives_a_cookie_scripts_cannot_read(site: Signe
             "enabled": True,
             "google": True,
             "registration": "open",
+            "conversations": False,
         }
         assert browser.get("/me").status_code == 401
         started = browser.post("/auth/email/start", json={"email": " Anna@Example.org "})
@@ -740,6 +741,27 @@ def test_a_signed_in_maintainer_is_recorded_as_the_token_was(site: Signed) -> No
         assert browser.get("/me").json() == {"email": ANNA, "role": "maintainer", "recorded": True}
         assert browser.get("/auth-check").json() == {"ok": True, "recorded": True}
         assert browser.post("/ask", json={"question": "Lönekrav?"}).json()["recorded"] is True
+
+
+def test_the_server_says_who_runs_it_once_that_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For the privacy notice: the operator's to state, in the environment, never in the code."""
+    with TestClient(create_app(FakeService(), token=TOKEN), base_url=SITE) as c:
+        assert c.get("/auth/config").json() == {"enabled": False}
+    monkeypatch.setenv("OPERATOR_NAME", " Example AB ")
+    monkeypatch.setenv("OPERATOR_CONTACT", "privacy@example.org")
+    said = {"name": "Example AB", "contact": "privacy@example.org"}
+    with TestClient(create_app(FakeService(), token=TOKEN), base_url=SITE) as c:
+        assert c.get("/auth/config").json() == {
+            "enabled": False,
+            "operator": said,
+        }  # no token needed
+    monkeypatch.setenv("OPERATOR_CONTACT", " ")
+    monkeypatch.setenv("OPERATOR_POLICY", "https://example.org/privacy")
+    with TestClient(create_app(FakeService(), token=TOKEN), base_url=SITE) as c:
+        assert c.get("/auth/config").json()["operator"] == {
+            "name": "Example AB",
+            "policy": "https://example.org/privacy",
+        }
 
 
 def test_with_accounts_off_the_api_is_what_it_was() -> None:

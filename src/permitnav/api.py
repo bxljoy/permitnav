@@ -18,24 +18,39 @@ import logging
 import os
 import threading
 import traceback
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import anyio
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+import psycopg
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Span
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictBool,
+    StringConstraints,
+    field_validator,
+)
 
-from permitnav import tracing
+from permitnav import conversations, tracing
+from permitnav import ledger as ledgers
+from permitnav import quota as quotas
+from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
-from permitnav.auth.routes import Auth, add_routes
+from permitnav.auth.identity import IdentityError
+from permitnav.auth.routes import SESSION, Auth, Limiter, add_routes, clear_cookie
 from permitnav.auth.routes import from_environment as auth_from_environment
+from permitnav.auth.sessions import User
+from permitnav.conversations import Conversations, Stored, Thread
 from permitnav.feedback import (
     MAX_CITED,
     MAX_COMMENT_CHARS,
@@ -43,6 +58,11 @@ from permitnav.feedback import (
     FeedbackRefused,
     quiet_access_log,
 )
+from permitnav.quota import Quota
+from permitnav.retention import Retention, RetentionError
+from permitnav.retention import for_service as retention_for_service
+from permitnav.retention import sweep as retention_sweep
+from permitnav.review import Review
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
 CREDITS = {
@@ -57,6 +77,31 @@ log = logging.getLogger("permitnav.api")
 
 MIN_MAINTAINER_TOKEN_CHARS = 32
 SPEND_CAP_MESSAGE = "PermitNav has reached its limit for today. Try again tomorrow."
+NO_CONVERSATION = "no such conversation"
+FULL_CONVERSATION = "This conversation is full. Start a new one to go on."
+CHANGED_CONVERSATION = "This conversation was continued somewhere else. It is shown as it is now."
+# What a person is told at their own limits (the page shows these word for word):
+USER_DAILY_LIMIT = (
+    "You have reached your limit of questions for today. It starts again at midnight, Swedish time."
+)
+TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and ask again."
+# About one's own account (the page shows these word for word):
+WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted."
+NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later."
+NOT_FINISHED = (
+    "Deleting your account did not finish. It will be completed automatically;"
+    " you do not need to ask again."
+)
+DELETION_UNKNOWN = (
+    "We could not tell whether your account was deleted. Look again in a few minutes:"
+    " if you are signed out, it was."
+)
+FINISH_EVERY_S = 600.0  # how often deletions that did not finish are looked for
+EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later."
+EXPORTS = (5, 3600.0)  # copies of one's data per account in so many seconds
+TOO_MANY_CONVERSATIONS = (
+    "Your account holds as many conversations as it can keep. Delete one to start another."
+)
 
 
 class Service(Protocol):
@@ -78,8 +123,17 @@ class Service(Protocol):
     def healthy(self) -> bool: ...
 
 
+def _without_nul(value: object) -> object:
+    """A NUL character is nobody's question and cannot be stored: taken out before the
+    question is measured, searched with, shown to a model or kept."""
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
+# The validator is named last so that it runs first: the limits are then on what is left.
 Question = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS),
+    BeforeValidator(_without_nul),
 ]
 
 
@@ -100,6 +154,28 @@ class AskRequest(BaseModel):
     # groups the conversation's traces (Langfuse's Sessions); it is tied to no person, is
     # never stored by the server, and a client may leave it out.
     conversation: ConversationId | None = None
+    # For a signed-in person whose conversations the server keeps: the stored conversation
+    # this question continues; none starts a new one. `history` and `conversation` are then
+    # not used: the earlier questions are the stored ones, never what a client sends.
+    conversation_id: uuid.UUID | None = None
+    # ... and how many of its stored turns the page has on its screen. When the stored
+    # conversation holds another number (continued in another tab or on another device),
+    # the question is refused and the page shows the conversation as it is first.
+    turns_seen: Annotated[int, Field(ge=0)] | None = None
+
+
+class AccountDeletion(BaseModel):
+    """Deleting one's account: the account's own address, typed again, so that it cannot
+    happen by a slip of the hand."""
+
+    confirm: str = Field(min_length=1, max_length=320)
+
+
+class ConversationRef(BaseModel):
+    """A stored conversation, named in a body and never in a URL: which conversation a
+    person opens must not reach an access log."""
+
+    id: uuid.UUID
 
 
 class RatingIn(BaseModel):
@@ -107,6 +183,8 @@ class RatingIn(BaseModel):
 
     helpful: StrictBool
     trace_id: TraceId | None = None  # absent when the answer was not traced
+    # A stored answer of the person's own: the click is then kept with it as well.
+    message_id: uuid.UUID | None = None
 
 
 class CitationOut(BaseModel):
@@ -163,6 +241,11 @@ class ClientGone(Exception):
     """A streamed answer's client disconnected: stop before the next stage."""
 
 
+class Unusable(HTTPException):
+    """The model answered and its reply could not be used, even when asked again. The
+    person gets an error; the model calls were made, so the question stays counted."""
+
+
 class SourceRequest(BaseModel):
     version_id: Annotated[int, Field(ge=1)]
 
@@ -191,12 +274,38 @@ class AskResponse(BaseModel):
     trace_id: str | None = None
     # This question was traced with its text (the maintainer's own): the page says so.
     recorded: bool = False
+    # The stored conversation this question and answer were saved to. None: not saved
+    # (no account, conversations not kept, or the saving failed: the page then says so).
+    conversation_id: uuid.UUID | None = None
+    # The stored answer's own id: what the page knows a saved answer by on every visit.
+    message_id: uuid.UUID | None = None
+
+
+class ConversationOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    updated_at: datetime
+
+
+class TurnOut(BaseModel):
+    """One stored question, or one stored answer as the page showed it."""
+
+    role: Literal["user", "assistant"]
+    at: datetime
+    text: str | None = None  # a question's words
+    as_of: date | None = None  # ... and the date it asked about, when the person chose one
+    response: AskResponse | None = None  # an answer
+    rated: bool | None = None  # the person's click under it, when there was one
+
+
+class StoredConversation(BaseModel):
+    id: uuid.UUID
+    title: str
+    turns: list[TurnOut]
 
 
 def to_response(answer: Answer, as_of: date) -> AskResponse:
-    credits = list(
-        dict.fromkeys(CREDITS[c.authority] for c in answer.citations if c.authority in CREDITS)
-    )
+    credits = _credits([c.authority for c in answer.citations])
     return AskResponse(
         kind=answer.kind,
         text=answer.text,
@@ -222,10 +331,59 @@ def to_response(answer: Answer, as_of: date) -> AskResponse:
     )
 
 
+def _credits(authorities: list[str]) -> list[str]:
+    return list(dict.fromkeys(CREDITS[a] for a in authorities if a in CREDITS))
+
+
+def stored_out(stored: Stored) -> StoredConversation:
+    """A stored conversation in the shapes the page already shows: each answer as the
+    response it was sent as (its sources under the headings and dates they had then)."""
+    turns = []
+    for turn in stored.turns:
+        if turn.role == "user":
+            turns.append(TurnOut(role="user", at=turn.at, text=turn.text, as_of=turn.asked_as_of))
+            continue
+        response = AskResponse(
+            kind=turn.kind or "answered",
+            text=turn.text,
+            citations=[CitationOut(**vars(c)) for c in turn.citations],
+            credits=_credits([c.authority for c in turn.citations]),
+            as_of=turn.as_of or turn.at.date(),
+            notice=NOTICE,
+            understood_as=turn.understood_as,
+            situation=turn.situation,
+            trace_id=turn.trace_id,
+            conversation_id=stored.id,
+            message_id=turn.id,
+        )
+        turns.append(TurnOut(role="assistant", at=turn.at, response=response, rated=turn.rated))
+    return StoredConversation(id=stored.id, title=stored.title, turns=turns)
+
+
 def _first_part(error: Exception) -> str:
     """'OpenRouter HTTP 402: <provider body>' -> 'OpenRouter HTTP 402': the body can carry
     account or billing details, which do not belong in logs."""
     return str(error).split(":", 1)[0][:80]
+
+
+def _has_kept_a_list(connect: Callable[[], Any]) -> bool:
+    """Whether this database has ever kept or applied a list of deletions. A database from
+    before the list has no such table: no. Anything else that goes wrong is not "no": the
+    start stops, because not knowing must not be taken for nothing to worry about."""
+    try:
+        return ledgers.Ledger(ledgers.Directory("/nonexistent"), connect).used()
+    except psycopg.errors.UndefinedTable:
+        return False
+    except Exception as error:
+        raise RuntimeError(
+            f"whether this database kept a list of deletions is not known ({type(error).__name__})"
+        ) from None
+
+
+def _said(error: BaseException) -> str:
+    """What may be logged of a failure of the deletion list: its own fixed wording, or the
+    type of anything else."""
+    return str(error) if isinstance(error, ledgers.LedgerError) else type(error).__name__
 
 
 def _crashed(error: BaseException) -> None:
@@ -279,20 +437,237 @@ def _request_span(http: Request) -> Span | None:
     return getattr(http.state, "request_span", None)
 
 
+def _every(stop: threading.Event, run: Callable[[], None], seconds: float = FINISH_EVERY_S) -> None:
+    """Run something now and then every so often until told to stop (a daemon thread's
+    whole life)."""
+    run()
+    while not stop.wait(seconds):
+        run()
+
+
+def _user(http: Request) -> User | None:
+    """The signed-in person, when the request was let through by a session (`authorised`
+    puts them there); None for an access token."""
+    return getattr(http.state, "user", None)
+
+
 def create_app(
     service: Service | None = None,
     token: str | None = None,
     web_dir: str | None = WEB_DIR,
     maintainer_token: str | None = None,
     auth: Auth | None = None,
+    store: Conversations | None = None,
+    quota: Quota | None = None,
+    account: Account | None = None,
+    ledger: ledgers.Ledger | None = None,
+    keeper: Retention | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
     with a session cookie), from the environment when not given; None while they are
-    switched off, and the API is then what it was before accounts existed."""
+    switched off, and the API is then what it was before accounts existed. `store`: where
+    signed-in people's conversations are kept (CONVERSATION_STORE, which needs accounts);
+    None: nobody's are, and a conversation lives in its browser as before. `quota`: how
+    much one signed-in person may ask (permitnav.quota); with accounts from the environment
+    it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given.
+    `account`: a person's copy of their data and the deletion of their account
+    (permitnav.account); made over the accounts' own database when not given. `ledger`:
+    the list of deletions kept outside the database (permitnav.ledger); with accounts from
+    the environment it is from the environment too (DELETION_LEDGER). `keeper`: removes
+    Langfuse's records of what was deleted here (permitnav.retention); likewise from the
+    environment (the Langfuse keys) when accounts are, and on the production site only."""
     state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
+    ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
         auth = auth_from_environment()
+        if auth is not None and quota is None:
+            quota = quotas.from_environment(auth.secret)
+    if store is None and conversations.enabled():
+        if auth is None:
+            raise RuntimeError("CONVERSATION_STORE is set and AUTH_ENABLED is not")
+        store = Conversations()
+    if store is not None and auth is None:
+        raise RuntimeError("conversations are kept for accounts: there are none")
+    if ours and auth is not None and ledger is None:
+        ledger = ledgers.from_environment(auth.accounts.connect)
+    if ours and auth is not None and keeper is None:
+        keeper = retention_for_service(auth.accounts.connect)
+    if auth is not None and ledger is not None:
+        # Closed until the list has been applied, from the first moment: an app whose
+        # start-up never ran (mounted inside another, or under a server that skips it)
+        # serves no account, instead of serving a database nobody checked.
+        auth.paused = lambda: not state.get("replayed", False)
+    if auth is not None and account is None:
+        secret = auth.secret
+        account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
+    exports = Limiter(*EXPORTS)
+    stopping = threading.Event()  # set when the service stops: its threads end
+
+    def listed() -> None:
+        """Write the deletions just made to the list outside the database. Never the
+        person's problem: what cannot be written now is written by the housekeeping."""
+        if ledger is None:
+            return
+        try:
+            ledger.push()
+        except Exception as error:
+            log.error("deletions not written to the list yet: %s", _said(error))
+
+    def listed_soon() -> None:
+        """The same, without making the person who deleted wait for it."""
+        if ledger is not None:
+            threading.Thread(target=listed, daemon=True).start()
+
+    def replayed(starting: bool = False, ask_end: bool = True) -> bool:
+        """Remove again whatever the list outside the database says was deleted (after a
+        restore, that is what a backup brought back). True when it was done. Until it is,
+        nobody's account is served (`auth.paused`). `starting`: a list that is refused or
+        not there stops the start, since waiting does not mend a wrong setting."""
+        if ledger is None:
+            return True
+        try:
+            found = ledger.replay(ask_end=ask_end)
+            if (
+                ask_end
+                and found.stale_h is not None
+                and not any(one.id.startswith("end:") for one in found.open)
+            ):
+                # The list's end is old and the operator has answered for it. While this
+                # process stays closed over something else, nothing can be deleted and
+                # nothing is written: the answer goes on holding, and is not asked for
+                # again every two hours (a new start asks).
+                state["end_answered"] = True
+        except ledgers.LedgerError as error:
+            if starting and error.misconfigured:
+                raise RuntimeError(f"DELETION_LEDGER cannot be used: {error}") from None
+            log.error("the deletion list was not applied: %s", _said(error))
+            return False
+        except Exception as error:
+            log.error("the deletion list was not applied: %s", _said(error))
+            return False
+        # Said at every start, so that "applied, nothing to remove" can be told from "did
+        # not run".
+        log.warning(
+            "the deletion list was applied: %d new objects, %d deletions on them;"
+            " removed what a restore brought back: %d conversations, %d accounts",
+            found.objects,
+            found.listed,
+            found.conversations,
+            found.accounts,
+        )
+        if not found.verified:
+            # Something on the list could not be read, or part of it is not there: it may
+            # be short of a deletion. Not served on that footing; the operator decides
+            # (`permitnav deletions status`, then `deletions accept`).
+            log.error(
+                "the deletion list could not be verified: %d open question(s) (%s);"
+                " no account is served until they are answered",
+                len(found.open),
+                ", ".join(one.id for one in found.open),
+            )
+            return False
+        return True
+
+    def until_replayed(stop: threading.Event, ask_end: bool = True, every_s: float = 30.0) -> None:
+        """The list could not be read or verified: tried again until it is (every half
+        minute at first, then less often), and signed-in use waits for that. `ask_end`: as
+        at a start. Not when a running service closed itself over a question: nothing is
+        written to the list while it is closed, so its end grows old for that reason
+        alone, and asking about that as well would only teach the operator to wave it by."""
+        while not stop.wait(every_s):
+            if replayed(ask_end=ask_end and not state.get("end_answered", False)):
+                state["replayed"] = True
+                return
+            every_s = min(every_s * 2, FINISH_EVERY_S)
+
+    def housekeeping() -> None:
+        """What must happen whether or not anybody is using the site: deletions that did
+        not finish are completed, deletions are written to the list outside the database,
+        and counts of questions older than they are kept go."""
+        assert auth is not None and account is not None
+        if not state.get("replayed", False):
+            # A database whose list of deletions has not been applied may be a restored
+            # one: nothing is completed from its marks and nothing is written to the list
+            # from its records until it is known to be whole.
+            return
+        if ledger is not None:
+            # Looked at again every time, not only at the start: a restore made under a
+            # running service, or a list that has lost a part since, closes accounts too.
+            # A list that merely cannot be reached just now does not (it was applied).
+            try:
+                # Not asked at these looks: whether an old end is the end. On a database
+                # that was verified when the service started, that only means that writing
+                # to the list has not worked lately, which is said below and does not
+                # close anything; a start asks.
+                found = ledger.replay(ask_end=False)
+                if found.stale_h is not None:
+                    log.error(
+                        "the deletion list has not been written to for %d hours: deletions"
+                        " made since are not on it",
+                        found.stale_h,
+                    )
+                if found.conversations or found.accounts:
+                    log.warning(
+                        "the deletion list removed %d conversations and %d accounts"
+                        " that were back in the database",
+                        found.conversations,
+                        found.accounts,
+                    )
+                if not found.verified:
+                    log.error(
+                        "the deletion list can no longer be verified: %d open question(s) (%s);"
+                        " no account is served until they are answered",
+                        len(found.open),
+                        ", ".join(one.id for one in found.open),
+                    )
+                    state["replayed"] = False
+                    threading.Thread(
+                        target=until_replayed, args=(stopping, False), daemon=True
+                    ).start()
+                    return
+            except Exception as error:
+                log.error("the deletion list was not looked at this time: %s", _said(error))
+        # Not on the first pass after a start: a deletion left unfinished in a restored
+        # backup is completed ten minutes after the start, not at it, so that whoever
+        # restored has the time the procedure gives them to look at the accounts marked.
+        state["passes"] = state.get("passes", 0) + 1
+        try:
+            if state["passes"] > 1:
+                done, waiting = account.finish_pending(
+                    auth.identity.delete_account, prepare=auth.identity.prepare_removal
+                )
+                if done or waiting:
+                    log.warning("account deletions completed: %d; still waiting: %d", done, waiting)
+        except Exception as error:
+            log.error("unfinished deletions not looked for: %s", type(error).__name__)
+        listed()
+        if keeper is not None:
+            # Langfuse's records of what was deleted here go too, within these ten
+            # minutes; what cannot be removed now stays on the list for the next round.
+            try:
+                gone = keeper.flush()
+                if gone:
+                    log.warning("records of %d deleted questions removed at Langfuse", gone)
+            except Exception as error:
+                said = str(error) if isinstance(error, RetentionError) else type(error).__name__
+                log.error("records of deleted questions not removed at Langfuse yet: %s", said)
+        try:
+            with auth.accounts.connect() as conn:
+                unasked = retention_sweep(conn)
+            if unasked:
+                log.error(
+                    "%d records of deleted questions left the list unasked for after five weeks",
+                    unasked,
+                )
+        except Exception as error:
+            log.error("old notes of records not removed: %s", type(error).__name__)
+        try:
+            with auth.accounts.connect() as conn:
+                quotas.sweep(conn)
+            Review(auth.accounts.connect).sweep()  # records of readings: a year
+        except Exception as error:
+            log.error("old usage or old records not removed: %s", type(error).__name__)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -319,15 +694,60 @@ def create_app(
 
         model = os.environ.get("ANSWER_MODEL", "").strip()
         translate = os.environ.get("TRANSLATE_MODEL", "").strip() or model  # as build_service
-        tracing.set_versions(
-            release=versions.release(),
-            version=versions.answer_version(model, translate) if model else None,
-        )
+        state["release"] = versions.release()
+        state["version"] = versions.answer_version(model, translate) if model else None
+        tracing.set_versions(release=state["release"], version=state["version"])
         if state["service"] is None:
             from permitnav.service import build_service
 
             state["service"] = build_service()
+        if quota is not None or (ours and auth is not None):
+            # Old counts of questions go at every start, whether or not anybody is limited
+            # now: what was counted while a limit was on must not stay once it is off.
+            try:
+                if quota is not None:
+                    quota.sweep()
+                else:
+                    with quotas.db.connect() as conn:
+                        quotas.sweep(conn)
+            except Exception as error:  # tried again with the first question of a day
+                log.error("old usage not removed: %s", type(error).__name__)
+        if store is not None:
+            # The live judge's words quote the answer: kept with it, in the store.
+            keep = getattr(state["service"], "keep_judgements", None)
+            if keep is not None:
+                keep(store.judged)
+        stop = stopping
+        stop.clear()
+        state["passes"] = 0
+        state["end_answered"] = False
+        if auth is not None and ledger is None and ours:
+            # A database that has kept a list, started without one (a rebuilt server whose
+            # settings were written again without it): not served as if nothing were
+            # missing. Leaving the list behind on purpose is said: DELETION_LEDGER=off.
+            if not ledgers.switched_off() and _has_kept_a_list(auth.accounts.connect):
+                raise RuntimeError(
+                    "this database has kept a list of deletions and DELETION_LEDGER is not set"
+                    " (set it, or DELETION_LEDGER=off to do without)"
+                )
+            log.warning(
+                "no deletion list (DELETION_LEDGER): a restore brings back what was deleted"
+            )
+        # Before anyone is served: after a restore, this start is what removes again what
+        # had been deleted. If the list cannot be read now, the service starts, but nobody's
+        # account is served until it has been (answering questions with a token goes on).
+        state["replayed"] = replayed(starting=True)
+        if not state["replayed"]:
+            threading.Thread(target=until_replayed, args=(stop,), daemon=True).start()
+        if auth is not None and account is not None:
+            # Deletions that were asked for and did not finish (the process stopped, or
+            # the sign-in service gave no answer): completed as the service starts, and
+            # looked for again every so often, so that none waits for the person to come
+            # back. On a thread of its own: a sign-in service that does not answer must
+            # not hold up the start.
+            threading.Thread(target=_every, args=(stop, housekeeping), daemon=True).start()
         yield
+        stop.set()
         try:
             close = getattr(state["service"], "close", None)
             if close is not None:
@@ -336,6 +756,8 @@ def create_app(
             tracing.flush()  # send the last traces
 
     app = FastAPI(title="PermitNav", version="0.0.1", lifespan=lifespan)
+    if auth is not None and account is not None:
+        app.state.housekeeping = housekeeping  # what runs every ten minutes, for tests to run
     app.add_middleware(_RequestSpan)
     quiet_access_log()
 
@@ -381,16 +803,158 @@ def create_app(
         return {"ok": True, "recorded": maintainer}
 
     @app.post("/rating", dependencies=[Depends(authorised)])
-    def rating(given: RatingIn) -> dict[str, bool]:
+    def rating(given: RatingIn, http: Request) -> dict[str, bool]:
         """A person's click under an answer: helpful or not. Counted per day, and put on
         the answer's trace as a score. No text is sent or stored. `saved` is false when
-        the click could not be counted: the page then keeps its buttons."""
+        the click could not be counted: the page then keeps its buttons. For a stored
+        answer of the person's own, the click is kept with it, so the page shows it again."""
+        user = _user(http)
+        trace = given.trace_id
+        if store is not None and user is not None and given.message_id is not None:
+            # A stored answer that is gone, another's, or old enough for its technical
+            # record to have been deleted: the click is counted and kept with the answer,
+            # and not sent after a record that is no longer there (permitnav.retention).
+            try:
+                if not store.scorable(user.id, given.message_id):
+                    trace = None
+            except Exception as error:
+                log.error("rating's answer not looked up: %s", type(error).__name__)
+                trace = None
         try:
-            saved = bool(state["service"].rate(given.trace_id, given.helpful))
+            saved = bool(state["service"].rate(trace, given.helpful))
         except Exception as error:  # a rating is not worth an error page
             log.error("rating not recorded: %s", type(error).__name__)
             saved = False
+        if store is not None and user is not None:
+            try:  # kept with the answer whether or not it was counted or traced
+                saved = store.rated(user.id, given.message_id, given.helpful) or saved
+            except Exception as error:
+                log.error("rating not kept with its answer: %s", type(error).__name__)
         return {"saved": saved}
+
+    def person(http: Request) -> User:
+        """The signed-in person a request is from (after `authorised`). An access token is
+        nobody in particular: it has no conversations."""
+        user = _user(http)
+        if user is None:
+            raise HTTPException(status_code=403, detail="sign in to keep conversations")
+        return user
+
+    if store is not None:
+
+        @app.get("/conversations", dependencies=[Depends(authorised)])
+        def list_conversations(http: Request) -> dict[str, list[ConversationOut]]:
+            """The person's own conversations, the most recently used first."""
+            user = person(http)
+            try:
+                listed = store.listed(user.id)
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="the list failed") from None
+            return {"conversations": [ConversationOut(**vars(one)) for one in listed]}
+
+        @app.post("/conversations/open", dependencies=[Depends(authorised)])
+        def open_conversation(ref: ConversationRef, http: Request) -> StoredConversation:
+            """One of the person's own conversations. Somebody else's is not found, in the
+            same words as one that never existed."""
+            user = person(http)
+            try:
+                return stored_out(store.open(user.id, ref.id))
+            except conversations.NotFound:
+                raise HTTPException(status_code=404, detail=NO_CONVERSATION) from None
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="the conversation failed") from None
+
+        @app.post("/conversations/delete", dependencies=[Depends(authorised)])
+        def delete_conversation(ref: ConversationRef, http: Request) -> dict[str, bool]:
+            """Remove one of the person's own conversations with everything said in it."""
+            user = person(http)
+            try:
+                gone = store.delete(user.id, ref.id)
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="not deleted") from None
+            if not gone:
+                raise HTTPException(status_code=404, detail=NO_CONVERSATION)
+            listed_soon()
+            return {"deleted": True}
+
+        @app.post("/conversations/delete-all", dependencies=[Depends(authorised)])
+        def delete_conversations(http: Request) -> dict[str, int]:
+            """Remove every conversation of the person's, and leave the account."""
+            user = person(http)
+            try:
+                gone = store.delete_all(user.id)
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=500, detail="not deleted") from None
+            listed_soon()
+            return {"deleted": gone}
+
+    if auth is not None and account is not None:
+
+        @app.post("/account/export", dependencies=[Depends(authorised)])
+        def export_account(http: Request) -> StreamingResponse:
+            """A copy of everything kept about the signed-in person, as a file. A POST, so
+            that it comes only from our own pages: a link on another site must not be able
+            to make a signed-in browser save a person's whole history to its disk."""
+            user = person(http)
+            if not exports.allow(str(user.id)):
+                raise HTTPException(status_code=429, detail=EXPORT_TOO_OFTEN)
+            try:
+                pieces = account.export(user.id)
+            except LookupError:
+                raise HTTPException(status_code=401, detail="not signed in") from None
+            except Exception as error:
+                _crashed(error)
+                raise HTTPException(status_code=503, detail="try again in a moment") from None
+            name = f"permitnav-my-data-{datetime.now(UTC):%Y-%m-%d}.json"
+            return StreamingResponse(
+                pieces,
+                media_type="application/json",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{name}"',
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        @app.post("/account/delete", dependencies=[Depends(authorised)])
+        def delete_account(
+            given: AccountDeletion, http: Request, response: Response
+        ) -> dict[str, bool]:
+            """Remove the signed-in person's account with everything in it, here and at the
+            sign-in service. All of it or none: a failure leaves the account as it was."""
+            user = person(http)
+            if given.confirm.strip().lower() != user.email.strip().lower():
+                raise HTTPException(status_code=400, detail=WRONG_CONFIRMATION)
+            try:
+                # The server's credential first: without it nothing can be asked of the
+                # sign-in service, and nothing has been touched yet.
+                auth.identity.prepare_removal()
+                account.delete(user.id, auth.identity.delete_account)
+            except Unsure as error:
+                # Not known whether the request was even written down: neither "deleted"
+                # nor "nothing was deleted" may be said.
+                log.error("account deletion: not known whether it was recorded: %s", error)
+                raise HTTPException(status_code=503, detail=DELETION_UNKNOWN) from None
+            except Unfinished as error:
+                # Asked for and not complete (no answer from the sign-in service, or it
+                # removed its account and the commit here failed): the account is marked,
+                # and it is completed without the person (`finish_deletions`).
+                log.error("account deletion not finished, will be completed: %s", error)
+                raise HTTPException(status_code=503, detail=NOT_FINISHED) from None
+            except IdentityError as error:
+                # The sign-in service certainly did not remove its account: nothing is
+                # deleted. One of a few fixed reasons, none of which says who.
+                log.error("account not deleted: %s", error.reason)
+                raise HTTPException(status_code=503, detail=NOT_DELETED) from None
+            except Exception as error:  # before anything was asked of anyone
+                _crashed(error)
+                raise HTTPException(status_code=503, detail=NOT_DELETED) from None
+            listed_soon()
+            clear_cookie(response, SESSION)
+            return {"deleted": True}
 
     @app.post("/source", dependencies=[Depends(authorised)])
     def source(request: SourceRequest) -> SourceOut:
@@ -439,7 +1003,7 @@ def create_app(
         request: AskRequest, http: Request, maintainer: bool = Depends(authorised)
     ) -> AskResponse:
         try:
-            return _traced_ask(request, maintainer, top=_request_span(http))
+            return _traced_ask(request, maintainer, top=_request_span(http), user=_user(http))
         except HTTPException:
             raise
         except Exception as error:
@@ -462,6 +1026,7 @@ def create_app(
         instead of paying for model calls nobody will read."""
         context = otel_context.get_current()  # the request's trace, carried into the worker
         top = _request_span(http)
+        user = _user(http)
         gone = threading.Event()
 
         async def stream() -> AsyncIterator[str]:
@@ -475,7 +1040,7 @@ def create_app(
             def work() -> tuple[str, dict[str, Any]] | None:
                 token = otel_context.attach(context)
                 try:
-                    response = _traced_ask(request, maintainer, progress, top)
+                    response = _traced_ask(request, maintainer, progress, top, user)
                     return ("answer", response.model_dump(mode="json"))
                 except HTTPException as error:
                     return ("error", {"status": error.status_code, "message": error.detail})
@@ -523,16 +1088,50 @@ def create_app(
         maintainer: bool,
         progress: Callable[[str], None] | None = None,
         top: Span | None = None,
+        user: User | None = None,
     ) -> AskResponse:
         """`top`: the HTTP request's own span, the first row of the trace. It gets the
         conversation and user as the other spans do, and, for the maintainer's own question
-        only, the question and the answer, so a list of traces shows them."""
+        only, the question and the answer, so a list of traces shows them. `user`: the
+        signed-in person asking, if any: with a store, their conversation is kept."""
         as_of = request.as_of or date.today()
+        asked_at = datetime.now(UTC)
+        # Where the question is kept. A refusal (not the person's conversation, a full one,
+        # the database away) is raised further down, inside the trace, so that it is
+        # labelled and counted like any other question that got no answer.
+        thread, refused = None, None
+        try:
+            thread = _thread(request, user)
+        except HTTPException as error:
+            refused = error
+        # Counted against the person's day before any model is called, and given back if
+        # the service then fails them (permitnav.quota).
+        counted = None  # the day it was counted on
+        if refused is None:
+            refused, counted = _over_limit(user)
+        # A refusal of ours (not their conversation, their own limit): no error of the service.
+        declined = refused is not None and refused.status_code < 500
+        # Whose question it is, as a label and never as a person: the maintainer's own, an
+        # account made for testing, an account, or the shared access token.
+        traffic = (
+            "maintainer"
+            if maintainer
+            else "token"
+            if user is None
+            else "test"
+            if user.is_test
+            else "account"
+        )
+        # A stored conversation is called by a name made from its id (see session_name);
+        # a browser's own conversation by the random id the browser made for it.
+        session = request.conversation
+        if thread is not None and auth is not None:
+            session = conversations.session_name(auth.secret, thread.id)
         # The maintainer's own question is recorded with its text; nobody else's is.
         with (
             tracing.request(
                 full=maintainer,
-                session=request.conversation,
+                session=session,
                 user="maintainer" if maintainer else None,
             ),
             tracing.span(
@@ -542,7 +1141,10 @@ def create_app(
                     "langfuse.trace.name": "ask",
                     "langfuse.environment": os.environ.get("PERMITNAV_ENV", "development"),
                     "permitnav.question_chars": len(request.question),
-                    "permitnav.history_turns": len(request.history),  # how many, never what
+                    # How many earlier questions the answer is built with, never what.
+                    "permitnav.history_turns": len(
+                        thread.history if thread is not None else request.history
+                    ),
                     "permitnav.streamed": progress is not None,
                 },
             ) as current,
@@ -550,18 +1152,64 @@ def create_app(
             if top is not None:
                 tracing.label(top)
                 tracing.text(top, input=request.question)
+            if thread is not None and not thread.new and store is not None:
+                # Whatever comes of the question, its record carries the stored
+                # conversation's label: noted, so that it is deleted when the conversation
+                # is. (A first question's label is made from an id that exists nowhere
+                # unless its answer is stored, and then the answer names the record.)
+                try:
+                    store.traced(thread.id, tracing.trace_id(current))
+                except Exception as error:
+                    log.error(
+                        "a question's record not noted with its conversation: %s",
+                        type(error).__name__,
+                    )
 
             def describe(kind: str, judge: str | None = None) -> None:
                 """What the question came to, as a tag to filter traces by (a description,
                 not a score), and what became of the live judge for it."""
                 for one in (current, top):
                     if one is not None:
-                        tracing.tag(one, f"kind:{kind}")
+                        tracing.tag(one, f"kind:{kind}", f"traffic:{traffic}")
                 if judge:
                     current.set_attribute("permitnav.judge", judge)
 
             try:
-                response = _ask(request, as_of, progress, tracing.trace_id(current), describe)
+                if refused is not None:
+                    unavailable = refused.status_code >= 500
+                    describe("error" if unavailable else "declined")
+                    if unavailable:  # an outage must not look like a day without questions
+                        try:
+                            state["service"].record_failure(tracing.trace_id(current))
+                        except Exception as failure:
+                            log.error(
+                                "failure not recorded for online evals: %s",
+                                type(failure).__name__,
+                            )
+                    raise refused
+                try:
+                    response = _ask(
+                        request,
+                        as_of,
+                        progress,
+                        tracing.trace_id(current),
+                        describe,
+                        thread,
+                        asked_at,
+                    )
+                except (ClientGone, anyio.BrokenResourceError, anyio.ClosedResourceError):
+                    raise  # the person left while it was being written: it was theirs to use
+                except Unusable:
+                    # The model answered, more than once, and we could not use it: paid for,
+                    # and a question written to break the reply must not be asked for free.
+                    raise
+                except Exception:
+                    if counted is not None and quota is not None and user is not None:
+                        try:  # we failed before an answer was made: not one of their day's
+                            quota.give_back(user.id, counted)
+                        except Exception as failure:
+                            log.error("question not given back: %s", type(failure).__name__)
+                    raise
             except HTTPException as error:
                 if top is not None:
                     # Our own fixed wording (never a provider's message): so a question that
@@ -569,7 +1217,9 @@ def create_app(
                     # streamed, where the HTTP status stays 200.
                     tracing.text(top, output={"error": error.status_code, "detail": error.detail})
                     if top.is_recording():
-                        top.set_attribute("langfuse.observation.level", "ERROR")
+                        # A person at their own limit is not something that went wrong.
+                        level = "WARNING" if declined else "ERROR"
+                        top.set_attribute("langfuse.observation.level", level)
                 raise
             except Exception:
                 if top is not None:  # a crash: the same, with the wording the person gets
@@ -589,12 +1239,16 @@ def create_app(
         progress: Callable[[str], None] | None,
         trace_id: str | None,
         describe: Callable[..., None],
+        thread: Thread | None = None,
+        asked_at: datetime | None = None,
     ) -> AskResponse:
         from permitnav.llm.port import LLMError
         from permitnav.spend import SpendCapReached
 
+        # A stored conversation's earlier questions are the stored ones.
+        history = thread.history if thread is not None else request.history
         try:
-            answer = state["service"].answer(request.question, as_of, request.history, progress)
+            answer = state["service"].answer(request.question, as_of, history, progress)
         except SpendCapReached as reached:
             # Usually a leaked access token: an error in the log, a plain message to the person.
             log.error("question declined: %s", reached)
@@ -621,26 +1275,88 @@ def create_app(
             except Exception as failure:
                 log.error("failure not recorded for online evals: %s", type(failure).__name__)
             raise error
+        # Stored before the judge is asked: its judgement is kept with the stored answer.
+        kept = None  # the stored answer's id
+        if thread is not None and store is not None and answer.kind != "failed":
+            try:
+                kept = store.save(
+                    thread,
+                    request.question,
+                    answer,
+                    as_of,
+                    trace_id,
+                    state.get("version"),
+                    state.get("release"),
+                    asked_at,
+                    request.as_of,  # only a date the person chose
+                )
+            except Exception as error:  # the answer is still shown; the page says it is not kept
+                log.error("answer not stored: %s at %s", type(error).__name__, _place(error))
         judge = None
         try:  # counts, scores, perhaps the live judge: never worth losing the answer over
-            judge = state["service"].record(answer, request.question, request.history, trace_id)
+            judge = state["service"].record(answer, request.question, history, trace_id)
         except Exception as error:
             log.error("answer not recorded for online evals: %s", type(error).__name__)
         describe(answer.kind, judge if isinstance(judge, str) else None)
         if answer.kind == "failed":  # unreadable, cut off or without an answer, even when re-asked
             # The reason, never the reply's text (it can repeat the question).
             log.error("answer failed: %s", answer.problem or "the reply could not be read")
-            raise HTTPException(status_code=502, detail="the model's reply could not be read")
+            raise Unusable(status_code=502, detail="the model's reply could not be read")
         if answer.other_language:  # shown all the same; counted here (no text, no question)
             log.warning("answer in another language than the question")
         if answer.recovered:  # an ordinary answer; counted so the recovery can be watched
             log.warning("answer read from a reply that was not valid JSON")
         response = to_response(answer, as_of)
         response.trace_id = trace_id
+        if thread is not None and kept is not None:
+            response.conversation_id, response.message_id = thread.id, kept
         return response
 
+    def _over_limit(user: User | None) -> tuple[HTTPException | None, date | None]:
+        """Whether a signed-in person may ask now: the refusal when they have asked as much,
+        or as fast, as one may (else None), and the day the question was counted on when
+        it was. An access token is nobody in particular and the maintainer's own account
+        is not limited: neither is counted."""
+        if quota is None or user is None or user.maintainer:
+            return None, None
+        try:
+            taken = quota.take(user.id)
+        except Exception as error:
+            _crashed(error)
+            return HTTPException(status_code=503, detail="try again in a moment"), None
+        if not isinstance(taken, str):
+            return None, taken
+        said = TOO_FAST if taken == "burst" else USER_DAILY_LIMIT
+        return HTTPException(status_code=429, detail=said), None
+
+    def _thread(request: AskRequest, user: User | None) -> Thread | None:
+        """Where a signed-in person's question is kept (None: nowhere). A conversation that
+        is not theirs is refused before anything is asked of a model."""
+        if store is None or user is None:
+            return None
+        try:
+            return store.thread(user.id, request.conversation_id, request.turns_seen)
+        except conversations.Changed:
+            raise HTTPException(status_code=409, detail=CHANGED_CONVERSATION) from None
+        except conversations.NotFound:
+            raise HTTPException(status_code=404, detail=NO_CONVERSATION) from None
+        except conversations.Full:
+            raise HTTPException(status_code=409, detail=FULL_CONVERSATION) from None
+        except conversations.TooMany:
+            raise HTTPException(status_code=409, detail=TOO_MANY_CONVERSATIONS) from None
+        except Exception as error:
+            _crashed(error)
+            raise HTTPException(status_code=503, detail="try again in a moment") from None
+
     built = bool(web_dir) and os.path.isfile(os.path.join(web_dir or "", "index.html"))
-    add_routes(app, auth, os.path.join(web_dir or "", "index.html") if built else None)
+    add_routes(
+        app,
+        auth,
+        os.path.join(web_dir or "", "index.html") if built else None,
+        conversations=store is not None,
+        # Claimed only for a list kept where the database's disk and backups do not reach.
+        ledger=ledger is not None and ledger.external,
+    )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so
     # every other path still gets the API's 404 or trailing-slash redirect. The page holds no
@@ -653,6 +1369,18 @@ def create_app(
 
         @app.get("/", include_in_schema=False)
         def page() -> FileResponse:
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+        @app.get("/privacy", include_in_schema=False)
+        def privacy_page() -> FileResponse:
+            """The privacy notice and terms: the same page, which shows the notice at this
+            address. Open to everyone, signed in or not."""
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+        @app.get("/account", include_in_schema=False)
+        def account_page() -> FileResponse:
+            """A person's own account (a copy of their data, deleting it): the same page,
+            which asks the server who is signed in before it shows anything."""
             return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
         icon = os.path.join(web_dir, "favicon.svg")

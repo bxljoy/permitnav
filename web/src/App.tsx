@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { account, ApiError, askStream, authConfig, finishEmailLink, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
+import { account, ApiError, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
-import { claimConversation, conversationId, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, type Turn, type UserTurn } from "./conversation";
+import { answerKey, arrived, grouped, loadSide, saveSide, storedCount, claimConversation, conversationId, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
   addPending,
@@ -46,7 +46,7 @@ type Gate =
   | { at: "token"; config: AuthConfig } // accounts are off, or the person chose an access token
   | { at: "sign-in"; config: AuthConfig }
   | { at: "finish"; config: AuthConfig; code: string }
-  | { at: "in"; token: string; config: AuthConfig };
+  | { at: "in"; token: string; config: AuthConfig; email?: string };
 
 const OFF: AuthConfig = { enabled: false };
 
@@ -91,7 +91,7 @@ export default function App() {
         enter(ownerOf(who.email));
         saveToken(null); // signed in with an account: the access token is not used beside it
         setNotice(null);
-        setGate({ at: "in", token: SESSION, config });
+        setGate({ at: "in", token: SESSION, config, email: who.email });
       } catch (e) {
         if (live) setGate({ at: "unreachable", message: e instanceof ApiError ? e.message : "Something went wrong." });
       }
@@ -162,6 +162,8 @@ export default function App() {
   return (
     <Chat
       token={token}
+      kept={token === SESSION && config.conversations === true}
+      email={gate.email}
       onSignedOut={async (message, forget) => {
         if (token === SESSION && forget && !(await signOut())) {
           // Not confirmed by the server: still signed in, and nothing here is cleared.
@@ -178,6 +180,16 @@ export default function App() {
         setGate(token === SESSION ? { at: "sign-in", config } : { at: "loading" });
       }}
     />
+  );
+}
+
+/** To the privacy notice, in a tab of its own: what is on this page (a question being typed,
+ * a sign-in under way) is not lost by reading it. */
+export function PrivacyLink({ children }: { children: string }) {
+  return (
+    <a className="notice-link" href="/privacy" target="_blank" rel="noopener">
+      {children}
+    </a>
   );
 }
 
@@ -240,7 +252,11 @@ export function SignInScreen({ config, message, onToken }: { config: AuthConfig;
           </>
         )}
         <p className="muted small">
-          Signing in is handled by Google's identity service, which receives your email address.{" "}
+          Signing in is handled by Google's identity service, which receives your email address.
+          {config.conversations === true && " With an account, your questions and the answers are saved to it."}{" "}
+          <PrivacyLink>Privacy and terms</PrivacyLink>
+        </p>
+        <p className="muted small">
           <button type="button" className="link" onClick={onToken}>
             I have an access token
           </button>
@@ -343,15 +359,29 @@ function TokenScreen({ message, onToken, onAccount }: { message: string | null; 
   );
 }
 
-function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: string, forget?: boolean) => void }) {
-  const [turns, setTurns] = useState<Turn[]>(() => loadTurns());
+/** `kept`: the person is signed in to an account whose conversations the server keeps. The
+ * conversation shown is then one of theirs from the server, and nothing of it is kept in
+ * this browser; otherwise it lives in this browser only, as before accounts. */
+function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolean; email?: string; onSignedOut: (message: string, forget?: boolean) => void }) {
+  // The list of conversations has two ways of being there, each with its own state. Beside
+  // the page, where there is room: shown unless the person put it away (remembered in this
+  // browser). Over the page, where there is not (a narrow screen, or a mid-width one with a
+  // source open): put away until asked for, and never remembered.
+  const [beside, setBeside] = useState<"open" | "closed">(() => (kept ? (loadSide() ?? "open") : "open"));
+  const [drawer, setDrawer] = useState(false);
+  const [turns, setTurns] = useState<Turn[]>(() => (kept ? [] : loadTurns()));
+  const [list, setList] = useState<ConversationSummary[]>([]); // the account's conversations
+  const [current, setCurrent] = useState<string | null>(null); // the one shown; null: a new one
+  const [opening, setOpening] = useState(kept); // the list, or a conversation, is being fetched
   const [pending, setPending] = useState<{ question: string; started: number; stages: Stage[]; followOn: boolean } | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<{ citation: Citation; asOf: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [draftBack, setDraftBack] = useState<string | null>(null); // a question that failed, back in the box
   const [asOf, setAsOf] = useState(""); // "Rules as of": used by the box and the examples alike
+  const deleted = useRef(new Set<string>()); // conversations deleted from the account in this visit
   const generation = useRef(0); // bumped by Delete: a late answer to a deleted conversation is dropped
   const end = useRef<HTMLDivElement>(null);
   const [reports, setReports] = useState<Reports>(() => loadReports()); // answers saved for review
@@ -370,6 +400,26 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
     // was down when Cancel was pressed): nothing shows them, so they are withdrawn.
     const giveUp = () => abandoned().forEach((code) => void discard(code));
     giveUp();
+    if (kept) {
+      if (loadTurns().length > 0) {
+        // A conversation from before the account kept them is not left in this browser, nor
+        // the notes on which of its answers were saved for review: nothing shows them now.
+        saveTurns([]);
+        setReports(clearReports());
+      }
+      void (async () => {
+        try {
+          const found = await listConversations();
+          if (!alive.current) return;
+          setList(found);
+          if (found.length > 0) await show(found[0].id); // where the person left off
+        } catch (e) {
+          if (alive.current) failed(e);
+        } finally {
+          if (alive.current) setOpening(false);
+        }
+      })();
+    }
     window.addEventListener("storage", onStorage);
     window.addEventListener("online", giveUp);
     return () => {
@@ -379,6 +429,90 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per sign-in
   }, []);
+
+  function failed(e: unknown) {
+    if (e instanceof ApiError && e.signedOut) return onSignedOut(e.message);
+    setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
+  }
+
+  /** Leave what is shown: an answer still on its way belongs to it and is not shown later. */
+  function leave() {
+    generation.current += 1;
+    inFlight.current?.abort();
+    setTurns([]);
+    setOpen(null);
+    setPending(null);
+    setConfirmDelete(false);
+    setError(null);
+  }
+
+  /** Whether the list lies over the page here, as styles.css has it: on a narrow screen, and
+   * on a mid-width one while a source is open. */
+  const over = () => window.matchMedia(open ? "(max-width: 1299px)" : "(max-width: 899px)").matches;
+  /** Over the page, the list is put away once something in it is chosen. */
+  const putAway = () => setDrawer(false);
+  function toggleSide() {
+    if (over()) return setDrawer((d) => !d);
+    const next = beside === "open" ? "closed" : "open";
+    setBeside(next);
+    saveSide(next);
+  }
+  const sideShown = kept && (over() ? drawer : beside === "open");
+  // Where the list is changes with the width and with a source opening: a list left over the
+  // page must not reappear there unasked (a tablet turned upright, a panel opened later).
+  useEffect(() => {
+    if (!kept) return;
+    const widths = [window.matchMedia("(max-width: 899px)"), window.matchMedia("(max-width: 1299px)")];
+    const reset = () => setDrawer(false);
+    widths.forEach((w) => w.addEventListener("change", reset));
+    return () => widths.forEach((w) => w.removeEventListener("change", reset));
+  }, [kept]);
+  useEffect(() => {
+    setDrawer(false);
+  }, [open === null]);
+  // Over the page it behaves as a dialog does: Escape puts it away wherever the focus is,
+  // the focus goes into it when it comes and back to its button when it goes.
+  const wasDrawer = useRef(false);
+  useEffect(() => {
+    if (drawer) document.querySelector<HTMLElement>("#conversations .side-new")?.focus();
+    else if (wasDrawer.current) document.querySelector<HTMLElement>(".side-toggle")?.focus();
+    wasDrawer.current = drawer;
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation(); // the list is on top: Escape is for it, not for a source open under it
+      setDrawer(false);
+    };
+    window.addEventListener("keydown", onKey, true); // heard first, before the source panel's
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [drawer]);
+
+  /** Show one of the account's conversations. */
+  async function show(id: string) {
+    putAway();
+    leave();
+    const mine = generation.current;
+    setCurrent(id);
+    setOpening(true);
+    try {
+      const stored = await openConversation(id);
+      if (generation.current !== mine || !alive.current) return;
+      setTurns(turnsFrom(stored));
+    } catch (e) {
+      if (generation.current !== mine || !alive.current) return;
+      setCurrent(null);
+      if (e instanceof ApiError && e.message === CONVERSATION_GONE) setList((l) => l.filter((c) => c.id !== id));
+      failed(e);
+    } finally {
+      if (generation.current === mine && alive.current) setOpening(false);
+    }
+  }
+
+  function startNew() {
+    putAway();
+    leave();
+    setCurrent(null);
+  }
 
   /** Withdraw a save that was sent and will not be kept. Its code stays in the browser
    * until the server confirms (also when it never stored it), so a failure is retried. */
@@ -395,9 +529,13 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
    * replied (deleted, or signed out), nobody could withdraw the row any more: remove it. */
   async function report(answerAt: string, feedback: FeedbackCase, code: string) {
     const mine = generation.current;
+    const where = kept ? current : null;
     addPending(code); // before it leaves: the code must outlive a reload or a lost reply
     await saveFeedback(token, feedback, code);
-    if (generation.current !== mine || !alive.current) return discard(code);
+    // In an account, looking at another conversation meanwhile loses nothing: the answer is
+    // still there and is found again by its id. Only its deletion makes the save unreachable.
+    const lost = where ? deleted.current.has(where) : generation.current !== mine;
+    if (lost || !alive.current) return discard(code);
     setReports((r) => addReport(r, answerAt, code));
     removePending(code); // kept with the answer now
   }
@@ -410,7 +548,8 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
   // Block bodies: an effect must return nothing or a cleanup function. scrollIntoView returns a
   // Promise in current browsers, which React would later call as a cleanup and crash.
   useEffect(() => {
-    saveTurns(turns);
+    if (!kept) saveTurns(turns); // an account's conversation is the server's to keep
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `kept` does not change while signed in
   }, [turns]);
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -430,19 +569,41 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
       const onStage = (stage: Stage) => {
         if (generation.current === mine) setPending((p) => (p ? { ...p, stages: [...p.stages, stage] } : p));
       };
-      const response = await askStream(token, question, date, history, conversationId(), onStage, controller.signal);
-      if (generation.current !== mine) return; // the conversation was deleted meanwhile
+      const place: Place = kept ? { kept, id: current, seen: storedCount(turns) } : { kept, history, conversation: conversationId() };
+      const response = await askStream(token, question, date, place, onStage, controller.signal);
+      const now = new Date().toISOString();
+      const savedTo = kept ? (response.conversation_id ?? null) : null;
+      // The account's list is told also when another conversation is on the screen by now.
+      if (savedTo && alive.current) setList((l) => withAnswered(l, savedTo, question, now));
+      if (generation.current !== mine) return; // the conversation was deleted, or left, meanwhile
       setRecorded(response.recorded === true); // also when the check at sign-in did not get through
-      setTurns((t) => [...t, { role: "assistant", response, at: new Date().toISOString() }]);
+      if (savedTo) setCurrent(savedTo);
+      setTurns((t) => [...t, { role: "assistant", response, at: now, ...(kept && !savedTo ? { unsaved: true } : {}) }]);
     } catch (e) {
+      if (generation.current !== mine) return;
+      // The reply was lost on the way (no word from the server): in an account, the answer may
+      // have been written and saved all the same. Asking again would then save it twice.
+      const unknown = !(e instanceof ApiError && e.status !== undefined);
+      if (kept && unknown && (await caughtUp(question, mine))) return;
       if (generation.current !== mine) return;
       // The question was not answered: take it out of the conversation (it would otherwise be
       // saved and sent as history later) and give it back to edit.
       setTurns((t) => t.slice(0, -1));
       setDraftBack(question);
       if (e instanceof ApiError && e.signedOut) {
-        saveTurns(turns); // what was answered before; the next sign-in continues it
+        if (!kept) saveTurns(turns); // what was answered before; the next sign-in continues it
         return onSignedOut(e.message);
+      }
+      if (kept && e instanceof ApiError && e.status === 404) {
+        // Deleted elsewhere: what is on the screen is no longer in the account.
+        setList((l) => l.filter((c) => c.id !== current));
+        setCurrent(null);
+        setTurns([]);
+      }
+      if (kept && current && e instanceof ApiError && e.message === CONVERSATION_CHANGED) {
+        // Continued elsewhere: shown as it is now, with the question back in the box to ask.
+        await show(current);
+        if (!alive.current) return;
       }
       setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
     } finally {
@@ -450,11 +611,33 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
     }
   }
 
+  /** Whether a question whose reply never arrived was answered and saved after all. If so,
+   * the conversation is shown as the account has it, answer included, and true is returned. */
+  async function caughtUp(question: string, mine: number): Promise<boolean> {
+    try {
+      const found = await listConversations();
+      if (generation.current !== mine || !alive.current) return true; // the person has moved on
+      // The conversation it was asked in, or for a first question one the list did not have.
+      const id = current ?? found.find((c) => !list.some((known) => known.id === c.id))?.id ?? null;
+      setList(found);
+      if (!id) return false;
+      const stored = turnsFrom(await openConversation(id));
+      if (generation.current !== mine || !alive.current) return true;
+      if (!arrived(stored, question, current ? storedCount(turns) : 0)) return false;
+      setCurrent(id);
+      setTurns(stored);
+      return true;
+    } catch {
+      return false; // still unreachable: the question goes back in the box, as before
+    }
+  }
+
   /** A click under an answer. Kept with the answer only once the server has it. */
-  async function rateAnswer(answerAt: string, traceId: string | null | undefined, helpful: boolean) {
+  async function rateAnswer(answerAt: string, response: AskResponse, helpful: boolean) {
     const mine = generation.current;
     try {
-      if (!(await rate(token, traceId, helpful))) return; // not counted: the buttons stay
+      // not counted or kept: the buttons stay
+      if (!(await rate(token, response.trace_id, helpful, kept ? response.message_id : null))) return;
     } catch (e) {
       if (e instanceof ApiError && e.signedOut) onSignedOut(e.message);
       return; // not saved: the buttons stay, to try again
@@ -463,58 +646,144 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
     setTurns((t) => t.map((turn) => (turn.role === "assistant" && turn.at === answerAt ? { ...turn, rated: helpful ? "helpful" : "not_helpful" } : turn)));
   }
 
+  /** Delete the browser's own conversation (no account, or one that keeps none). */
   function deleteConversation() {
-    generation.current += 1;
-    inFlight.current?.abort(); // stop waiting for an answer nobody will see
-    setTurns([]);
+    leave(); // stop waiting for an answer nobody will see
     setReports(clearReports());
-    setOpen(null);
-    setPending(null);
-    setConfirmDelete(false);
   }
 
+  /** Delete one of the account's conversations, the one shown or another. From the account
+   * first: it leaves the list and the screen only once the server has deleted it. Resolves
+   * with nothing when it is gone, or with what to tell the person where they asked. */
+  async function removeConversation(id: string): Promise<string | null> {
+    if (deleting) return null; // one at a time
+    if (id === current && pending) return null; // an answer on its way would be saved after the deletion
+    setDeleting(true);
+    // From now on a save for review still on its way to one of its answers is withdrawn
+    // when it lands (report): nothing must be left that could no longer be withdrawn.
+    deleted.current.add(id);
+    try {
+      // Which of its answers were saved for review, to forget those notes with it: known
+      // for the one on the screen, asked for another only when there are any notes at all.
+      let shown: Turn[] = [];
+      if (id === current) shown = turns;
+      else if (Object.keys(loadReports()).length > 0) {
+        try {
+          shown = turnsFrom(await openConversation(id));
+        } catch (e) {
+          if (!(e instanceof ApiError && e.message === CONVERSATION_GONE)) throw e; // deleted elsewhere already
+        }
+      }
+      await deleteKept(id);
+      if (!alive.current) return null;
+      setList((l) => l.filter((c) => c.id !== id));
+      const answers = shown.filter((t): t is AssistantTurn => t.role === "assistant");
+      setReports((r) => answers.reduce((left, turn) => removeReport(left, answerKey(turn, kept)), r));
+      if (id === current) startNew();
+      return null;
+    } catch (e) {
+      deleted.current.delete(id); // still in the account
+      if (!alive.current) return null;
+      if (e instanceof ApiError && e.signedOut) {
+        onSignedOut(e.message);
+        return null;
+      }
+      return e instanceof ApiError ? e.message : "Something went wrong. Try again.";
+    } finally {
+      if (alive.current) setDeleting(false);
+    }
+  }
+
+  const busy = !!pending || opening || deleting;
+  const signOut = () =>
+    onSignedOut(kept ? "Signed out. Your conversations are kept in your account." : "Signed out, and this conversation was deleted from this browser.", true);
+  const frame = ["app", open ? "with-panel" : "", kept ? "kept" : "", kept && beside === "closed" ? "side-closed" : "", kept && drawer ? "drawer-open" : ""]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div className={open ? "app with-panel" : "app"}>
+    <div className={frame}>
+      {kept && (
+        <>
+          <Sidebar
+            list={list}
+            current={current}
+            answering={!!pending}
+            opening={opening}
+            deleting={deleting}
+            email={email}
+            hasReports={Object.keys(reports).length > 0}
+            onShow={(id) => (id === current ? putAway() : show(id))}
+            onNew={startNew}
+            onDelete={removeConversation}
+            onSignOut={signOut}
+          />
+          <div className="scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
+        </>
+      )}
       <header className="bar">
         <div className="brand">
+          {kept && (
+            <button type="button" className="quiet side-toggle" onClick={toggleSide} aria-label="Conversations" aria-controls="conversations" aria-expanded={sideShown}>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+          )}
           <span className="mark" aria-hidden="true">P</span>
           <span>PermitNav</span>
         </div>
-        <div className="bar-actions">
-          {turns.length > 0 && !confirmDelete && (
-            <button type="button" className="quiet" onClick={() => setConfirmDelete(true)} aria-label="Delete conversation">
-              <span className="wide-only">Delete conversation</span>
-              <span className="narrow-only">Delete</span>
+        {kept ? (
+          <div className="bar-actions">
+            {/* Shown only while the list is out of sight (styles.css): the list has its own. */}
+            {(current !== null || turns.length > 0) && (
+              <button type="button" className="quiet new-here" disabled={busy} onClick={startNew} aria-label="New conversation">
+                <span className="wide-only">New conversation</span>
+                <span className="narrow-only">New</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="bar-actions">
+            {turns.length > 0 && !confirmDelete && (
+              <button type="button" className="quiet" onClick={() => setConfirmDelete(true)} aria-label="Delete conversation">
+                <span className="wide-only">Delete conversation</span>
+                <span className="narrow-only">Delete</span>
+              </button>
+            )}
+            {confirmDelete && (
+              <span className="confirm" role="group" aria-label="Confirm delete">
+                Delete it from this browser?
+                {Object.keys(reports).length > 0 && " What you saved for review can then no longer be withdrawn from here."}
+                <button type="button" className="danger" onClick={deleteConversation}>
+                  Delete
+                </button>
+                <button type="button" className="quiet" onClick={() => setConfirmDelete(false)}>
+                  Keep
+                </button>
+              </span>
+            )}
+            {token === SESSION && (
+              <a className="quiet" href="/account" title="A copy of your data, and deleting your account">
+                Account
+              </a>
+            )}
+            <button
+              type="button"
+              className="quiet"
+              title={
+                Object.keys(reports).length > 0
+                  ? "Also deletes this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
+                  : "Also deletes this conversation from this browser"
+              }
+              onClick={signOut}
+            >
+              Sign out
             </button>
-          )}
-          {confirmDelete && (
-            <span className="confirm" role="group" aria-label="Confirm delete">
-              Delete it from this browser?
-              {Object.keys(reports).length > 0 && " What you saved for review can then no longer be withdrawn from here."}
-              <button type="button" className="danger" onClick={deleteConversation}>
-                Delete
-              </button>
-              <button type="button" className="quiet" onClick={() => setConfirmDelete(false)}>
-                Keep
-              </button>
-            </span>
-          )}
-          <button
-            type="button"
-            className="quiet"
-            title={
-              Object.keys(reports).length > 0
-                ? "Also deletes this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
-                : "Also deletes this conversation from this browser"
-            }
-            onClick={() => onSignedOut("Signed out, and this conversation was deleted from this browser.", true)}
-          >
-            Sign out
-          </button>
-        </div>
+          </div>
+        )}
       </header>
 
-      <main className="thread" aria-live="polite">
+      <main className="thread" aria-live="polite" aria-busy={opening}>
         <p className="ai-notice">
           You are talking to an AI. PermitNav answers from Swedish law and Migrationsverket's pages and shows its sources.
           It is not legal advice; check with Migrationsverket before you act.
@@ -524,7 +793,18 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
             You are signed in as the maintainer: your questions and the answers are recorded in full, to improve PermitNav.
           </p>
         )}
-        {turns.length === 0 && !pending && <Empty onPick={send} />}
+        {kept && (
+          <p className="ai-notice kept">
+            Your questions and the answers are saved to your account, so you can come back to them. You can delete a
+            conversation at any time. <PrivacyLink>Privacy and terms</PrivacyLink>
+          </p>
+        )}
+        {!kept && (
+          <p className="ai-notice kept">
+            Your questions are sent to AI model providers to be answered. <PrivacyLink>Privacy and terms</PrivacyLink>
+          </p>
+        )}
+        {turns.length === 0 && !pending && !opening && <Empty onPick={send} />}
         {turns.map((turn, i) =>
           turn.role === "user" ? (
             <Question key={i} text={turn.text} asOf={turn.asOf} />
@@ -534,11 +814,13 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
               response={turn.response}
               at={turn.at}
               question={turns[i - 1]?.role === "user" ? (turns[i - 1] as UserTurn).text : ""}
-              reported={reports[turn.at]}
+              reported={reports[answerKey(turn, kept)]}
               rated={turn.rated}
-              onRate={(helpful) => rateAnswer(turn.at, turn.response.trace_id, helpful)}
-              onReport={(feedback, code) => report(turn.at, feedback, code)}
-              onWithdraw={(code) => withdraw(turn.at, code)}
+              kept={kept}
+              unsaved={turn.unsaved}
+              onRate={(helpful) => rateAnswer(turn.at, turn.response, helpful)}
+              onReport={(feedback, code) => report(answerKey(turn, kept), feedback, code)}
+              onWithdraw={(code) => withdraw(answerKey(turn, kept), code)}
               onDiscard={discard}
               onSignedOut={onSignedOut}
               onOpen={(c) => setOpen({ citation: c, asOf: turn.response.as_of })} active={open?.citation} />
@@ -549,10 +831,122 @@ function Chat({ token, onSignedOut }: { token: string; onSignedOut: (message: st
         <div ref={end} />
       </main>
 
-      <Composer disabled={!!pending} onSend={send} asOf={asOf} onAsOf={setAsOf} restore={draftBack} onRestored={() => setDraftBack(null)} />
+      <Composer disabled={busy} onSend={send} asOf={asOf} onAsOf={setAsOf} restore={draftBack} onRestored={() => setDraftBack(null)} />
 
       {open && <SourcePanel key={`${open.citation.marker}-${open.citation.version_id ?? open.citation.unit_id}`} token={token} citation={open.citation} onClose={() => setOpen(null)} onSignedOut={onSignedOut} />}
     </div>
+  );
+}
+
+interface SidebarProps {
+  list: ConversationSummary[];
+  current: string | null; // the one shown; null: a new one, not in the list yet
+  answering: boolean; // an answer is on its way in the conversation shown
+  opening: boolean; // the list, or a conversation, is being fetched
+  deleting: boolean; // a conversation is being deleted
+  email?: string;
+  hasReports: boolean; // this browser holds notes of answers saved for review
+  onShow: (id: string) => void;
+  onNew: () => void;
+  onDelete: (id: string) => Promise<string | null>; // null: gone; else what to say in its row
+  onSignOut: () => void;
+  now?: Date;
+}
+
+/** The account's conversations beside the page: by first question, the most recently used
+ * first, under the day they were last used. Each can be opened or deleted from its row. */
+export function Sidebar({ list, current, answering, opening, deleting, email, hasReports, onShow, onNew, onDelete, onSignOut, now }: SidebarProps) {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null); // why the one being confirmed is still there
+  const busy = answering || opening || deleting; // nothing else is started meanwhile
+  const ask = (id: string | null) => {
+    setProblem(null);
+    setConfirming(id);
+  };
+  return (
+    <aside className="side" id="conversations" aria-label="Your conversations">
+      <button type="button" className="side-new" disabled={busy} onClick={onNew}>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        New conversation
+      </button>
+      <nav className="side-list">
+        {list.length === 0 && <p className="muted side-empty">Your conversations will be listed here.</p>}
+        {grouped(list, now).map((group) => (
+          <section key={group.label}>
+            <h2>{group.label}</h2>
+            <ul>
+              {group.items.map((c) => {
+                const title = c.title || "Untitled";
+                const shown = c.id === current;
+                return (
+                  <li key={c.id} className={shown ? "row current" : "row"}>
+                    <button type="button" className="row-open" disabled={busy && !shown} aria-current={shown ? "true" : undefined} title={title} onClick={() => onShow(c.id)}>
+                      {title}
+                    </button>
+                    {confirming === c.id ? (
+                      <span className="row-confirm" role="group" aria-label="Confirm delete">
+                        <span>
+                          Delete it from your account?
+                          {hasReports && " If you saved an answer from it for review, that can then no longer be withdrawn from here."}
+                        </span>
+                        <button
+                          type="button"
+                          className="danger"
+                          // One deletion at a time; and not this one while an answer is on its
+                          // way in it, which would be saved after the deletion.
+                          disabled={deleting || opening || (answering && shown)}
+                          onClick={async () => {
+                            const said = await onDelete(c.id);
+                            if (said === null) ask(null);
+                            else setProblem(said); // still there: said here, where it was asked
+                          }}
+                        >
+                          Delete
+                        </button>
+                        {/* The focus goes to the harmless answer: the icon it was on is gone. */}
+                        <button type="button" className="quiet" autoFocus onClick={() => ask(null)}>
+                          Keep
+                        </button>
+                        {problem && (
+                          <span className="error" role="alert">
+                            {problem}
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <button type="button" className="row-delete" aria-label={`Delete conversation: ${title}`} title="Delete" onClick={() => ask(c.id)}>
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                        </svg>
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
+      </nav>
+      <p className="side-notice">
+        <PrivacyLink>Privacy and terms</PrivacyLink>
+      </p>
+      <div className="side-foot">
+        {email && <span className="side-who" title={email}>{email}</span>}
+        <a className="quiet side-account" href="/account" title="A copy of your data, and deleting your account">
+          Account
+        </a>
+        <button
+          type="button"
+          className="quiet"
+          title={hasReports ? "Your conversations stay in your account. What you saved for review can then no longer be withdrawn from here." : "Your conversations stay in your account"}
+          onClick={onSignOut}
+        >
+          Sign out
+        </button>
+      </div>
+    </aside>
   );
 }
 
@@ -581,12 +975,18 @@ function Question({ text, asOf }: { text: string; asOf: string | null }) {
   );
 }
 
+const RATE_KEPT = "Saves your click with this answer in your account.";
+export const UNSAVED_NOTE =
+  "This answer could not be saved to your account. It is shown here until you leave or reload the page; your next question will not build on it.";
+
 interface AnswerProps {
   response: AskResponse;
   at: string;
   question: string; // what was asked, for the feedback form
   reported?: string; // the withdrawal code, when this answer was saved for review
   rated?: "helpful" | "not_helpful";
+  kept?: boolean; // the conversation is saved to the person's account
+  unsaved?: boolean; // ... and this answer could not be
   onRate: (helpful: boolean) => Promise<void>;
   onReport: (feedback: FeedbackCase, code: string) => Promise<void>;
   onWithdraw: (code: string) => Promise<void>;
@@ -596,7 +996,7 @@ interface AnswerProps {
   active?: Citation;
 }
 
-export function Answer({ response, at, question, reported, rated, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
+export function Answer({ response, at, question, reported, rated, kept, unsaved, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
@@ -708,6 +1108,11 @@ export function Answer({ response, at, question, reported, rated, onRate, onRepo
           <p className="muted">From what you wrote in this conversation. If something is wrong, say so in your next question.</p>
         </details>
       )}
+      {unsaved && (
+        <p className="unsaved" role="status">
+          {UNSAVED_NOTE}
+        </p>
+      )}
       <footer className="answer-foot">
         <p className="answer-meta">
           <span>Rules as of {readableDate(response.as_of)}</span>
@@ -725,17 +1130,17 @@ export function Answer({ response, at, question, reported, rated, onRate, onRepo
         {response.kind !== "failed" && (
           <span className="rate" role="group" aria-label="Was this answer helpful?">
             {rated ? (
-              <span>{rated === "helpful" ? "Marked helpful." : "Marked not helpful."} Only your click was saved.</span>
+              <span>{rated === "helpful" ? "Marked helpful." : "Marked not helpful."}{!kept && " Only your click was saved."}</span>
             ) : (
               <>
-                <span title="Saves only your click, with this answer's technical record. No question or answer text is saved.">Helpful?</span>
+                <span title={kept ? RATE_KEPT : "Saves only your click, with this answer's technical record. No question or answer text is saved."}>Helpful?</span>
                 {[true, false].map((helpful) => (
                   <button
                     key={String(helpful)}
                     type="button"
                     className="quiet small"
                     disabled={rating}
-                    title="Saves only your click. No question or answer text is saved."
+                    title={kept ? RATE_KEPT : "Saves only your click. No question or answer text is saved."}
                     onClick={async () => {
                       setRating(true);
                       await onRate(helpful);
@@ -759,6 +1164,7 @@ export function Answer({ response, at, question, reported, rated, onRate, onRepo
           onDiscard={onDiscard}
           onDone={() => setReporting(false)}
           onSignedOut={onSignedOut}
+          kept={kept}
         />
       )}
       {reported && <FeedbackSaved onWithdraw={() => onWithdraw(reported)} onSignedOut={onSignedOut} />}
@@ -773,10 +1179,11 @@ interface FeedbackFormProps {
   onDiscard: (code: string) => Promise<void>; // withdraw a save that was sent and not kept
   onDone: () => void; // saved or cancelled: close the form
   onSignedOut: (message: string) => void;
+  kept?: boolean; // the conversation itself is saved to the person's account
 }
 
 /** Shows everything that would be saved; nothing is sent before "Save for review". */
-function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut }: FeedbackFormProps) {
+function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept }: FeedbackFormProps) {
   const [asked, setAsked] = useState(() => clip(question, MAX_QUESTION_CHARS));
   const [answer, setAnswer] = useState(() => answerForReview(response));
   const [comment, setComment] = useState("");
@@ -827,7 +1234,9 @@ function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedO
     <form className="feedback" onSubmit={save} aria-label="Report a problem with this answer">
       <h3>Save this question and answer to help improve the assistant?</h3>
       <p className="muted">
-        Nothing has been sent. If you save, what is shown below is stored for the maintainer to review. Nothing else: not
+        {kept
+          ? "This copy has not been sent. If you save, what is shown below is stored for the maintainer to review, apart from your account. Nothing else: not"
+          : "Nothing has been sent. If you save, what is shown below is stored for the maintainer to review. Nothing else: not"}{" "}
         who you are, and not the rest of this conversation. Edit out anything personal first: no names, case numbers, or
         dates that could identify you.
       </p>

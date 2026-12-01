@@ -9,6 +9,9 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import psycopg
 
 from permitnav import db
 from permitnav.answering.answerer import AnswerConfig
@@ -20,6 +23,9 @@ STATUTES = {
     "2005:716": "Utlänningslag",
     "2006:97": "Utlänningsförordning",
 }
+
+if TYPE_CHECKING:
+    from permitnav.ledger import Replayed
 
 
 def _raw_dir() -> Path:
@@ -1135,16 +1141,484 @@ def _stored_file(path: str) -> Path | None:
 
 
 def cmd_users(args: argparse.Namespace) -> int:
-    """Give an account a role, by its email address. The maintainer's role is what lets an
-    account's own questions be traced with their text, so it is given here, on the server,
-    never through the website. The account's sessions end: sign in again for it to apply."""
+    """Accounts, by email address, from the server (never through the website).
+
+    `role`: give an account a role. The maintainer's role is what lets an account's own
+    questions be traced with their text. The account's sessions end: sign in again for it
+    to apply.
+    `export`: write the copy of everything kept about a person (permitnav.account) to a
+    file, for someone who asked for it and cannot sign in. The file holds their
+    conversations, so making it is put on record first, like any reading
+    (permitnav.review): it needs --reason and who is making it.
+    `delete`: remove the account with everything in it, here and at the sign-in service,
+    for someone who asked for it and cannot sign in. Asks for the address again first."""
+    from permitnav import quota
+    from permitnav.account import Account, Unfinished
+    from permitnav.auth.identity import IdentityError
+    from permitnav.auth.routes import from_environment
     from permitnav.auth.sessions import Accounts
 
-    changed = Accounts().set_role(args.email, args.role)
-    if not changed:
-        print("no account has that address (sign in once first, then run this again)")
+    auth = None if args.action == "role" else from_environment()
+    closed = _not_applied(auth.accounts.connect if auth else None)
+    if closed:
+        # A database that has not caught up with the list of deletions may hold accounts
+        # their owners deleted: nothing is read from it or changed in it by address.
+        print(f"not done: {closed} (permitnav deletions status)")
         return 1
-    print(f"{changed} account{'s' if changed != 1 else ''} now {args.role}; signed out everywhere")
+    if args.action == "role":
+        if args.role is None:
+            print("users role <email> <user|maintainer>")
+            return 2
+        changed = Accounts().set_role(args.email, args.role)
+        if not changed:
+            print("no account has that address (sign in once first, then run this again)")
+            return 1
+        many = "s" if changed != 1 else ""
+        print(f"{changed} account{many} now {args.role}; signed out everywhere")
+        return 0
+    if auth is None:
+        print("accounts are switched off here (AUTH_ENABLED)")
+        return 1
+    secret = auth.secret
+    account = Account(auth.accounts.connect, lambda email: quota.subject_key(secret, email))
+    ids = account.ids_for(args.email)
+    if not ids:
+        print("no account has that address")
+        return 1
+    if args.action == "export":
+        if not args.out:
+            print("users export <email> --out <file> --reason <why> [--operator <who>]")
+            return 2
+        from permitnav.review import Refused, Review
+
+        operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
+        try:
+            for user_id in ids:
+                Review(auth.accounts.connect).record_copy(operator, args.reason or "", user_id)
+        except Refused as refused:
+            print(f"not made: {refused}")
+            return 1
+        # One file per account with the address (usually one): never a part of the whole.
+        first = Path(args.out)
+        outs = [first, *(first.with_name(f"{first.name}.{n}") for n in range(2, len(ids) + 1))]
+        for user_id, out in zip(ids, outs, strict=True):
+            # Readable by its owner alone from the first byte, never over a file that is
+            # there, and not left half written: it holds a person's questions.
+            handle = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as file:
+                    for piece in account.export(user_id):
+                        file.write(piece)
+            except BaseException:
+                out.unlink(missing_ok=True)
+                raise
+            print(f"written to {out}")
+        print("these hold a person's questions: send them to the person and remove them")
+        return 0
+    if not args.yes and input("type the address again to delete the account: ") != args.email:
+        print("not the same address; nothing deleted")
+        return 1
+    gone = 0
+    for user_id in ids:  # each is its own deletion: say how far it got if one fails
+        try:
+            gone += account.delete(user_id, auth.identity.delete_account)
+        except IdentityError as error:
+            left = len(ids) - gone
+            print(f"{gone} deleted, {left} not: {error.reason}. Run it again to finish.")
+            return 1
+        except Unfinished as error:
+            print(
+                f"{gone} deleted; one did not finish ({error}) and is marked: the service"
+                " completes it by itself within minutes, or run this again."
+            )
+            return 1
+    print(f"{gone} account{'s' if gone != 1 else ''} deleted, here and at the sign-in service")
+    from permitnav import ledger
+
+    kept = ledger.from_environment(auth.accounts.connect)
+    if kept is not None:
+        try:
+            kept.push()
+        except Exception as error:  # the service writes it within ten minutes
+            said = str(error) if isinstance(error, ledger.LedgerError) else type(error).__name__
+            print(f"not written to the deletion list yet ({said}); the service will")
+    return 0
+
+
+def _not_applied(connect: Callable[[], psycopg.Connection] | None = None) -> str | None:
+    """Why nothing of anyone's may be read just now, or None. Where deletions are listed
+    outside the database, a database that has not taken in the whole list may be a
+    restored one, holding what its owner deleted: the operator's tools read nothing from
+    it either, until the list has been applied."""
+    from permitnav import ledger
+
+    kept = ledger.from_environment(connect)
+    try:
+        if kept is None:
+            # No list set here. On a database that has kept one, that is a setting gone
+            # missing, not a database with nothing to catch up with.
+            if ledger.switched_off():
+                return None
+            try:
+                used = ledger.Ledger(ledger.Directory("/nonexistent"), connect).used()
+            except psycopg.errors.UndefinedTable:
+                return None  # a database from before the list
+            if used:
+                return "this database has kept a deletion list and DELETION_LEDGER is not set here"
+            return None
+        found = kept.inspect()
+    except ledger.LedgerError as error:
+        return f"the deletion list could not be read ({error})"
+    if found.objects or not found.verified:
+        return "the deletion list has not been applied to this database, or is in question"
+    return None
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    """Reading a stored conversation as the operator (permitnav.review): only for one of the
+    purposes the privacy notice gives, with a reason, and on record before anything is shown.
+
+    `flagged`: the answers the automatic check flagged (ids and times, no text).
+    `find`: what to read, without reading it. --trace: the answer a technical record
+    belongs to (names nobody, not recorded). --address: an account's conversations, by ids
+    and times; it names a person, so it takes --purpose (reported | security) and --reason
+    and is recorded.
+    `show`: one answer with the questions that led to it (--message) or a whole
+    conversation (--conversation), with --purpose and --reason. Printed, never written to a
+    file: what is read here stays where it is stored.
+    `log`: the readings on record."""
+    import uuid
+
+    from permitnav.review import NEEDS_AGREEMENT, PURPOSES, Refused, Review
+
+    review = Review()
+    if args.action in ("show", "find"):
+        closed = _not_applied()
+        if closed:
+            print(f"not shown: {closed} (permitnav deletions status)")
+            return 1
+    if args.action == "flagged":
+        found = review.flagged(args.days)
+        for one in found:
+            read = f"read {one.read}x" if one.read else "not read"
+            print(
+                f"{one.at:%Y-%m-%d %H:%M}  answer {one.message_id}  "
+                f"conversation {one.conversation_id}  {one.unsupported} unsupported  {read}"
+            )
+        print(f"{len(found)} flagged in the last {args.days} days")
+        return 0
+    if args.action == "log":
+        entries = review.log(args.days)
+        for e in entries:
+            what = (
+                f"answer {e.message_id}"
+                if e.message_id
+                else f"conversation {e.conversation_id}"
+                if e.conversation_id
+                else "an account"
+            )
+            print(
+                f"{e.at:%Y-%m-%d %H:%M}  {e.operator}  {e.purpose or '(none given)'}  "
+                f"{e.command}  {what}  reason: {e.reason}"
+            )
+        print(f"{len(entries)} readings in the last {args.days} days")
+        return 0
+    operator = args.operator or os.environ.get("PERMITNAV_OPERATOR", "")
+    if args.action == "find":
+        if args.trace:
+            answer = review.by_trace(args.trace)
+            if answer is None:
+                print("no stored answer has that trace (asked with a token, or deleted)")
+                return 1
+            print(f"answer {answer.message_id}  conversation {answer.conversation_id}")
+            return 0
+        if not args.address:
+            print("review find --trace <id> | --address <email> --purpose ... --reason ...")
+            return 2
+        try:
+            found = review.by_address(operator, args.purpose or "", args.reason or "", args.address)
+        except Refused as refused:
+            print(f"not looked up: {refused}")
+            return 1
+        print(f"look-up recorded for {operator.strip()}: {PURPOSES[args.purpose]}")
+        for one in found:
+            print(
+                f"{one.at:%Y-%m-%d %H:%M}  conversation {one.conversation_id}"
+                f"  {one.questions} questions"
+            )
+        print(f"{len(found)} conversations")
+        return 0
+    try:
+        message = uuid.UUID(args.message) if args.message else None
+        conversation = uuid.UUID(args.conversation) if args.conversation else None
+    except ValueError:
+        print("that is not an id (see `permitnav review flagged` or `review find`)")
+        return 2
+    try:
+        reading = review.read(
+            operator, args.purpose or "", args.reason or "", message, conversation, who=args.who
+        )
+    except Refused as refused:
+        print(f"not shown: {refused}")
+        if args.purpose not in PURPOSES and args.purpose not in NEEDS_AGREEMENT:
+            for name, meaning in PURPOSES.items():
+                print(f"  {name}: {meaning}")
+        return 1
+    print(f"reading {reading.record} recorded for {operator.strip()}: {PURPOSES[args.purpose]}")
+    print(f"conversation {reading.conversation_id}")
+    if not reading.turns:
+        print("nothing was shown: it was deleted as this was run (the record stays)")
+        return 1
+    if reading.account:
+        print(f"account: {reading.account}")
+    for turn in reading.turns:
+        print(f"\n--- {turn.role}, {turn.at:%Y-%m-%d %H:%M} ---")
+        print(turn.text)
+        if turn.role != "answer":
+            continue
+        print(f"[{turn.kind}; rules as of {turn.as_of}]")
+        if turn.understood_as:
+            print(f"[understood as: {turn.understood_as}]")
+        for marker, source, quotation in turn.quoted:
+            print(f"  quoted {marker} {source}: {quotation}")
+        for marker, source, heading in turn.shown:
+            print(f"  shown  {marker} {source}: {heading}")
+        if turn.check:
+            c = turn.check
+            print(f"  check: {c['status']}, faithful: {c['faithful']}; {c['reason']}")
+            for claim in c["unsupported"] or []:
+                print(f"    unsupported: {claim}")
+    return 0
+
+
+def _unverified(found: Replayed) -> None:
+    for one in found.open:
+        print(f"IN QUESTION  {one.id}\n    {one.said}.")
+    if not found.verified:
+        print(
+            "While a question is open the service serves no account (one about the list's"
+            " end is asked when the service starts, not while it runs). Recover what is"
+            " missing (the bucket keeps removed objects 7 days) or restore a newer backup;"
+            " if that cannot be done: permitnav deletions accept <question> --reason <why>,"
+            " which accepts that deletions the list no longer shows may be back. See"
+            " infra/README.md."
+        )
+
+
+def cmd_deletions(args: argparse.Namespace) -> int:
+    """The list of deletions kept outside the database (permitnav.ledger; DELETION_LEDGER).
+
+    `status`: how many deletions are not on the list yet, and what, if anything, is in
+    question about the list.
+    `check`: the same in one line, for the nightly job: exits 1 when something needs a
+    person (a question open, deletions waiting for more than an hour, a list not written
+    to for hours).
+    `push`: write the ones that are not.
+    `accept <question> --reason <why>`: the operator's decision on one open question
+    (`status` lists them, each with its id), after looking into it: the list is taken as
+    it is in that respect, so that accounts can be served again. Kept with its reason. For
+    something that is gone and cannot be recovered, this accepts that whatever it listed
+    as deleted may be back.
+    `replay`: remove from the database whatever the list says was deleted. The service
+    does this by itself each time it starts; this is for doing it by hand after a restore,
+    before the service is started (run `permitnav migrate` first: an older backup does not
+    have the columns this needs)."""
+    from permitnav import ledger
+
+    kept = ledger.from_environment()
+    if kept is None:
+        print("no deletion list here (DELETION_LEDGER is not set)")
+        return 1
+    try:
+        if args.action == "push":
+            closed = _not_applied()
+            if closed:
+                # A database that has not caught up with the list must not add to it.
+                print(f"not written: {closed} (permitnav deletions status)")
+                return 1
+            print(f"{kept.push()} deletions written to the list")
+        elif args.action == "replay":
+            found = kept.replay()
+            print(
+                f"{found.objects} new objects with {found.listed} deletions; removed again:"
+                f" {found.conversations} conversations, {found.accounts} accounts"
+            )
+            _unverified(found)
+        elif args.action == "accept":
+            if not args.name or not args.reason:
+                print("deletions accept <question id> --reason <why>")
+                return 2
+            kept.accept(args.name, args.reason)
+            print(f"{args.name}: accepted; the list is looked at again at the next try")
+        elif args.action == "check":
+            found = kept.inspect()
+            with db.connect() as conn:
+                late = conn.execute(
+                    "SELECT count(*) FROM deletion_record WHERE ledgered_at IS NULL"
+                    " AND deleted_at < now() - interval '1 hour'"
+                ).fetchone()
+            waiting = late[0] if late else 0
+            wrong = [one.id for one in found.open]
+            if waiting:
+                wrong.append(f"{waiting} deletions not written to the list for over an hour")
+            if found.stale_h is not None and not any(w.startswith("end:") for w in wrong):
+                wrong.append(f"the list not written to for {found.stale_h:.0f} hours")
+            if wrong:
+                print(f"DELETION LIST NEEDS ATTENTION: {'; '.join(wrong)}")
+                return 1
+            print(
+                "DELETION LIST OK: applied, nothing in question, written to in the last two hours"
+            )
+        else:
+            print(f"{kept.waiting()} deletions not on the list yet")
+            found = kept.inspect()
+            print(f"{found.objects} objects new to this database, {found.listed} deletions on them")
+            if found.verified:
+                print("nothing about the list is in question")
+            _unverified(found)
+    except ledger.LedgerError as error:
+        print(f"failed: {error}")
+        return 1
+    except Exception as error:  # an older database without the columns, the database away
+        print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+        return 1
+    return 0
+
+
+def cmd_traces(args: argparse.Namespace) -> int:
+    """Langfuse's records of the site's questions, removed by rule (permitnav.retention).
+
+    `prune`: delete the production site's records older than --days (21), and those of
+    what was deleted here. The records on the kept list are never deleted. Run every
+    night by the refresh; --dry-run says what it would do. Only the production site
+    deletes; anywhere else only a dry run is made.
+    `status`: how many records wait to be removed, and which are kept.
+    `keep <trace id>... --why <reason>`: add records to the list of those never deleted.
+    That is for putting the list right (after a restore) until it is again the one the site
+    says it keeps. Only with --new-records, for records the site did not keep before, does
+    it print the setting that names the new list: copied after a restore, that setting
+    would make a short list the right one."""
+    import re
+
+    from permitnav import retention
+
+    keeper = retention.from_environment()
+    if args.action == "keep":
+        ids = [one.strip().lower() for one in args.ids or []]
+        if not ids or not args.why or not all(re.fullmatch(r"[0-9a-f]{32}", one) for one in ids):
+            print("failed: keep takes trace ids (32 hex characters each) and --why <reason>")
+            return 1
+        try:
+            with db.connect() as conn, conn.transaction():
+                for one in ids:
+                    conn.execute(
+                        "INSERT INTO trace_kept (trace_id, why) VALUES (%s, %s)"
+                        " ON CONFLICT DO NOTHING",
+                        (one, args.why),
+                    )
+                now = [row[0] for row in conn.execute("SELECT trace_id FROM trace_kept").fetchall()]
+        except Exception as error:
+            print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+            return 1
+        said = os.environ.get("LANGFUSE_KEPT", "").strip()
+        print(f"{len(now)} records are on the kept list")
+        if said and said == retention.pin(now):
+            print("KEPT LIST OK: it is the one this site says it keeps")
+        elif args.new_records:
+            print(
+                f"for records this site did not keep before: set LANGFUSE_KEPT={retention.pin(now)}"
+                " in .env and start the api again (up -d api). Never after a restore: there"
+                " the setting stays and the list is put right"
+            )
+        elif said:
+            print(
+                f"KEPT LIST DIFFERS: still not the list this site says it keeps"
+                f" ({said.split(':')[0]} said): add the missing ids. Do not change the setting"
+            )
+        else:
+            print(
+                "KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                " (LANGFUSE_KEPT, see infra/README.md)"
+            )
+        return 0
+    if args.action == "status":
+        try:
+            with db.connect() as conn:
+                waiting, since = conn.execute(
+                    "SELECT count(*), min(requested_at) FROM trace_removal"
+                ).fetchone() or (0, None)
+                kept = conn.execute(
+                    "SELECT why, count(*) FROM trace_kept GROUP BY why ORDER BY why"
+                ).fetchall()
+                listed = [row[0] for row in conn.execute("SELECT trace_id FROM trace_kept")]
+        except Exception as error:
+            print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+            return 1
+        print(
+            f"{waiting} records of deleted questions wait to be removed"
+            + (f", the oldest since {since:%Y-%m-%d %H:%M} UTC" if since else "")
+        )
+        for why, n in kept:
+            print(f"{n} records are kept and never removed: {why}")
+        if not kept:
+            print("no record is on the kept list")
+        said = os.environ.get("LANGFUSE_KEPT", "").strip()
+        if not said:
+            print(
+                "KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                " (LANGFUSE_KEPT, see infra/README.md); nothing is deleted"
+            )
+        elif said != retention.pin(listed):
+            print(
+                f"KEPT LIST DIFFERS: the list here ({len(listed)}) is not the one this site"
+                f" says it keeps ({said.split(':')[0]}); nothing is deleted. Put the list"
+                " right (traces keep); do not change the setting"
+            )
+        else:
+            print(f"KEPT LIST OK: it is the one this site says it keeps ({said.split(':')[0]})")
+        if keeper is None:
+            print("no Langfuse project is set here: nothing is removed from here")
+        return 0
+    if keeper is None:
+        print("TRACES PRUNED: nothing to do (no Langfuse project is set here)")
+        return 0
+    days = retention.KEEP_DAYS if args.days is None else args.days
+    if not 1 <= days < retention.LISTABLE_DAYS - retention.MARGIN_DAYS:
+        print("failed: --days must be between 1 and 28")
+        return 1
+    if not args.dry_run and not retention.production():
+        print(
+            "failed: only the production site removes records (PERMITNAV_ENV=production):"
+            " this database's lists say nothing about the site's. --dry-run looks only"
+        )
+        return 1
+    if not args.dry_run and days < retention.KEEP_DAYS and not args.yes:
+        print(
+            f"failed: --days {days} deletes records the notice says are kept"
+            f" {retention.KEEP_DAYS} days; say --yes if that is meant"
+        )
+        return 1
+    try:
+        done = keeper.prune(days, dry_run=args.dry_run)
+    except retention.RetentionError as error:
+        print(f"failed: {error}")
+        return 1
+    except Exception as error:  # the database away, an older database without the lists
+        print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+        return 1
+    would = "would be " if args.dry_run else ""
+    print(
+        f"TRACES PRUNED: {done.listed} found from {retention.LISTABLE_DAYS - 1} to {days}"
+        f" days old; {done.old} of the site's; {done.kept} of them kept ({done.exempt} on the"
+        f" kept list); {done.deleted} {would}deleted; {done.queued} {would}deleted with what"
+        f" they belonged to; {done.scores} scores left without a trace {would}deleted"
+    )
+    if done.unsure:
+        print(
+            f"failed: {done.unsure} records say neither plainly that they are the site's nor"
+            " that they are not (no environment, or two): left where they are; look at them"
+        )
+        return 1
     return 0
 
 
@@ -2395,10 +2869,52 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("sfs", nargs="*", help="SFS numbers (default: all in scope)")
     ingest.add_argument("--source", default="all", choices=sources)
     ingest.set_defaults(run=cmd_ingest)
-    us = sub.add_parser("users", help="accounts: give one a role (user | maintainer)")
-    us.add_argument("action", choices=["role"])
+    dl = sub.add_parser(
+        "deletions", help="the list of deletions outside the database: status, push, replay"
+    )
+    dl.add_argument("action", choices=["status", "check", "push", "replay", "accept"])
+    dl.add_argument("name", nargs="?", help="accept: the question's id, as `status` prints it")
+    dl.add_argument("--reason", help="accept: why the list is taken as it is")
+    dl.set_defaults(run=cmd_deletions)
+    tr = sub.add_parser(
+        "traces", help="Langfuse's records: remove the old ones and those of deleted answers"
+    )
+    tr.add_argument("action", choices=["prune", "status", "keep"])
+    tr.add_argument("ids", nargs="*", help="keep: the trace ids to add to the kept list")
+    tr.add_argument("--why", help="keep: why these records are kept for ever")
+    tr.add_argument(
+        "--new-records",
+        action="store_true",
+        help="keep: these were not kept before; print the setting that names the new list",
+    )
+    tr.add_argument("--days", type=int, help="prune: older than this many days (21)")
+    tr.add_argument("--dry-run", action="store_true", help="prune: say what would be deleted")
+    tr.add_argument("--yes", action="store_true", help="prune: --days below 21 is meant")
+    tr.set_defaults(run=cmd_traces)
+    rv = sub.add_parser(
+        "review", help="read a stored conversation for a stated purpose; every reading is recorded"
+    )
+    rv.add_argument("action", choices=["flagged", "find", "show", "log"])
+    rv.add_argument("--trace", help="find: the trace id of an answer's technical record")
+    rv.add_argument("--address", help="find: an account's email address (recorded)")
+    rv.add_argument("--message", help="show: the id of one answer")
+    rv.add_argument("--conversation", help="show: the id of a whole conversation")
+    rv.add_argument("--purpose", help="show, find: reported | flagged | incident | security")
+    rv.add_argument("--reason", help="show, find: why, in words (the reason, not the person)")
+    rv.add_argument("--operator", help="show: who is reading (default: PERMITNAV_OPERATOR)")
+    rv.add_argument("--who", action="store_true", help="show: also the account's address")
+    rv.add_argument("--days", type=int, default=30, help="flagged, log: how far back")
+    rv.set_defaults(run=cmd_review)
+    us = sub.add_parser(
+        "users", help="accounts: give one a role, export what is kept about one, delete one"
+    )
+    us.add_argument("action", choices=["role", "export", "delete"])
     us.add_argument("email")
-    us.add_argument("role", choices=["user", "maintainer"])
+    us.add_argument("role", nargs="?", choices=["user", "maintainer"])
+    us.add_argument("--out", help="export: the file to write (must not exist)")
+    us.add_argument("--reason", help="export: why the copy is made (it is recorded)")
+    us.add_argument("--operator", help="export: who makes it (default: PERMITNAV_OPERATOR)")
+    us.add_argument("--yes", action="store_true", help="delete: do not ask again")
     us.set_defaults(run=cmd_users)
     rr = sub.add_parser(
         "reread-pages",

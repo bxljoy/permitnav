@@ -55,6 +55,42 @@ elif [ -n "$capped" ]; then
   fi
 fi
 
+# The list of deletions kept outside the database (permitnav.ledger), where one is set: a
+# question open about it, deletions not written to it, or a list not written to for hours
+# needs a person, and nothing else would say so (the service's own log is not watched). An
+# ERROR here raises the same alert as a failed refresh.
+if grep -q '^DELETION_LEDGER=gs://' .env; then
+  set +e
+  "${C[@]}" run --rm -T api permitnav deletions check > "$log" 2>&1
+  list_status=$?
+  set -e
+  list=$({ grep -E '^DELETION LIST' "$log" || true; } | tail -1)
+  if [ "$list_status" -ne 0 ] || [ -z "$list" ]; then
+    report ERROR "refresh: ${list:-the deletion list could not be checked (exit $list_status)}; see infra/README.md"
+    tail -20 "$log"
+  else
+    report INFO "refresh: $list"
+  fi
+fi
+
+# Langfuse's records are removed by rule (permitnav.retention): the production site's after
+# 21 days, and those of what was deleted here. Before the refresh, so that a failing
+# refresh does not skip it; it stops by itself after half an hour. A night missed is made
+# up by the next one, but not for ever: a record can be listed from 29 days back only, so
+# after eight missed nights the oldest are out of reach.
+set +e
+"${C[@]}" run --rm -T api permitnav traces prune > "$log" 2>&1
+prune_status=$?
+set -e
+pruned=$({ grep '^TRACES PRUNED:' "$log" || true; } | tail -1)
+if [ "$prune_status" -ne 0 ] || [ -z "$pruned" ]; then
+  why=$({ grep '^failed:' "$log" || true; } | tail -1)
+  report ERROR "refresh: Langfuse's old records were not all removed (exit $prune_status; ${why:-no reason given}); they can be found for 30 days only, see infra/README.md"
+  tail -20 "$log"
+else
+  report INFO "refresh: $pruned"
+fi
+
 set +e
 "${C[@]}" run --rm -T api permitnav refresh > "$log" 2>&1
 refresh=$?

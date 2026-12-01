@@ -3,7 +3,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AskResponse, Citation, Source } from "./api";
-import { Answer, FinishScreen, SignInScreen, SourcePanel } from "./App";
+import { Answer, FinishScreen, Sidebar, SignInScreen, SourcePanel } from "./App";
 import "./styles.css";
 
 const LAW: Citation = {
@@ -61,29 +61,67 @@ window.fetch = async (input, init) => {
 };
 
 const params = new URLSearchParams(location.search);
+// An account's list as the sidebar shows it, for ?kept=1 (add &side=open for a phone's drawer).
+const LIST = [
+  { id: "a", title: "Can Migrationsverket refuse my seasonal work permit because it doubts that my employer can pay my salary?", updated_at: "2026-11-30T10:00:00" },
+  { id: "b", title: "Vilket lönekrav gäller för arbetstillstånd?", updated_at: "2026-11-30T08:12:00" },
+  { id: "c", title: "Can I change employer while my extension is being processed?", updated_at: "2026-11-29T17:40:00" },
+  { id: "d", title: "How long is the waiting time for a first work permit?", updated_at: "2026-11-26T09:00:00" },
+  { id: "e", title: "EU Blue Card: what salary threshold applies in 2026?", updated_at: "2026-11-25T14:30:00" },
+  { id: "f", title: "Kan min sambo få uppehållstillstånd?", updated_at: "2026-10-02T11:00:00" },
+];
 const nothing = async () => {};
 
 function Preview() {
   const screen = params.get("screen");
   if (screen === "sign-in") {
-    return <SignInScreen config={{ enabled: true, google: params.get("google") !== "0", registration: params.get("closed") ? "closed" : "open" }} message={params.get("message")} onToken={() => {}} />;
+    return <SignInScreen config={{ enabled: true, google: params.get("google") !== "0", registration: params.get("closed") ? "closed" : "open", conversations: params.get("kept") !== "0" }} message={params.get("message")} onToken={() => {}} />;
   }
   if (screen === "finish") return <FinishScreen code="preview-code" onSignedIn={() => {}} onGiveUp={() => {}} />;
   const response = CASES[params.get("case") ?? "answered"] ?? CASES.answered;
+  const kept = params.get("kept") === "1"; // as in an account that keeps conversations
   const [open, setOpen] = useState<Citation | null>(response.citations.find((c) => c.marker === params.get("panel")) ?? null);
   return (
-    <div className={open ? "app with-panel" : "app"}>
+    <div className={["app", open ? "with-panel" : "", kept ? "kept" : "", params.get("side") === "open" ? "drawer-open" : params.get("side") === "closed" ? "side-closed" : ""].filter(Boolean).join(" ")}>
+      {kept && (
+        <>
+          <Sidebar list={LIST} current={LIST[0].id} answering={false} opening={false} deleting={false} email="you@example.org" hasReports={false}
+            onShow={() => {}} onNew={() => {}} onDelete={async () => null} onSignOut={() => {}} now={new Date("2026-11-30T12:00:00")} />
+          <div className="scrim" aria-hidden="true" />
+        </>
+      )}
       <header className="bar">
         <div className="brand">
+          {kept && (
+            <button type="button" className="quiet side-toggle" aria-label="Conversations">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+          )}
           <span className="mark" aria-hidden="true">P</span>
           <span>PermitNav</span>
         </div>
+        {kept && (
+          <div className="bar-actions">
+            <button type="button" className="quiet new-here" aria-label="New conversation">
+              <span className="wide-only">New conversation</span>
+              <span className="narrow-only">New</span>
+            </button>
+          </div>
+        )}
       </header>
       <main className="thread">
+        {kept && (
+          <p className="ai-notice kept">
+            Your questions and the answers are saved to your account, so you can come back to them. You can delete a
+            conversation at any time.
+          </p>
+        )}
         <div className="question">
           <p>Can Migrationsverket refuse my seasonal work permit because it doubts that my employer can pay my salary?</p>
         </div>
-        <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" onRate={nothing} onReport={nothing} onWithdraw={nothing}
+        <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" kept={kept} unsaved={params.get("unsaved") === "1"} onRate={nothing} onReport={nothing} onWithdraw={nothing}
           onDiscard={nothing} onSignedOut={() => {}} onOpen={setOpen} active={open ?? undefined} />
       </main>
       <div />

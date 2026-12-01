@@ -190,6 +190,11 @@ class AnswerService:
         """A person's click under an answer; whether it was counted."""
         return self.online is not None and self.online.rated(trace_id, helpful)
 
+    def keep_judgements(self, keep: Callable[..., None]) -> None:
+        """Have each live judgement handed to `keep` (the conversation store)."""
+        if self.online is not None:
+            self.online.on_judged = keep
+
     def close(self) -> None:
         if self.online is not None:
             self.online.close()

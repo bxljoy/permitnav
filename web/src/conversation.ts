@@ -2,7 +2,7 @@
 // device, it is sent back as `history` for follow-on questions, and the server stores none of it
 // (except an answer the person chooses to save for review: see feedback.ts).
 
-import type { AskResponse } from "./api";
+import type { AskResponse, ConversationSummary, StoredTurn } from "./api";
 
 export interface UserTurn {
   role: "user";
@@ -16,6 +16,8 @@ export interface AssistantTurn {
   response: AskResponse;
   at: string;
   rated?: "helpful" | "not_helpful"; // the person's click under the answer, once made
+  // Asked with an account that keeps conversations, and this answer could not be saved to it.
+  unsaved?: boolean;
 }
 
 export type Turn = UserTurn | AssistantTurn;
@@ -53,6 +55,17 @@ export function claimConversation(owner: string): boolean {
     return before === owner || (before === null && owner === "token");
   } catch {
     return true; // storage blocked: nothing is kept between people either
+  }
+}
+
+/** Forget whose conversation this browser held and how they left the list of conversations:
+ * for an account that has been deleted, of which nothing is to stay here. */
+export function forgetAccount(): void {
+  try {
+    storage()?.removeItem(STORED_OWNER);
+    storage()?.removeItem(STORED_SIDE);
+  } catch {
+    // storage blocked: nothing was kept
   }
 }
 
@@ -160,4 +173,100 @@ function isTurn(value: unknown): value is Turn {
     return typeof r === "object" && r !== null && typeof r.text === "string" && Array.isArray(r.citations);
   }
   return false;
+}
+
+// --- conversations kept in the person's account -------------------------------------------
+
+/** A stored conversation as the turns the page shows. Anything that is not a whole question
+ * or a whole answer is left out: half a turn must not be shown as one. */
+export function turnsFrom(stored: StoredTurn[]): Turn[] {
+  const turns: Turn[] = [];
+  for (const turn of stored) {
+    if (turn.role === "user" && typeof turn.text === "string") {
+      turns.push({ role: "user", text: turn.text, asOf: turn.as_of ?? null, at: turn.at });
+    } else if (turn.role === "assistant" && isTurn({ role: "assistant", response: turn.response })) {
+      const rated = turn.rated === true ? "helpful" : turn.rated === false ? "not_helpful" : undefined;
+      turns.push({ role: "assistant", response: turn.response as AskResponse, at: turn.at, ...(rated ? { rated } : {}) });
+    }
+  }
+  return answered(turns);
+}
+
+/** What an answer is known by in this browser's own notes (which answers were saved for
+ * review): in an account, the saved answer's id, which is the same on every visit; otherwise
+ * (and for an answer that could not be saved) the moment it arrived here. */
+export function answerKey(turn: AssistantTurn, kept: boolean): string {
+  return kept && turn.response.message_id ? turn.response.message_id : turn.at;
+}
+
+/** The list after a question was answered in conversation `id`: that conversation first,
+ * under its first question when it is new to the list. */
+export function withAnswered(list: ConversationSummary[], id: string, question: string, now: string): ConversationSummary[] {
+  const known = list.find((c) => c.id === id);
+  return [{ id, title: known?.title ?? titleOf(question), updated_at: now }, ...list.filter((c) => c.id !== id)];
+}
+
+/** A conversation's title as the server makes it from the first question (conversations.py):
+ * on one line, cut to 80 characters. */
+export function titleOf(question: string): string {
+  const line = question.replace(/\0/g, "").replace(/\s+/g, " ").trim();
+  return line.length <= 80 ? line : line.slice(0, 79).trimEnd() + "…";
+}
+
+/** How many turns on the screen are stored in the account: every question with its answer,
+ * except an answer that could not be saved (and the question it answers). */
+export function storedCount(turns: Turn[]): number {
+  return 2 * turns.filter((t) => t.role === "assistant" && !t.unsaved).length;
+}
+
+/** After a question whose reply never arrived: whether the stored conversation shows that
+ * the server answered and kept it all the same (it then ends with that question's answer,
+ * and holds more than the page had before asking). */
+export function arrived(stored: Turn[], question: string, before: number): boolean {
+  const last = stored.at(-2);
+  return stored.length > before && last?.role === "user" && last.text === question.trim();
+}
+
+/** The list under the day each conversation was last used, in the order given (the most
+ * recently used first): today, yesterday, the week before, and everything older. */
+export function grouped(list: ConversationSummary[], now: Date = new Date()): { label: string; items: ConversationSummary[] }[] {
+  // The start of a local day, so many days back: by the calendar, not by 24 hours, which a
+  // day is not when the clocks change.
+  const start = (back: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back).getTime();
+  const labelOf = (at: string): string => {
+    const time = new Date(at).getTime();
+    if (Number.isNaN(time) || time >= start(0)) return "Today"; // unreadable: not hidden under "Older"
+    if (time >= start(1)) return "Yesterday";
+    if (time >= start(7)) return "Last 7 days";
+    return "Older";
+  };
+  const groups: { label: string; items: ConversationSummary[] }[] = [];
+  for (const one of list) {
+    const label = labelOf(one.updated_at);
+    const last = groups.at(-1);
+    if (last?.label === label) last.items.push(one);
+    else groups.push({ label, items: [one] });
+  }
+  return groups;
+}
+
+const STORED_SIDE = "permitnav.side";
+
+/** Whether the person put the list of conversations away, or brought it out, on a wide
+ * screen. A convenience kept in this browser; null: no choice made. */
+export function loadSide(): "open" | "closed" | null {
+  try {
+    const kept = storage()?.getItem(STORED_SIDE);
+    return kept === "open" || kept === "closed" ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSide(side: "open" | "closed"): void {
+  try {
+    storage()?.setItem(STORED_SIDE, side);
+  } catch {
+    // blocked: the choice lasts until the page is reloaded
+  }
 }

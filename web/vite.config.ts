@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/ask": api, "/source": api, "/auth-check": api, "/health": api,
-      "/auth": api, "/me": api, "/feedback": api, "/rating": api,
+      "/auth": api, "/me": api, "/feedback": api, "/rating": api, "/conversations": api,
     },
   },
   build: { outDir: "dist", sourcemap: false },

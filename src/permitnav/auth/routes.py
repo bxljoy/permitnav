@@ -49,6 +49,10 @@ SESSION_MAX_AGE = 30 * 24 * 3600  # the cookie's; the database decides when a se
 PENDING_TTL = 15 * 60
 STATE_TTL = 10 * 60
 CLOSED = "registration is not open yet"
+# While the service is making sure it holds nothing that was deleted (permitnav.ledger).
+PAUSED = (
+    "Signed-in use is paused while the service checks its record of deletions. Try again later."
+)
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 Email = Annotated[str, StringConstraints(min_length=3, max_length=254, strip_whitespace=True)]
@@ -116,6 +120,10 @@ class Auth:
     per_client: Limiter = field(default_factory=lambda: Limiter(20, 3600))
     per_address: Limiter = field(default_factory=lambda: Limiter(3, 3600))
     sent: Limiter = field(default_factory=lambda: Limiter(200, 3600))
+    # True while nobody's account may be served: after a start, until the list of deletions
+    # kept outside the database has been applied (what a restore brought back must be gone
+    # before anyone can see it). Set by the app; never true where there is no such list.
+    paused: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
         if len(self.secret) < sealed.MIN_SECRET_CHARS:
@@ -127,6 +135,8 @@ class Auth:
 
     def user(self, request: Request) -> User | None:
         """Whose session the request carries, if any."""
+        if self.paused():
+            raise HTTPException(status_code=503, detail=PAUSED)
         try:
             return self.accounts.user_for(request.cookies.get(SESSION))
         except Exception as error:  # the database away: said plainly, logged by type only
@@ -190,7 +200,7 @@ def _set(response: Response, name: str, value: str, max_age: int) -> None:
     )
 
 
-def _clear(response: Response, name: str) -> None:
+def clear_cookie(response: Response, name: str) -> None:
     response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
@@ -220,17 +230,45 @@ def _client(request: Request) -> str:
     return forwarded or (request.client.host if request.client else "unknown")
 
 
-def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> None:
-    """`/auth/config` always (the page asks it what to show); the rest only with accounts."""
+def operator() -> dict[str, str]:
+    """Who runs this site and how to reach them, for the privacy notice (OPERATOR_NAME,
+    OPERATOR_CONTACT: an email address or an https address; OPERATOR_POLICY: the https
+    address of their own general privacy policy, if they have one). They are the operator's
+    to state and are public once set; unset, the notice says the first two are missing."""
+    said = {
+        "name": os.environ.get("OPERATOR_NAME", "").strip(),
+        "contact": os.environ.get("OPERATOR_CONTACT", "").strip(),
+        "policy": os.environ.get("OPERATOR_POLICY", "").strip(),
+    }
+    return {key: value for key, value in said.items() if value}
+
+
+def add_routes(
+    app: FastAPI,
+    auth: Auth | None,
+    index: str | None = None,
+    conversations: bool = False,
+    ledger: bool = False,
+) -> None:
+    """`/auth/config` always (the page asks it what to show); the rest only with accounts.
+    `conversations`: a signed-in person's conversations are kept on the server, which the
+    page must know before it shows or keeps one."""
 
     @app.get("/auth/config")
     def config() -> dict[str, Any]:
+        said = operator()
+        about = {"operator": said} if said else {}
         if auth is None:
-            return {"enabled": False}
+            return {"enabled": False, **about}
         return {
             "enabled": True,
             "google": auth.identity.google,
             "registration": auth.accounts.registration,
+            "conversations": conversations,
+            # Said only where it is so: deletions are also listed outside the database
+            # and applied again after a restore (the notice words its backups by this).
+            **({"deletions_replayed": True} if ledger else {}),
+            **about,
         }
 
     if auth is None:
@@ -239,8 +277,8 @@ def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> Non
 
     def signed_in(response: Response, user_session: str) -> None:
         _set(response, SESSION, user_session, SESSION_MAX_AGE)
-        _clear(response, PENDING)
-        _clear(response, STATE)
+        clear_cookie(response, PENDING)
+        clear_cookie(response, STATE)
 
     def send_link(email: str) -> None:
         """After the answer has gone out: whether a link is sent, and how long that takes,
@@ -294,6 +332,9 @@ def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> Non
         return _finish(response, lambda: auth.identity.finish_email_link(email, given.code))
 
     def _finish(response: Response, identify: Callable[[], Any]) -> dict[str, bool]:
+        if auth.paused():
+            # No account is made, found or signed in to while none may be served.
+            raise HTTPException(status_code=503, detail=PAUSED)
         try:
             _, user_session = auth.accounts.sign_in(identify())
         except IdentityError as error:
@@ -331,7 +372,7 @@ def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> Non
 
             def back(outcome: str) -> RedirectResponse:
                 response = RedirectResponse(f"/?signin={outcome}", status_code=303)
-                _clear(response, STATE)
+                clear_cookie(response, STATE)
                 return response
 
             kept = sealed.unseal(auth.secret, STATE, request.cookies.get(STATE))
@@ -359,7 +400,7 @@ def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> Non
     def logout(request: Request, response: Response) -> dict[str, bool]:
         auth.same_origin(request)
         auth.accounts.sign_out(request.cookies.get(SESSION))
-        _clear(response, SESSION)
+        clear_cookie(response, SESSION)
         return {"signed_out": True}
 
     @app.post("/auth/logout-all")
@@ -369,7 +410,7 @@ def add_routes(app: FastAPI, auth: Auth | None, index: str | None = None) -> Non
         if user is None:
             raise HTTPException(status_code=401, detail="not signed in")
         auth.accounts.sign_out_everywhere(user.id)
-        _clear(response, SESSION)
+        clear_cookie(response, SESSION)
         return {"signed_out": True}
 
     @app.get("/me")

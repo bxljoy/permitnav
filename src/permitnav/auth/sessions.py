@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 
-from permitnav import db
+from permitnav import account, db
 from permitnav.auth.identity import Identity
 
 IDLE = timedelta(days=7)
@@ -66,6 +66,12 @@ class Accounts:
         self._now = now
         self._connect = connect or (lambda: db.connect(database_url))
 
+    @property
+    def connect(self) -> Callable[[], psycopg.Connection]:
+        """A connection to the database the accounts are in (for what else is kept there
+        about a person: permitnav.account)."""
+        return self._connect
+
     def may_register(self, email: str) -> bool:
         return self.registration == "open" or email.strip().lower() in self._allowed
 
@@ -83,13 +89,28 @@ class Accounts:
         now = self._now()
         session = secrets.token_urlsafe(32)
         with self._connect() as conn, conn.transaction():
-            conn.execute("DELETE FROM user_session WHERE expires_at <= %s", (now,))
+            # Ended sessions go, but none that something else is holding (an account
+            # being deleted holds its own): signing in never waits for that.
+            conn.execute(
+                "DELETE FROM user_session WHERE id_hash IN (SELECT id_hash FROM user_session"
+                " WHERE expires_at <= %s FOR UPDATE SKIP LOCKED)",
+                (now,),
+            )
             row = conn.execute(
                 "UPDATE app_user SET email = %s, last_seen_at = %s"
                 " WHERE issuer = %s AND subject = %s RETURNING id, email, role, is_test",
                 (identity.email, now, identity.issuer, identity.subject),
             ).fetchone()
             if row is None:
+                # The same address under another id at the same sign-in service: its
+                # account there was removed (a deletion that did not finish here, or one
+                # made at the service itself), and this is a new one. What the old one
+                # held is deleted, never handed on: an address can change hands.
+                for (left,) in conn.execute(
+                    "SELECT id FROM app_user WHERE issuer = %s AND email = %s AND subject <> %s",
+                    (identity.issuer, identity.email, identity.subject),
+                ).fetchall():
+                    account.remove(conn, left)
                 if not self.may_register(identity.email):
                     raise NotAllowed
                 row = conn.execute(

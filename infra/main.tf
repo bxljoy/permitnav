@@ -141,6 +141,24 @@ resource "google_storage_bucket_iam_member" "vm_backups_read" {
   member = "serviceAccount:${google_service_account.vm.email}"
 }
 
+# Removing a person's account at the sign-in service when they delete their account here
+# (docs/DESIGN.md, "Deleting an account"): the one admin call the app makes there. A role of
+# its own with that one permission: the predefined admin role would also let the VM read,
+# create and change accounts.
+resource "google_project_iam_custom_role" "delete_sign_in_accounts" {
+  role_id     = "permitnavDeleteSignInAccounts"
+  title       = "PermitNav: delete sign-in accounts"
+  description = "Remove a person's account at Identity Platform when they delete their PermitNav account."
+  permissions = ["firebaseauth.users.delete"]
+  depends_on  = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "vm_delete_sign_in_accounts" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.delete_sign_in_accounts.id
+  member  = "serviceAccount:${google_service_account.vm.email}"
+}
+
 # --- The VM ----------------------------------------------------------------------------------
 
 resource "google_compute_instance" "app" {

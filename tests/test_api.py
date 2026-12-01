@@ -316,6 +316,11 @@ def test_the_built_ui_is_served_and_the_api_still_wins(tmp_path) -> None:
     (tmp_path / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
     with TestClient(create_app(FakeService(), token=TOKEN, web_dir=str(tmp_path))) as c:
         assert "PermitNav" in c.get("/").text
+        notice = c.get("/privacy")  # the privacy notice: the same page, open without a token
+        assert "PermitNav" in notice.text and notice.headers["cache-control"] == "no-cache"
+        assert c.get("/privacy/x").status_code == 404
+        mine = c.get("/account")  # a person's own account: the page asks who is signed in
+        assert "PermitNav" in mine.text and mine.headers["cache-control"] == "no-cache"
         assert c.get("/assets/app.js").status_code == 200
         assert c.get("/health").json() == {"status": "ok"}
         assert c.post("/ask", json={"question": "q?"}).status_code == 401  # still protected
@@ -789,7 +794,8 @@ def test_the_kind_is_a_tag_on_the_trace_and_the_judges_fate_an_attribute(spans) 
     finished = spans.get_finished_spans()
     asks = [dict(s.attributes or {}) for s in finished if s.name == "ask"]
     tops = [dict(s.attributes or {}) for s in finished if s.parent is None]
-    expected = [["kind:answered"], ["kind:error"], ["kind:failed"]]
+    # ... beside whose question it was, as a label: here the shared access token's
+    expected = [[f"kind:{k}", "traffic:token"] for k in ("answered", "error", "failed")]
     assert [list(a["langfuse.trace.tags"]) for a in asks] == expected
     assert [list(t["langfuse.trace.tags"]) for t in tops] == expected  # the first row too
     assert [a.get("permitnav.judge") for a in asks] == ["queued", None, "ineligible"]
@@ -813,7 +819,7 @@ def test_any_crash_while_answering_is_counted_as_a_question_without_an_answer(sp
     with TestClient(create_app(service, token=TOKEN), raise_server_exceptions=False) as c:
         assert c.post("/ask", json={"question": "Lönekrav?"}, headers=AUTH).status_code == 500
     (ask,) = [dict(s.attributes or {}) for s in spans.get_finished_spans() if s.name == "ask"]
-    assert list(ask["langfuse.trace.tags"]) == ["kind:error"]
+    assert list(ask["langfuse.trace.tags"]) == ["kind:error", "traffic:token"]
     assert len(service.failures) == 1  # or an outage would show as a day of valid outputs
 
 

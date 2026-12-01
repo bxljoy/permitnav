@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, FinishScreen, SignInScreen, SourcePanel } from "./App";
+import { Answer, FinishScreen, Sidebar, SignInScreen, SourcePanel, UNSAVED_NOTE } from "./App";
 
 const LAW: Citation = {
   marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
@@ -153,7 +153,7 @@ describe("the source panel", () => {
 });
 
 describe("the sign-in screen", () => {
-  const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed" }, message: string | null = null) =>
+  const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed"; conversations?: boolean }, message: string | null = null) =>
     renderToStaticMarkup(<SignInScreen config={config} message={message} onToken={() => {}} />);
   it("asks for an email address and offers no password field", () => {
     const html = screen({ enabled: true, google: false, registration: "open" });
@@ -176,6 +176,15 @@ describe("the sign-in screen", () => {
     expect(words(html)).toContain("Google's identity service, which receives your email address");
     expect(html).toContain("I have an access token");
   });
+
+  it("says before signing in that an account saves what is asked, only where it does, with the way to the notice", () => {
+    const html = screen({ enabled: true, conversations: true });
+    expect(words(html)).toContain("With an account, your questions and the answers are saved to it.");
+    expect(html).toContain('<a class="notice-link" href="/privacy" target="_blank" rel="noopener">Privacy and terms</a>');
+    const off = screen({ enabled: true }); // accounts without the store: nothing is saved to them
+    expect(words(off)).not.toContain("saved to it");
+    expect(off).toContain('href="/privacy"');
+  });
 });
 
 describe("the page a sign-in link opens", () => {
@@ -187,3 +196,74 @@ describe("the page a sign-in link opens", () => {
     expect(html).not.toContain('type="email"'); // asked only when the link was opened elsewhere
   });
 });
+
+describe("a conversation kept in an account", () => {
+  const NOW = new Date("2026-11-30T12:00:00");
+  const list = [
+    { id: "a", title: "Lönekrav för arbetstillstånd?", updated_at: "2026-11-30T10:00:00" },
+    { id: "b", title: "", updated_at: "2026-11-29T10:00:00" },
+    { id: "c", title: "<b>Äldre</b> fråga", updated_at: "2026-09-01T10:00:00" },
+  ];
+  const side = (more: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      <Sidebar list={list} current="a" answering={false} opening={false} deleting={false} email="anna@example.org" hasReports={false} onShow={() => {}} onNew={() => {}} onDelete={async () => null} onSignOut={() => {}} now={NOW} {...more} />,
+    );
+  const kept = (more: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" kept onRate={nothing} onReport={nothing} onWithdraw={nothing} onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} {...more} />,
+    );
+
+  it("lists the account's conversations by first question, under the day they were last used", () => {
+    const html = side();
+    expect(html.indexOf("Today")).toBeLessThan(html.indexOf("Lönekrav för arbetstillstånd?"));
+    expect(html.indexOf("Lönekrav för arbetstillstånd?")).toBeLessThan(html.indexOf("Yesterday"));
+    expect(html.indexOf("Yesterday")).toBeLessThan(html.indexOf("Untitled"));
+    expect(html.indexOf("Untitled")).toBeLessThan(html.indexOf("Older"));
+    expect(html).toContain("&lt;b&gt;Äldre&lt;/b&gt; fråga"); // a title is a person's words: shown as text
+  });
+
+  it("marks the one that is shown, and gives every one its own way to be deleted", () => {
+    const html = side();
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+    expect(html).toMatch(/<li class="row current"><button[^>]*aria-current="true"[^>]*>Lönekrav för arbetstillstånd\?<\/button>/);
+    expect(html).toContain('aria-label="Delete conversation: Lönekrav för arbetstillstånd?"');
+    expect(html).toContain('aria-label="Delete conversation: Untitled"');
+    expect(html.match(/class="row-delete"/g)).toHaveLength(3);
+  });
+
+  it("offers a new conversation, says who is signed in, and that signing out keeps them", () => {
+    const html = side();
+    expect(html).toContain('href="/privacy"'); // the notice is one step away, wherever one is
+    expect(html).toContain("New conversation</button>");
+    expect(html).toContain("anna@example.org");
+    expect(html).toContain('title="Your conversations stay in your account"');
+    expect(side({ hasReports: true })).toContain("can then no longer be withdrawn from here");
+  });
+
+  it("starts nothing else while something is under way, but leaves the one shown as it is", () => {
+    const html = side({ answering: true });
+    expect(html).toMatch(/class="side-new" disabled=""/);
+    expect(html).toMatch(/<li class="row current"><button type="button" class="row-open" aria-current/); // not disabled
+    expect(html.match(/class="row-open" disabled=""/g)).toHaveLength(2);
+  });
+
+  it("says where the list will be, before there is a conversation", () => {
+    const html = side({ list: [], current: null });
+    expect(html).toContain("Your conversations will be listed here.");
+    expect(html).not.toContain("<h2>");
+  });
+
+  it("does not claim that no text is saved, where the conversation is", () => {
+    const html = kept();
+    expect(html).not.toContain("No question or answer text is saved");
+    expect(html).toContain("Saves your click with this answer in your account.");
+    expect(kept({ rated: "helpful" })).not.toContain("Only your click was saved");
+    expect(card(response())).toContain("No question or answer text is saved"); // in a browser's own, as before
+  });
+
+  it("says so under an answer that could not be saved to the account", () => {
+    expect(kept({ unsaved: true })).toContain(UNSAVED_NOTE);
+    expect(kept()).not.toContain("could not be saved");
+  });
+});
+
