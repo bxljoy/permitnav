@@ -145,7 +145,7 @@ curl -X POST localhost:8000/ask \
 
 ### Run the chat UI
 
-The image serves the built UI at `/` (open the API's address and enter the access token). To work on it:
+The image serves the built UI at `/`. Where accounts are on, the page asks for an email address or Google; where they are off (a local run), it asks for the access token. To work on it:
 
 ```
 cd web && npm ci

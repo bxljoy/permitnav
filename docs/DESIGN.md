@@ -2446,3 +2446,19 @@ Two things this rests on or gives up, said plainly. "That answer's own trace" is
 
 **The live judge, looked at again at the same time.** It checks every answer (`LIVE_JUDGE_SHARE=1`), which sends the question, the earlier questions, the answer and the passages to a second model. The notice has said so since it was written, naming the model. The maintainer confirmed on 2026-12-01 that every answer is to be checked.
 
+### The way in, redesigned, and no token beside accounts (2026-12-01)
+
+**Why.** The sign-in page was a card with two fields and a link, "I have an access token", from the weeks when a token was the only way in. With registration open the page is the first thing a stranger sees, and it said one sentence about what PermitNav is; and the token link offered people a way in that is not theirs to use.
+
+**What it is now** (`SignInScreen`, the `.welcome` styles; shown to the maintainer as screenshots and approved before it was merged).
+- On a wide screen, two columns: what PermitNav is, beside the sign-in card. On a narrow one, the name and headline, then the card, then the rest, so the way in does not sit under a description.
+- What it says about the service is said in the words the service uses once a person is in: the headline and the sentence of the empty page (one constant, `ABOUT`), the app's own three example questions, and "It is not legal advice; check with Migrationsverket before you act". Three points, each of something the app does: every cited source can be opened, the rules can be asked about as of a chosen date, and an answer says when PermitNav could not confirm it from the sources it found (in those words: "the sources do not settle it" was given up on 2026-11-25, because that kind of answer also covers a search that missed the rule). No made-up answer is shown: a legal answer on this page would be one nobody asked and nothing checked.
+- The card says that the first sign-in makes the account (there is no separate registration), or, while registration is closed, that only invited addresses can sign in.
+- The button is not greyed out while the box is empty (the browser asks for the address): a pale button was the first thing on the page.
+- Who runs the site is named at the foot, from the server's settings (`OPERATOR_NAME`), and nobody where it is not set.
+- What the page says about who receives the address and what is saved is unchanged.
+
+**The token.** Where accounts are on, the page no longer offers a place to type an access token, and the token page no longer links back. The token page is what an installation without accounts shows (a local run, a deployment of one's own). The API accepts the token as before (scripts, the smoke test), and a browser that already holds a valid token goes on using it until it is signed out. One whose token is refused lands on the sign-in page and is told to sign in with an address or Google, not to enter the token again. The check of the live site in a browser (`web/scripts/live-check.mjs`) puts its token where the page keeps one before loading it, since there is no field to type it into.
+
+**What the review found (2026-12-01).** Nobody stuck or locked out. Three things worth changing: the third point claimed more than the app guarantees, in wording the project had already given up; a refused stored token produced an instruction that could no longer be followed; and the live check clicked the link that was removed and would then have typed its token into the email box. Five small ones (the "New here?" line shown when the server had not said that registration is open, a pale placeholder, a dead style, the foot under a phone's home indicator, tests that pinned too little). All taken up.
+

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { account, ApiError, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
+import { account, ApiError, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, TOKEN_REFUSED, TOKEN_REFUSED_SIGN_IN, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
 import { answerKey, arrived, grouped, loadSide, saveSide, storedCount, claimConversation, conversationId, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
 import {
@@ -28,6 +28,11 @@ const EXAMPLES = [
   "I have a work permit. Can my spouse come to Sweden and work too?",
 ];
 
+// What PermitNav is, in a headline and one sentence: said on the way in and again on the
+// empty page, in the same words.
+const HEADLINE = "Ask about Swedish work and residence permits";
+const ABOUT = "In English or Swedish. Answers cite the law and Migrationsverket's pages, as they apply on the date you choose.";
+
 const SITUATION_LABEL: Record<string, string> = {
   permit: "Permit",
   permit_granted: "Permit granted",
@@ -43,7 +48,7 @@ const FINISH_PATH = "/auth/email/finish";
 type Gate =
   | { at: "loading" }
   | { at: "unreachable"; message: string }
-  | { at: "token"; config: AuthConfig } // accounts are off, or the person chose an access token
+  | { at: "token"; config: AuthConfig } // accounts are off: an access token is the way in
   | { at: "sign-in"; config: AuthConfig }
   | { at: "finish"; config: AuthConfig; code: string }
   | { at: "in"; token: string; config: AuthConfig; email?: string };
@@ -87,7 +92,11 @@ export default function App() {
         if (problem) setNotice(problem);
         const who = await account();
         if (!live) return;
-        if (!who) return setGate({ at: "sign-in", config });
+        if (!who) {
+          // A token this browser held was refused: on this page it cannot be entered again.
+          setNotice((said) => (said === TOKEN_REFUSED ? TOKEN_REFUSED_SIGN_IN : said));
+          return setGate({ at: "sign-in", config });
+        }
         enter(ownerOf(who.email));
         saveToken(null); // signed in with an account: the access token is not used beside it
         setNotice(null);
@@ -126,30 +135,10 @@ export default function App() {
           setNotice(null);
           setGate({ at: "in", token: t, config });
         }}
-        onAccount={
-          config.enabled
-            ? () => {
-                setNotice(null);
-                setGate({ at: "sign-in", config });
-              }
-            : undefined
-        }
       />
     );
   }
-  if (gate.at === "sign-in") {
-    const config = gate.config;
-    return (
-      <SignInScreen
-        config={config}
-        message={notice}
-        onToken={() => {
-          setNotice(null); // a message about signing in is not about tokens
-          setGate({ at: "token", config });
-        }}
-      />
-    );
-  }
+  if (gate.at === "sign-in") return <SignInScreen config={gate.config} message={notice} />;
   if (gate.at === "finish") {
     const leave = () => {
       window.history.replaceState(null, "", "/"); // the code is out of the address either way
@@ -193,13 +182,18 @@ export function PrivacyLink({ children }: { children: string }) {
   );
 }
 
-/** Sign in with a link sent by email, or with Google when the server offers it. The page is
- * never given a token: the server keeps the session in a cookie this page cannot read. */
-export function SignInScreen({ config, message, onToken }: { config: AuthConfig; message: string | null; onToken: () => void }) {
+/** The first page a visitor sees: what PermitNav is, and the way in. Sign in with a link
+ * sent by email, or with Google when the server offers it. The page is never given a token:
+ * the server keeps the session in a cookie this page cannot read. What is said about the
+ * service here is said in the words the service itself uses once the person is in. */
+export function SignInScreen({ config, message, sent = null }: { config: AuthConfig; message: string | null; sent?: string | null }) {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [busy, setBusy] = useState(false);
-  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState<string | null>(sent); // `sent`: where the page starts (previews, tests)
+  // Said only when the server says which: a first sign-in makes an account, or it does not.
+  const registration = config.registration;
+  const operator = config.operator?.name;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -218,50 +212,83 @@ export function SignInScreen({ config, message, onToken }: { config: AuthConfig;
   }
 
   return (
-    <main className="gate">
-      <div className="gate-card">
-        <h1>PermitNav</h1>
-        <p className="lede">Swedish work and residence permit rules, answered from the law and Migrationsverket's pages, with sources.</p>
-        {sentTo ? (
-          <div className="sent" role="status">
-            <p>
-              <strong>Check your email.</strong> If <span className="address">{sentTo}</span> can sign in, a link is on its way. Open it in this browser.
-            </p>
-            <p className="muted">Nothing after a few minutes? Look in the spam folder, or ask again.</p>
-            <button type="button" className="quiet" onClick={() => setSentTo(null)}>
-              Use another address
-            </button>
+    <main className="welcome">
+      <div className="welcome-grid">
+        <header className="welcome-head">
+          <p className="wordmark">PermitNav</p>
+          <h1>{HEADLINE}</h1>
+          <p className="lede">{ABOUT}</p>
+        </header>
+
+        <section className="gate-card welcome-card" aria-labelledby="sign-in-title">
+          <div className="card-head">
+            <h2 id="sign-in-title">Sign in</h2>
+            {registration === "open" && <p className="muted">New here? Signing in for the first time creates your account.</p>}
+            {registration === "closed" && <p className="muted">Registration is not open yet; only invited addresses can sign in.</p>}
           </div>
-        ) : (
-          <form className="sign-in" onSubmit={submit}>
-            <label htmlFor="email">Email address</label>
-            <input id="email" type="email" autoComplete="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
-            {error && <p className="error" role="alert">{error}</p>}
-            <button type="submit" className="primary" disabled={busy || !email.trim()}>
-              {busy ? "Sending…" : "Send me a sign-in link"}
-            </button>
-            <p className="muted">No password: we email you a link that signs you in. {config.registration === "closed" && "Registration is not open yet; only invited addresses can sign in."}</p>
-          </form>
-        )}
-        {config.google && !sentTo && (
-          <>
-            <p className="or" aria-hidden="true">or</p>
-            <a className="google" href="/auth/google/start">
-              Continue with Google
-            </a>
-          </>
-        )}
-        <p className="muted small">
-          Signing in is handled by Google's identity service, which receives your email address.
-          {config.conversations === true && " With an account, your questions and the answers are saved to it."}{" "}
-          <PrivacyLink>Privacy and terms</PrivacyLink>
-        </p>
-        <p className="muted small">
-          <button type="button" className="link" onClick={onToken}>
-            I have an access token
-          </button>
-        </p>
+          {sentTo ? (
+            <div className="sent" role="status">
+              <p>
+                <strong>Check your email.</strong> If <span className="address">{sentTo}</span> can sign in, a link is on its way. Open it in this browser.
+              </p>
+              <p className="muted">Nothing after a few minutes? Look in the spam folder, or ask again.</p>
+              <button type="button" className="quiet" onClick={() => setSentTo(null)}>
+                Use another address
+              </button>
+            </div>
+          ) : (
+            <form className="sign-in" onSubmit={submit}>
+              <label htmlFor="email">Email address</label>
+              <input id="email" type="email" autoComplete="email" inputMode="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
+              {error && <p className="error" role="alert">{error}</p>}
+              {/* Not greyed out while the box is empty: the browser asks for the address. */}
+              <button type="submit" className="primary" disabled={busy}>
+                {busy ? "Sending…" : "Send me a sign-in link"}
+              </button>
+              <p className="muted">No password: we email you a link that signs you in.</p>
+            </form>
+          )}
+          {config.google && !sentTo && (
+            <>
+              <p className="or" aria-hidden="true">or</p>
+              <a className="google" href="/auth/google/start">
+                Continue with Google
+              </a>
+            </>
+          )}
+          <p className="muted small card-foot">
+            Signing in is handled by Google's identity service, which receives your email address.
+            {config.conversations === true && " With an account, your questions and the answers are saved to it."}{" "}
+            <PrivacyLink>Privacy and terms</PrivacyLink>
+          </p>
+        </section>
+
+        <section className="welcome-more" aria-label="What PermitNav does">
+          <ul className="points">
+            <li>
+              <strong>Sources you can read.</strong> Answers name the passages of law, the court rulings and the Migrationsverket pages they rest on, and you can open each one.
+            </li>
+            <li>
+              <strong>The rules on the date that matters.</strong> Ask about the rules as they apply today, or on another date you choose.
+            </li>
+            <li>
+              <strong>Clear about its limits.</strong> When PermitNav cannot confirm an answer from the sources it found, the answer says so.
+            </li>
+          </ul>
+          <div className="asked">
+            <p className="muted small">People ask things like</p>
+            <ul>
+              {EXAMPLES.map((q) => (
+                <li key={q} lang={/[åäö]/i.test(q) ? "sv" : undefined}>
+                  {q}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <p className="ai-notice">PermitNav is an AI. It is not legal advice; check with Migrationsverket before you act.</p>
+        </section>
       </div>
+      {operator && <footer className="welcome-foot muted small">PermitNav is run by {operator}.</footer>}
     </main>
   );
 }
@@ -317,7 +344,9 @@ export function FinishScreen({ code, onSignedIn, onGiveUp }: { code: string; onS
   );
 }
 
-function TokenScreen({ message, onToken, onAccount }: { message: string | null; onToken: (token: string) => void; onAccount?: () => void }) {
+/** The way in where the server has no accounts (a deployment of one's own, or a local one):
+ * one access token for whoever holds it. Not offered beside accounts. */
+function TokenScreen({ message, onToken }: { message: string | null; onToken: (token: string) => void }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [checking, setChecking] = useState(false);
@@ -342,18 +371,13 @@ function TokenScreen({ message, onToken, onAccount }: { message: string | null; 
       <form className="gate-card" onSubmit={submit}>
         <h1>PermitNav</h1>
         <p className="lede">Swedish work and residence permit rules, answered from the law and Migrationsverket's pages, with sources.</p>
-        <p className="muted">PermitNav is in private testing. Enter your access token to continue; it is kept in this browser only.</p>
+        <p className="muted">Enter your access token to continue; it is kept in this browser only.</p>
         <label htmlFor="token">Access token</label>
         <input id="token" type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" className="primary" disabled={checking || !value.trim()}>
           {checking ? "Checking…" : "Continue"}
         </button>
-        {onAccount && (
-          <button type="button" className="link" onClick={onAccount}>
-            Sign in with email or Google instead
-          </button>
-        )}
       </form>
     </main>
   );
@@ -953,8 +977,8 @@ export function Sidebar({ list, current, answering, opening, deleting, email, ha
 function Empty({ onPick }: { onPick: (q: string) => void }) {
   return (
     <section className="empty">
-      <h1>Ask about Swedish work and residence permits</h1>
-      <p className="muted">In English or Swedish. Answers cite the law and Migrationsverket's pages, as they apply on the date you choose.</p>
+      <h1>{HEADLINE}</h1>
+      <p className="muted">{ABOUT}</p>
       <div className="examples">
         {EXAMPLES.map((q) => (
           <button key={q} type="button" className="example" onClick={() => onPick(q)}>

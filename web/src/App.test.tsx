@@ -154,7 +154,7 @@ describe("the source panel", () => {
 
 describe("the sign-in screen", () => {
   const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed"; conversations?: boolean }, message: string | null = null) =>
-    renderToStaticMarkup(<SignInScreen config={config} message={message} onToken={() => {}} />);
+    renderToStaticMarkup(<SignInScreen config={config} message={message} />);
   it("asks for an email address and offers no password field", () => {
     const html = screen({ enabled: true, google: false, registration: "open" });
     expect(html).toContain('type="email"');
@@ -169,12 +169,54 @@ describe("the sign-in screen", () => {
   });
   it("says so while registration is closed, and shows a problem it was handed", () => {
     expect(words(screen({ enabled: true, registration: "closed" }))).toContain("only invited addresses can sign in");
-    expect(screen({ enabled: true }, "Registration is not open yet.")).toContain('<p class="error" role="alert">Registration is not open yet.</p>');
+    expect(screen({ enabled: true, registration: "closed" }, "Registration is not open yet.")).toContain('<p class="error" role="alert">Registration is not open yet.</p>');
   });
-  it("says who receives the address, and keeps the access token as a way in for now", () => {
+  it("says who receives the address, and offers no access token beside accounts", () => {
     const html = screen({ enabled: true });
     expect(words(html)).toContain("Google's identity service, which receives your email address");
-    expect(html).toContain("I have an access token");
+    expect(words(html).toLowerCase()).not.toContain("access token");
+    expect(html).not.toContain('type="password"');
+  });
+
+  it("says what PermitNav is in the words the page uses once the person is in, and that it is not legal advice", () => {
+    const html = words(screen({ enabled: true, google: true, registration: "open" }));
+    expect(html).toContain("Ask about Swedish work and residence permits");
+    expect(html).toContain("In English or Swedish. Answers cite the law and Migrationsverket's pages, as they apply on the date you choose.");
+    expect(html).toContain("PermitNav is an AI. It is not legal advice; check with Migrationsverket before you act.");
+    expect(html).toContain("When PermitNav cannot confirm an answer from the sources it found, the answer says so.");
+    expect(html).toContain("Jag har blivit uppsagd."); // a question in Swedish among the examples
+  });
+
+  it("marks the Swedish example as Swedish, and asks for the address without a greyed-out button", () => {
+    const html = screen({ enabled: true, google: true, registration: "open" });
+    expect(html).toContain('<li lang="sv">Jag har blivit uppsagd.');
+    expect(html.match(/<li lang="sv">/g)).toHaveLength(1);
+    expect(html).toMatch(/<input[^>]*id="email"[^>]*required/);
+    expect(html).not.toContain("disabled");
+  });
+
+  it("says that the first sign-in makes the account, only while registration is open", () => {
+    expect(words(screen({ enabled: true, registration: "open" }))).toContain("New here? Signing in for the first time creates your account.");
+    const closed = words(screen({ enabled: true, registration: "closed" }));
+    expect(closed).not.toContain("creates your account");
+    expect(closed).toContain("only invited addresses can sign in");
+    // A server that does not say which: neither is claimed.
+    const unsaid = words(screen({ enabled: true }));
+    expect(unsaid).not.toContain("creates your account");
+    expect(unsaid).not.toContain("invited addresses");
+  });
+
+  it("names who runs the site where the server says, and nobody where it does not", () => {
+    const named = { enabled: true, operator: { name: "Example AB" } };
+    expect(words(renderToStaticMarkup(<SignInScreen config={named} message={null} />))).toContain("PermitNav is run by Example AB.");
+    expect(words(screen({ enabled: true }))).not.toContain("is run by");
+  });
+
+  it("after a link was asked for, says where it went and offers no second way in beside it", () => {
+    const html = renderToStaticMarkup(<SignInScreen config={{ enabled: true, google: true }} message={null} sent="anna@example.org" />);
+    expect(words(html)).toContain("Check your email. If anna@example.org can sign in, a link is on its way.");
+    expect(html).not.toContain("Continue with Google");
+    expect(html).not.toContain('type="email"');
   });
 
   it("says before signing in that an account saves what is asked, only where it does, with the way to the notice", () => {

@@ -42,15 +42,17 @@ const results = []; const check = (name, ok, detail = "") => { results.push([nam
 await connect();
 await send("Page.enable"); await send("Runtime.enable");
 await send("Browser.grantPermissions", { origin: SITE, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+// The token is put where the page keeps one, before the page loads: a browser that holds a
+// token goes straight in. It is never typed: with accounts on, the page has no token field,
+// and typing would put it into whatever has the focus (the email box).
+await send("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("permitnav.token", ${JSON.stringify(TOKEN)})` });
 await send("Page.navigate", { url: SITE });
-// With accounts on, the first screen is the sign-in form: the token is one click further.
-await until(`!!document.querySelector('#token') || !!document.querySelector('#email')`, 20000);
-await js(`[...document.querySelectorAll('.gate-card button')].find(b => /access token/i.test(b.textContent))?.click()`);
-await until(`!!document.querySelector('#token')`, 20000);
-await js(`document.querySelector('#token').focus()`);
-await send("Input.insertText", { text: TOKEN });
-await js(`document.querySelector('.gate-card button[type=submit]').click()`);
-check("signed in", await until(`!!document.querySelector('.composer textarea')`, 20000));
+const signedIn = await until(`!!document.querySelector('.composer textarea')`, 20000);
+check("signed in", signedIn);
+if (!signedIn) {
+  console.log("FAIL signed in: the token was not accepted, or the page did not load");
+  process.exit(1);
+}
 
 async function ask(q) {
   const before = await js(`document.querySelectorAll('article.answer').length`);
