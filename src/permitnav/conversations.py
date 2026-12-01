@@ -36,11 +36,15 @@ from permitnav.agent.intake import MAX_HISTORY_ACCEPTED
 from permitnav.answering.answerer import Answer
 from permitnav.evals.judge import Verdict
 from permitnav.online import judge_item
+from permitnav.retention import KEEP_DAYS
 
 MAX_QUESTIONS = 100  # in one conversation; after that a new one is started
 # Conversations one account keeps. All of them are listed, so none is ever stored out of
 # its owner's sight and reach; at the limit one is deleted before another is started.
 MAX_CONVERSATIONS = 200
+# A click on an answer older than this is not put on its technical record: that record is
+# deleted at KEEP_DAYS, and a score sent after it would stay behind alone.
+SCORED_DAYS = KEEP_DAYS - 1
 TITLE_CHARS = 80
 CONNECT_TIMEOUT_S = 3  # a database that does not answer is given up on, not waited for
 JUDGEMENTS = ("completed", "failed", "capped")  # what message_judgement.status accepts
@@ -525,6 +529,47 @@ class Conversations:
                     _clean(verdict.reason) if read else "",
                     trace_id,
                 ),
+            )
+
+    def traced(self, conversation_id: uuid.UUID, trace_id: str | None) -> None:
+        """Note that this technical record is of a question asked in this stored
+        conversation, whatever comes of the question (declined, failed, not saved: then no
+        stored answer names it). When the conversation is deleted, the record is found by
+        this and deleted too (migration 017, permitnav.retention). If the conversation was
+        deleted between the question's arrival and now, the record goes on the list of
+        records to delete at once: nothing would find it later."""
+        if not trace_id:
+            return
+        with self._connect() as conn, conn.transaction():
+            noted = conn.execute(
+                "INSERT INTO conversation_trace (trace_id, conversation_id)"
+                " SELECT %s, id FROM conversation WHERE id = %s FOR KEY SHARE"
+                " ON CONFLICT DO NOTHING",
+                (trace_id, conversation_id),
+            )
+            if noted.rowcount:
+                return
+            there = conn.execute(
+                "SELECT 1 FROM conversation WHERE id = %s", (conversation_id,)
+            ).fetchone()
+            if there is None:
+                conn.execute(
+                    "INSERT INTO trace_removal (trace_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (trace_id,),
+                )
+
+    def scorable(self, user_id: uuid.UUID, message_id: uuid.UUID) -> bool:
+        """Whether a click on this stored answer may still be put on its technical record:
+        the answer is the person's own, still there, and young enough for its record to
+        exist. A score sent after its record was deleted would be kept there on its own."""
+        with self._connect() as conn, conn.transaction():
+            return bool(
+                conn.execute(
+                    "SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id"
+                    " WHERE m.id = %s AND c.user_id = %s"
+                    " AND m.created_at > now() - make_interval(days => %s)",
+                    (message_id, user_id, SCORED_DAYS),
+                ).fetchone()
             )
 
     def rated(self, user_id: uuid.UUID, message_id: uuid.UUID | None, helpful: bool) -> bool:

@@ -130,7 +130,21 @@ describe("the privacy notice", () => {
     expect(words).not.toMatch(/every (reading|access) is (recorded|logged|audited)|all (readings|access) (is|are) (recorded|logged|audited)/i);
     expect(words).not.toContain("does not yet limit these readings");
     // What Langfuse's 30 days are: how long the records can be viewed, not when they go.
-    expect(words).toContain("Langfuse does not delete them after that");
+    expect(words).toContain("Langfuse does not remove these records by itself, so we delete them");
+    expect(words).toContain("those of this site that are more than 21 days old");
+    expect(words).toContain("so a record is normally gone within 22 days");
+    expect(words).toContain(
+      "When you delete a conversation, or your account with the conversations in it, we ask Langfuse within about ten minutes to delete the records of the questions asked in those conversations, and try again every ten minutes",
+    );
+    expect(words).toContain("The record of a question that was not accepted into a saved conversation (a first question that failed or was declined, or one we refused because");
+    expect(words).toContain("Whether Langfuse keeps the made-up label itself");
+    expect(words).toContain(
+      "The technical records at Langfuse: deleted the night after they are 21 days old; those of a conversation you delete go with it, usually within half an hour.",
+    );
+    expect(words).toContain("our database holds the identifiers of its questions' records, which is how we find them to delete them");
+    expect(words).toContain("records made on the operator's own computer while developing and testing");
+    expect(words).toContain("Not deleted: the records of one test of the automatic check");
+    expect(words).not.toContain("we do not remove them ourselves yet");
     expect(words).not.toMatch(/(deleted|removed|gone) after 30 days/i);
     // The logs have no removal time: the notice says that, not a number.
     expect(words).toContain("each is removed within 30 days");
@@ -222,6 +236,9 @@ describe("the privacy notice", () => {
     expect(off).not.toContain("could connect the two"); // no stored conversation to match
     expect(off).toContain("with an account or with an access token");
     expect(off).toContain("on this server there is none: your conversations are not kept by us");
+    expect(off).toContain("The technical records at Langfuse: deleted the night after they are 21 days old. They hold no text, and nothing in them says whose they were");
+    expect(off).not.toContain("we ask Langfuse within about ten minutes");
+    expect(off).not.toContain("our database holds the identifiers");
     for (const untrue of [
       "saved on our server",
       "Conversations are kept until you delete them",

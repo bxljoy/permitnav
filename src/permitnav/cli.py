@@ -1485,6 +1485,143 @@ def cmd_deletions(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_traces(args: argparse.Namespace) -> int:
+    """Langfuse's records of the site's questions, removed by rule (permitnav.retention).
+
+    `prune`: delete the production site's records older than --days (21), and those of
+    what was deleted here. The records on the kept list are never deleted. Run every
+    night by the refresh; --dry-run says what it would do. Only the production site
+    deletes; anywhere else only a dry run is made.
+    `status`: how many records wait to be removed, and which are kept.
+    `keep <trace id>... --why <reason>`: add records to the list of those never deleted.
+    That is for putting the list right (after a restore) until it is again the one the site
+    says it keeps. Only with --new-records, for records the site did not keep before, does
+    it print the setting that names the new list: copied after a restore, that setting
+    would make a short list the right one."""
+    import re
+
+    from permitnav import retention
+
+    keeper = retention.from_environment()
+    if args.action == "keep":
+        ids = [one.strip().lower() for one in args.ids or []]
+        if not ids or not args.why or not all(re.fullmatch(r"[0-9a-f]{32}", one) for one in ids):
+            print("failed: keep takes trace ids (32 hex characters each) and --why <reason>")
+            return 1
+        try:
+            with db.connect() as conn, conn.transaction():
+                for one in ids:
+                    conn.execute(
+                        "INSERT INTO trace_kept (trace_id, why) VALUES (%s, %s)"
+                        " ON CONFLICT DO NOTHING",
+                        (one, args.why),
+                    )
+                now = [row[0] for row in conn.execute("SELECT trace_id FROM trace_kept").fetchall()]
+        except Exception as error:
+            print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+            return 1
+        said = os.environ.get("LANGFUSE_KEPT", "").strip()
+        print(f"{len(now)} records are on the kept list")
+        if said and said == retention.pin(now):
+            print("KEPT LIST OK: it is the one this site says it keeps")
+        elif args.new_records:
+            print(
+                f"for records this site did not keep before: set LANGFUSE_KEPT={retention.pin(now)}"
+                " in .env and start the api again (up -d api). Never after a restore: there"
+                " the setting stays and the list is put right"
+            )
+        elif said:
+            print(
+                f"KEPT LIST DIFFERS: still not the list this site says it keeps"
+                f" ({said.split(':')[0]} said): add the missing ids. Do not change the setting"
+            )
+        else:
+            print(
+                "KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                " (LANGFUSE_KEPT, see infra/README.md)"
+            )
+        return 0
+    if args.action == "status":
+        try:
+            with db.connect() as conn:
+                waiting, since = conn.execute(
+                    "SELECT count(*), min(requested_at) FROM trace_removal"
+                ).fetchone() or (0, None)
+                kept = conn.execute(
+                    "SELECT why, count(*) FROM trace_kept GROUP BY why ORDER BY why"
+                ).fetchall()
+                listed = [row[0] for row in conn.execute("SELECT trace_id FROM trace_kept")]
+        except Exception as error:
+            print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+            return 1
+        print(
+            f"{waiting} records of deleted questions wait to be removed"
+            + (f", the oldest since {since:%Y-%m-%d %H:%M} UTC" if since else "")
+        )
+        for why, n in kept:
+            print(f"{n} records are kept and never removed: {why}")
+        if not kept:
+            print("no record is on the kept list")
+        said = os.environ.get("LANGFUSE_KEPT", "").strip()
+        if not said:
+            print(
+                "KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                " (LANGFUSE_KEPT, see infra/README.md); nothing is deleted"
+            )
+        elif said != retention.pin(listed):
+            print(
+                f"KEPT LIST DIFFERS: the list here ({len(listed)}) is not the one this site"
+                f" says it keeps ({said.split(':')[0]}); nothing is deleted. Put the list"
+                " right (traces keep); do not change the setting"
+            )
+        else:
+            print(f"KEPT LIST OK: it is the one this site says it keeps ({said.split(':')[0]})")
+        if keeper is None:
+            print("no Langfuse project is set here: nothing is removed from here")
+        return 0
+    if keeper is None:
+        print("TRACES PRUNED: nothing to do (no Langfuse project is set here)")
+        return 0
+    days = retention.KEEP_DAYS if args.days is None else args.days
+    if not 1 <= days < retention.LISTABLE_DAYS - retention.MARGIN_DAYS:
+        print("failed: --days must be between 1 and 28")
+        return 1
+    if not args.dry_run and not retention.production():
+        print(
+            "failed: only the production site removes records (PERMITNAV_ENV=production):"
+            " this database's lists say nothing about the site's. --dry-run looks only"
+        )
+        return 1
+    if not args.dry_run and days < retention.KEEP_DAYS and not args.yes:
+        print(
+            f"failed: --days {days} deletes records the notice says are kept"
+            f" {retention.KEEP_DAYS} days; say --yes if that is meant"
+        )
+        return 1
+    try:
+        done = keeper.prune(days, dry_run=args.dry_run)
+    except retention.RetentionError as error:
+        print(f"failed: {error}")
+        return 1
+    except Exception as error:  # the database away, an older database without the lists
+        print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+        return 1
+    would = "would be " if args.dry_run else ""
+    print(
+        f"TRACES PRUNED: {done.listed} found from {retention.LISTABLE_DAYS - 1} to {days}"
+        f" days old; {done.old} of the site's; {done.kept} of them kept ({done.exempt} on the"
+        f" kept list); {done.deleted} {would}deleted; {done.queued} {would}deleted with what"
+        f" they belonged to; {done.scores} scores left without a trace {would}deleted"
+    )
+    if done.unsure:
+        print(
+            f"failed: {done.unsure} records say neither plainly that they are the site's nor"
+            " that they are not (no environment, or two): left where they are; look at them"
+        )
+        return 1
+    return 0
+
+
 def cmd_ruling_parts(args: argparse.Namespace) -> int:
     """How the rulings in the corpus divide into parts (parsing.ruling_parts): how many are
     labelled and in which shapes. With --check, fails if any ruling or passage breaks the
@@ -2739,6 +2876,21 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("name", nargs="?", help="accept: the question's id, as `status` prints it")
     dl.add_argument("--reason", help="accept: why the list is taken as it is")
     dl.set_defaults(run=cmd_deletions)
+    tr = sub.add_parser(
+        "traces", help="Langfuse's records: remove the old ones and those of deleted answers"
+    )
+    tr.add_argument("action", choices=["prune", "status", "keep"])
+    tr.add_argument("ids", nargs="*", help="keep: the trace ids to add to the kept list")
+    tr.add_argument("--why", help="keep: why these records are kept for ever")
+    tr.add_argument(
+        "--new-records",
+        action="store_true",
+        help="keep: these were not kept before; print the setting that names the new list",
+    )
+    tr.add_argument("--days", type=int, help="prune: older than this many days (21)")
+    tr.add_argument("--dry-run", action="store_true", help="prune: say what would be deleted")
+    tr.add_argument("--yes", action="store_true", help="prune: --days below 21 is meant")
+    tr.set_defaults(run=cmd_traces)
     rv = sub.add_parser(
         "review", help="read a stored conversation for a stated purpose; every reading is recorded"
     )
