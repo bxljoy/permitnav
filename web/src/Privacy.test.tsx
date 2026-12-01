@@ -133,7 +133,11 @@ describe("the privacy notice", () => {
     expect(words).toContain("Langfuse does not remove these records by itself, so we delete them");
     expect(words).toContain("those of this site that are more than 21 days old");
     expect(words).toContain("so a record is normally gone within 22 days");
-    expect(words).toContain("we ask Langfuse within about ten minutes to delete the records of the questions asked in it, and try again every ten minutes");
+    expect(words).toContain(
+      "When you delete a conversation, or your account with the conversations in it, we ask Langfuse within about ten minutes to delete the records of the questions asked in those conversations, and try again every ten minutes",
+    );
+    expect(words).toContain("The record of a question that never became part of a saved conversation");
+    expect(words).toContain("Whether Langfuse keeps the made-up label itself");
     expect(words).toContain(
       "The technical records at Langfuse: deleted the night after they are 21 days old; those of a conversation you delete go with it, usually within half an hour.",
     );

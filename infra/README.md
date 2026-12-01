@@ -156,10 +156,17 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     do not leave it. "records say neither plainly ..." means a record without an environment,
     or with two: look at it in Langfuse and delete it there by hand if it is the site's.
   - The records named in the table `trace_kept` are never deleted (the shadow-judge
-    comparison's 33). While that table is empty nothing is deleted at all: an empty list is
-    what a wrong or an old database looks like. A site that keeps none says so with
-    `LANGFUSE_NOTHING_KEPT=1` in `.env`. Emptying `judge_shadow` (`permitnav shadow clear`)
-    does not touch the list.
+    comparison's 33). The site says which list that is in `.env`:
+    `LANGFUSE_KEPT=<count>:<digest>` (`none` for a site that keeps none), and nothing is
+    deleted unless the list in the database is that one. `permitnav traces status` prints the
+    list's own count and digest and "KEPT LIST OK", "DIFFERS" or "NOT CONFIRMED". After a
+    restore, or on any "DIFFERS": do not change the setting to match. Put the list right from
+    the copy of the ids kept outside the server:
+    `sudo $C exec api permitnav traces keep --why "<reason>" <id> <id> ...`, until status
+    says OK. Emptying `judge_shadow` (`permitnav shadow clear`) does not touch the list. A
+    later shadow round's records are NOT kept by themselves: they go at 21 days like any
+    other, so finish its review before then or add them with `traces keep` and set the new
+    `LANGFUSE_KEPT` that it prints.
   - Only `PERMITNAV_ENV=production` deletes. On a developer's machine the command refuses
     anything but `--dry-run`.
 - **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):

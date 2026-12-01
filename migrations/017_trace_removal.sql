@@ -4,9 +4,10 @@
 -- 1. The records that are never deleted. A list of its own, written to deliberately: it
 -- is not "whatever is in judge_shadow", because that table is emptied when its review is
 -- over (`permitnav shadow clear`) and would then say that nothing is kept. Filled here,
--- once, with the shadow-judge comparison's records as they stand. While this list is
--- empty nothing is deleted at Langfuse at all, unless the operator has said in so many
--- words that nothing is kept (LANGFUSE_NOTHING_KEPT=1).
+-- once, with the shadow-judge comparison's records as they stand. Nothing is deleted at
+-- Langfuse unless this list is the very one the site says it keeps (LANGFUSE_KEPT: how
+-- many, and a digest of their ids), so a database that holds another list, or none, or
+-- only part of it, deletes nothing.
 CREATE TABLE trace_kept (
   trace_id  text        PRIMARY KEY,
   why       text        NOT NULL,
@@ -27,11 +28,10 @@ CREATE TABLE trace_removal (
   requested_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- 3. The records of a conversation's questions that left no stored answer (declined,
--- failed, not saved): noted when the question is asked, so that they can be found when
--- the conversation is deleted. No reference to `conversation`: a first question that
--- fails is asked before its conversation exists. Rows are dropped once their record is
--- too old to exist (permitnav.retention.sweep).
+-- 3. The records of a stored conversation's questions, whatever came of them (declined,
+-- failed, not saved: then no stored answer names the record): noted when the question is
+-- asked, so that they can be found when the conversation is deleted. Rows are dropped
+-- once their record is too old to exist (permitnav.retention.sweep).
 CREATE TABLE conversation_trace (
   trace_id         text        PRIMARY KEY,
   conversation_id  uuid        NOT NULL,

@@ -240,7 +240,9 @@ export function Privacy({ told }: { told: Told }) {
             token, which is recorded in full. Langfuse does not remove these records by itself, so we delete them: every
             night, those of this site that are more than 21 days old, so a record is normally gone within 22 days.{" "}
             {kept &&
-              "When you delete a conversation or your account, we ask Langfuse within about ten minutes to delete the records of the questions asked in it, and try again every ten minutes if Langfuse cannot be reached. Langfuse then carries that out, usually within a quarter of an hour. "}
+              "When you delete a conversation, or your account with the conversations in it, we ask Langfuse within about ten minutes to delete the records of the questions asked in those conversations, and try again every ten minutes if Langfuse cannot be reached. Langfuse then carries that out, usually within a quarter of an hour. The record of a question that never became part of a saved conversation (for example a first question that failed or was declined) is not found this way and is deleted by age. "}
+            Whether Langfuse keeps the made-up label itself (a random-looking name) once the records under it are
+            deleted, we cannot check, and it offers no way to delete it.{" "}
             Not deleted: the records of one test of the automatic check, made in November 2026 from the operator's
             own questions, and records made on the operator's own computer while developing and testing, which hold
             no question asked on this site.

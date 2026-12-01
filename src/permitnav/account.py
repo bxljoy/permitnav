@@ -341,6 +341,17 @@ class Account:
                 "created_at": made,
                 "last_used_at": updated,
                 "messages": self._messages(conn, conversation_id),
+                # Questions asked in it that left no stored answer (declined, failed):
+                # the identifiers of their technical records, kept until those are deleted.
+                "technical_records_of_questions_without_a_stored_answer": [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT t.trace_id FROM conversation_trace t WHERE t.conversation_id = %s"
+                        " AND NOT EXISTS (SELECT 1 FROM message m WHERE m.trace_id = t.trace_id)"
+                        " ORDER BY t.created_at",
+                        (conversation_id,),
+                    ).fetchall()
+                ],
             }
             yield ("," if index else "") + "\n" + _json(one)
         yield "\n ]\n}\n"

@@ -532,18 +532,31 @@ class Conversations:
             )
 
     def traced(self, conversation_id: uuid.UUID, trace_id: str | None) -> None:
-        """Note that this technical record is of a question asked in this conversation,
-        whatever comes of the question (declined, failed, not saved: then no stored answer
-        names it). When the conversation is deleted, the record is found by this and
-        deleted too (migration 017, permitnav.retention)."""
+        """Note that this technical record is of a question asked in this stored
+        conversation, whatever comes of the question (declined, failed, not saved: then no
+        stored answer names it). When the conversation is deleted, the record is found by
+        this and deleted too (migration 017, permitnav.retention). If the conversation was
+        deleted between the question's arrival and now, the record goes on the list of
+        records to delete at once: nothing would find it later."""
         if not trace_id:
             return
         with self._connect() as conn, conn.transaction():
-            conn.execute(
-                "INSERT INTO conversation_trace (trace_id, conversation_id) VALUES (%s, %s)"
+            noted = conn.execute(
+                "INSERT INTO conversation_trace (trace_id, conversation_id)"
+                " SELECT %s, id FROM conversation WHERE id = %s FOR KEY SHARE"
                 " ON CONFLICT DO NOTHING",
                 (trace_id, conversation_id),
             )
+            if noted.rowcount:
+                return
+            there = conn.execute(
+                "SELECT 1 FROM conversation WHERE id = %s", (conversation_id,)
+            ).fetchone()
+            if there is None:
+                conn.execute(
+                    "INSERT INTO trace_removal (trace_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (trace_id,),
+                )
 
     def scorable(self, user_id: uuid.UUID, message_id: uuid.UUID) -> bool:
         """Whether a click on this stored answer may still be put on its technical record:

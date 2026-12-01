@@ -60,8 +60,7 @@ from permitnav.feedback import (
 )
 from permitnav.quota import Quota
 from permitnav.retention import Retention, RetentionError
-from permitnav.retention import from_environment as retention_from_environment
-from permitnav.retention import production as retention_production
+from permitnav.retention import for_service as retention_for_service
 from permitnav.retention import sweep as retention_sweep
 from permitnav.review import Review
 
@@ -492,8 +491,8 @@ def create_app(
         raise RuntimeError("conversations are kept for accounts: there are none")
     if ours and auth is not None and ledger is None:
         ledger = ledgers.from_environment(auth.accounts.connect)
-    if ours and auth is not None and keeper is None and retention_production():
-        keeper = retention_from_environment(auth.accounts.connect)
+    if ours and auth is not None and keeper is None:
+        keeper = retention_for_service(auth.accounts.connect)
     if auth is not None and ledger is not None:
         # Closed until the list has been applied, from the first moment: an app whose
         # start-up never ran (mounted inside another, or under a server that skips it)
@@ -655,8 +654,17 @@ def create_app(
                 log.error("records of deleted questions not removed at Langfuse yet: %s", said)
         try:
             with auth.accounts.connect() as conn:
+                unasked = retention_sweep(conn)
+            if unasked:
+                log.error(
+                    "%d records of deleted questions left the list unasked for after five weeks",
+                    unasked,
+                )
+        except Exception as error:
+            log.error("old notes of records not removed: %s", type(error).__name__)
+        try:
+            with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
-                retention_sweep(conn)
             Review(auth.accounts.connect).sweep()  # records of readings: a year
         except Exception as error:
             log.error("old usage or old records not removed: %s", type(error).__name__)
@@ -1144,9 +1152,11 @@ def create_app(
             if top is not None:
                 tracing.label(top)
                 tracing.text(top, input=request.question)
-            if thread is not None and store is not None:
-                # Whatever comes of the question, its record carries the conversation's
-                # label: noted, so that it is deleted when the conversation is.
+            if thread is not None and not thread.new and store is not None:
+                # Whatever comes of the question, its record carries the stored
+                # conversation's label: noted, so that it is deleted when the conversation
+                # is. (A first question's label is made from an id that exists nowhere
+                # unless its answer is stored, and then the answer names the record.)
                 try:
                     store.traced(thread.id, tracing.trace_id(current))
                 except Exception as error:

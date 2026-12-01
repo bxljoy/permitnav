@@ -1492,10 +1492,33 @@ def cmd_traces(args: argparse.Namespace) -> int:
     what was deleted here. The records on the kept list are never deleted. Run every
     night by the refresh; --dry-run says what it would do. Only the production site
     deletes; anywhere else only a dry run is made.
-    `status`: how many records wait to be removed, and which are kept."""
+    `status`: how many records wait to be removed, and which are kept.
+    `keep <trace id>... --why <reason>`: add records to the list of those never deleted
+    (after which LANGFUSE_KEPT must be set to what `status` prints)."""
+    import re
+
     from permitnav import retention
 
     keeper = retention.from_environment()
+    if args.action == "keep":
+        ids = [one.strip().lower() for one in args.ids or []]
+        if not ids or not args.why or not all(re.fullmatch(r"[0-9a-f]{32}", one) for one in ids):
+            print("failed: keep takes trace ids (32 hex characters each) and --why <reason>")
+            return 1
+        try:
+            with db.connect() as conn, conn.transaction():
+                for one in ids:
+                    conn.execute(
+                        "INSERT INTO trace_kept (trace_id, why) VALUES (%s, %s)"
+                        " ON CONFLICT DO NOTHING",
+                        (one, args.why),
+                    )
+                now = [row[0] for row in conn.execute("SELECT trace_id FROM trace_kept").fetchall()]
+        except Exception as error:
+            print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
+            return 1
+        print(f"{len(now)} records are on the kept list; set LANGFUSE_KEPT={retention.pin(now)}")
+        return 0
     if args.action == "status":
         try:
             with db.connect() as conn:
@@ -1505,6 +1528,7 @@ def cmd_traces(args: argparse.Namespace) -> int:
                 kept = conn.execute(
                     "SELECT why, count(*) FROM trace_kept GROUP BY why ORDER BY why"
                 ).fetchall()
+                listed = [row[0] for row in conn.execute("SELECT trace_id FROM trace_kept")]
         except Exception as error:
             print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
             return 1
@@ -1515,10 +1539,20 @@ def cmd_traces(args: argparse.Namespace) -> int:
         for why, n in kept:
             print(f"{n} records are kept and never removed: {why}")
         if not kept:
+            print("no record is on the kept list")
+        said = os.environ.get("LANGFUSE_KEPT", "").strip()
+        if not said:
             print(
-                "no record is kept: nothing is deleted on that footing, unless"
-                " LANGFUSE_NOTHING_KEPT=1 says that this site keeps none"
+                f"KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                f" (LANGFUSE_KEPT); nothing is deleted. The list here is {retention.pin(listed)}"
             )
+        elif said != retention.pin(listed):
+            print(
+                f"KEPT LIST DIFFERS: the list here ({retention.pin(listed)}) is not the one"
+                " this site says it keeps (LANGFUSE_KEPT); nothing is deleted"
+            )
+        else:
+            print(f"KEPT LIST OK: it is the one this site says it keeps ({said.split(':')[0]})")
         if keeper is None:
             print("no Langfuse project is set here: nothing is removed from here")
         return 0
@@ -2822,7 +2856,9 @@ def main(argv: list[str] | None = None) -> int:
     tr = sub.add_parser(
         "traces", help="Langfuse's records: remove the old ones and those of deleted answers"
     )
-    tr.add_argument("action", choices=["prune", "status"])
+    tr.add_argument("action", choices=["prune", "status", "keep"])
+    tr.add_argument("ids", nargs="*", help="keep: the trace ids to add to the kept list")
+    tr.add_argument("--why", help="keep: why these records are kept for ever")
     tr.add_argument("--days", type=int, help="prune: older than this many days (21)")
     tr.add_argument("--dry-run", action="store_true", help="prune: say what would be deleted")
     tr.add_argument("--yes", action="store_true", help="prune: --days below 21 is meant")
