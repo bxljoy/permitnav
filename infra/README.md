@@ -236,7 +236,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   the judge did not judge has no `faithful` score at all (`judge_status` and the `judge`
   count say why). Two settings
   in `.env`, both off unless set, applied with `sudo $C up -d`:
-  - `MAINTAINER_TOKEN`: sign in to the site with this token instead of `API_TOKEN` and your
+  - `MAINTAINER_TOKEN` (off on this site since 2026-12-01, commented out in `.env`: no question
+    text goes to Langfuse; see `docs/DESIGN.md`, "The maintainer's token"). Where it is set:
+    sign in to the site with this token instead of `API_TOKEN` and your
     questions are traced with their text (Langfuse: user "maintainer"). Nobody else's are.
     Keep it to yourself: whoever holds it has their questions recorded. Before other people
     get access, remember that these traces are your own data only as long as only you use it.
