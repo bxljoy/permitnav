@@ -31,6 +31,11 @@ const EXAMPLES = [
 // What PermitNav is, in a headline and one sentence: said on the way in and again on the
 // empty page, in the same words.
 const HEADLINE = "Ask about Swedish work and residence permits";
+// The way in says it for a visitor who does not know PermitNav yet.
+const WELCOME_HEADLINE = "Swedish immigration answers, backed by sources.";
+const WELCOME_ABOUT = "Ask about Swedish work and residence permits in English or Swedish.";
+// Left out on a phone, where the points under the sign-in say the same.
+const WELCOME_MORE = "See the laws, court rulings and Migrationsverket guidance behind the answers, including the rules that applied on a date you choose.";
 const ABOUT = "In English or Swedish. Answers cite the law and Migrationsverket's pages, as they apply on the date you choose.";
 
 const SITUATION_LABEL: Record<string, string> = {
@@ -193,6 +198,7 @@ export function SignInScreen({ config, message, sent = null }: { config: AuthCon
   const [sentTo, setSentTo] = useState<string | null>(sent); // `sent`: where the page starts (previews, tests)
   // Said only when the server says which: a first sign-in makes an account, or it does not.
   const registration = config.registration;
+  const daily = config.daily_questions; // the limit the server enforces, as it says
   const operator = config.operator?.name;
 
   async function submit(event: FormEvent) {
@@ -216,44 +222,83 @@ export function SignInScreen({ config, message, sent = null }: { config: AuthCon
       <div className="welcome-grid">
         <header className="welcome-head">
           <p className="wordmark">PermitNav</p>
-          <h1>{HEADLINE}</h1>
-          <p className="lede">{ABOUT}</p>
+          <h1>{WELCOME_HEADLINE}</h1>
+          <p className="lede">
+            {WELCOME_ABOUT} <span className="lede-more">{WELCOME_MORE}</span>
+          </p>
         </header>
 
         <section className="gate-card welcome-card" aria-labelledby="sign-in-title">
           <div className="card-head">
-            <h2 id="sign-in-title">Sign in</h2>
-            {registration === "open" && <p className="muted">New here? Signing in for the first time creates your account.</p>}
-            {registration === "closed" && <p className="muted">Registration is not open yet; only invited addresses can sign in.</p>}
+            <h2 id="sign-in-title">{registration === "closed" ? "Sign in" : "Sign in or create an account"}</h2>
+            {registration === "closed" ? (
+              <p className="muted">Registration is not open yet; only invited addresses can sign in.</p>
+            ) : (
+              <p className="card-meta">
+                {["Free to use", daily ? `Up to ${daily} questions a day` : null, "No password needed"]
+                  .filter(Boolean)
+                  .map((said, at) => (
+                    <span key={said}>
+                      {at > 0 && <span aria-hidden="true"> · </span>}
+                      <span className="nowrap">{said}</span>
+                    </span>
+                  ))}
+              </p>
+            )}
           </div>
           {sentTo ? (
             <div className="sent" role="status">
               <p>
-                <strong>Check your email.</strong> If <span className="address">{sentTo}</span> can sign in, a link is on its way. Open it in this browser.
+                <strong>Check your inbox.</strong> If <span className="address">{sentTo}</span> can sign in, we have sent it a link.
               </p>
-              <p className="muted">Nothing after a few minutes? Look in the spam folder, or ask again.</p>
+              <p>Open the link in this browser, the one you are using now.</p>
+              <p className="muted">Not there after a few minutes? Check your spam folder, or ask again.</p>
               <button type="button" className="quiet" onClick={() => setSentTo(null)}>
                 Use another address
               </button>
             </div>
           ) : (
-            <form className="sign-in" onSubmit={submit}>
-              <label htmlFor="email">Email address</label>
-              <input id="email" type="email" autoComplete="email" inputMode="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
-              {error && <p className="error" role="alert">{error}</p>}
-              {/* Not greyed out while the box is empty: the browser asks for the address. */}
-              <button type="submit" className="primary" disabled={busy}>
-                {busy ? "Sending…" : "Send me a sign-in link"}
-              </button>
-              <p className="muted">No password: we email you a link that signs you in.</p>
-            </form>
-          )}
-          {config.google && !sentTo && (
             <>
-              <p className="or" aria-hidden="true">or</p>
-              <a className="google" href="/auth/google/start">
-                Continue with Google
-              </a>
+              {config.google && (
+                <>
+                  <a className="google" href="/auth/google/start">
+                    Continue with Google
+                  </a>
+                  <p className="or" aria-hidden="true">
+                    or continue with email
+                  </p>
+                </>
+              )}
+              <form className="sign-in" onSubmit={submit}>
+                <label htmlFor="email">Email address</label>
+                <input
+                  id="email"
+                  type="email"
+                  autoComplete="email"
+                  inputMode="email"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  enterKeyHint="send"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? "email-error" : "email-note"}
+                  required
+                />
+                {error && (
+                  <p className="error" id="email-error" role="alert">
+                    {error}
+                  </p>
+                )}
+                {/* Not greyed out while the box is empty: the browser asks for the address. */}
+                <button type="submit" className="primary" disabled={busy} aria-busy={busy}>
+                  {busy ? "Sending…" : "Send me a sign-in link"}
+                </button>
+                <p className="muted" id="email-note">
+                  We email you a link that signs you in.
+                </p>
+              </form>
             </>
           )}
           <p className="muted small card-foot">
@@ -266,13 +311,13 @@ export function SignInScreen({ config, message, sent = null }: { config: AuthCon
         <section className="welcome-more" aria-label="What PermitNav does">
           <ul className="points">
             <li>
-              <strong>Sources you can read.</strong> Answers name the passages of law, the court rulings and the Migrationsverket pages they rest on, and you can open each one.
+              <strong>Cited legal sources<span className="sr-only">.</span></strong> Open the laws, court decisions and Migrationsverket guidance behind the answers.
             </li>
             <li>
-              <strong>The rules on the date that matters.</strong> Ask about the rules as they apply today, or on another date you choose.
+              <strong>Rules for the date you choose<span className="sr-only">.</span></strong> Check the rules that apply today, or those that applied on a specific date.
             </li>
             <li>
-              <strong>Clear about its limits.</strong> When PermitNav cannot confirm an answer from the sources it found, the answer says so.
+              <strong>Clear when the answer is uncertain<span className="sr-only">.</span></strong> When PermitNav cannot confirm a definite answer from its sources, it tells you.
             </li>
           </ul>
           <div className="asked">

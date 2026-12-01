@@ -331,6 +331,7 @@ export interface AuthConfig {
   conversations?: boolean; // a signed-in person's conversations are kept on the server
   deletions_replayed?: boolean; // deletions are listed outside the database and applied again after a restore
   tokens?: boolean; // beside accounts, a request may also come in with an access token
+  daily_questions?: number; // questions one account may ask in a Stockholm day, where there is a limit
   maintainer_token?: boolean; // ... and the maintainer's own token is one (its questions are recorded in full)
 }
 

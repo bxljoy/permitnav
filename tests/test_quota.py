@@ -366,3 +366,12 @@ def test_without_a_limit_given_an_app_built_for_a_test_has_none(corpus: str) -> 
 def test_the_page_knows_the_limits_words() -> None:
     page = (Path(__file__).parents[1] / "web" / "src" / "api.ts").read_text(encoding="utf-8")
     assert f'"{USER_DAILY_LIMIT}"' in page and f'"{TOO_FAST}"' in page
+
+
+def test_the_page_is_told_the_daily_limit_the_service_enforces(corpus: str) -> None:
+    """The sign-in page says how many questions a day: the number the quota counts against,
+    not a copy of it in the page."""
+    with limited(corpus, daily=7).browser() as visitor:
+        assert visitor.get("/auth/config").json()["daily_questions"] == 7
+    with Site(corpus).browser() as visitor:  # no limit per person: no number is said
+        assert "daily_questions" not in visitor.get("/auth/config").json()
