@@ -1407,30 +1407,32 @@ def create_app(
         # engines and link previews are given depends on it (permitnav.site).
         origin = auth.identity.public_url if auth is not None else None
         fresh = {"Cache-Control": "no-cache"}
+        # The public pages and files answer HEAD as well as GET: link-preview and monitoring
+        # tools ask with it, and take a 405 for a broken link.
 
-        @app.get("/", include_in_schema=False)
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
         def page() -> HTMLResponse:
             return HTMLResponse(site.page(index, "/", origin), headers=fresh)
 
-        @app.get("/privacy", include_in_schema=False)
+        @app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
         def privacy_page() -> HTMLResponse:
             """The privacy notice and terms: the same page, which shows the notice at this
             address. Open to everyone, signed in or not."""
             return HTMLResponse(site.page(index, "/privacy", origin), headers=fresh)
 
-        @app.get("/account", include_in_schema=False)
+        @app.api_route("/account", methods=["GET", "HEAD"], include_in_schema=False)
         def account_page() -> HTMLResponse:
             """A person's own account (a copy of their data, deleting it): the same page,
             which asks the server who is signed in before it shows anything."""
             return HTMLResponse(site.page(index, "/account", origin), headers=fresh)
 
-        @app.get("/robots.txt", include_in_schema=False)
+        @app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
         def robots() -> PlainTextResponse:
             return PlainTextResponse(site.robots(origin))
 
         if origin is not None:
 
-            @app.get("/sitemap.xml", include_in_schema=False)
+            @app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
             def sitemap() -> Response:
                 return Response(site.sitemap(origin), media_type="application/xml")
 
@@ -1439,14 +1441,14 @@ def create_app(
         icon = os.path.join(web_dir, "favicon.svg")
         if os.path.isfile(icon):
 
-            @app.get("/favicon.svg", include_in_schema=False)
+            @app.api_route("/favicon.svg", methods=["GET", "HEAD"], include_in_schema=False)
             def favicon() -> FileResponse:
                 return FileResponse(icon)
 
         picture = os.path.join(web_dir, "og.png")
         if os.path.isfile(picture):
 
-            @app.get("/og.png", include_in_schema=False)
+            @app.api_route("/og.png", methods=["GET", "HEAD"], include_in_schema=False)
             def preview_picture() -> FileResponse:
                 return FileResponse(picture, media_type="image/png")
 
