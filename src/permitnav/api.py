@@ -1,9 +1,11 @@
 """HTTP API (phase 3): `POST /ask` and `GET /health`.
 
 Run with `uvicorn permitnav.api:app` (the `api` extra). Every request except `/health`
-needs `Authorization: Bearer <API_TOKEN>`: until the public beta (phase 7) the service is for
-its author only, so other people's questions never reach the development LLM route (D15).
-Without API_TOKEN the app refuses to start, unless PERMITNAV_ALLOW_NO_AUTH=1 (local only).
+needs a way in. With accounts on (AUTH_ENABLED), that is a signed-in session; API_TOKEN is
+then not needed, and where it is not set no other way in exists (where it is set, a request
+sent with it is let in too, without the per-person limits: the operator's choice, said in the
+log at every start). Without accounts, it is `Authorization: Bearer <API_TOKEN>`, and without
+API_TOKEN the app refuses to start, unless PERMITNAV_ALLOW_NO_AUTH=1 (local only).
 
 MAINTAINER_TOKEN, when set, is a second token that is accepted everywhere API_TOKEN is. A
 question sent with it is the maintainer's own: its trace records the texts and is labelled
@@ -477,7 +479,12 @@ def create_app(
     the environment it is from the environment too (DELETION_LEDGER). `keeper`: removes
     Langfuse's records of what was deleted here (permitnav.retention); likewise from the
     environment (the Langfuse keys) when accounts are, and on the production site only."""
-    state: dict[str, Any] = {"service": service, "token": token, "maintainer": maintainer_token}
+    # An empty token is no token, as in the environment: never one that an empty header matches.
+    state: dict[str, Any] = {
+        "service": service,
+        "token": (token or "").strip() or None,
+        "maintainer": (maintainer_token or "").strip() or None,
+    }
     ours = auth is None  # accounts as this deployment's environment sets them up
     if auth is None:
         auth = auth_from_environment()
@@ -673,8 +680,17 @@ def create_app(
     async def lifespan(_: FastAPI):
         if state["token"] is None:
             state["token"] = os.environ.get("API_TOKEN", "").strip() or None
-        if state["token"] is None and os.environ.get("PERMITNAV_ALLOW_NO_AUTH") != "1":
+        if (
+            state["token"] is None
+            and auth is None
+            and os.environ.get("PERMITNAV_ALLOW_NO_AUTH") != "1"
+        ):
             raise RuntimeError("API_TOKEN is not set (PERMITNAV_ALLOW_NO_AUTH=1 for local use)")
+        if state["token"] is not None and auth is not None:
+            log.warning(
+                "API_TOKEN is set beside accounts: a request sent with it is let in without an"
+                " account and without the per-person limits"
+            )
         if state["maintainer"] is None:
             state["maintainer"] = os.environ.get("MAINTAINER_TOKEN", "").strip() or None
         if state["maintainer"] is not None:
@@ -763,8 +779,12 @@ def create_app(
 
     def authorised(http: Request, authorization: Annotated[str | None, Header()] = None) -> bool:
         """Lets the request through, and says whether it is the maintainer's own (sent with
-        MAINTAINER_TOKEN, or from a signed-in account with the maintainer's role). Without
-        tokens (local use, allowed at startup) nobody is.
+        MAINTAINER_TOKEN, or from a signed-in account with the maintainer's role).
+
+        With accounts on, a request is let through for a signed-in person, or with a token
+        the server has (where one is set); anything else is refused, also where no token is
+        set at all. Without accounts and without tokens (local use, allowed at startup only
+        with PERMITNAV_ALLOW_NO_AUTH=1), every request is let through.
 
         With accounts on, a request without a token is let through for a signed-in person:
         the session cookie says who. A cookie is sent by the browser whichever page asked,
@@ -785,9 +805,11 @@ def create_app(
         )
         expected = state["token"]
         is_user = expected is not None and hmac.compare_digest(given.encode(), expected.encode())
-        if expected is not None and not (is_user or is_maintainer):
-            raise HTTPException(status_code=401, detail="missing or wrong token")
-        return is_maintainer
+        if is_user or is_maintainer:
+            return is_maintainer
+        if auth is None and expected is None:
+            return False  # no accounts and no token: local use, allowed at startup
+        raise HTTPException(status_code=401, detail="missing or wrong token")
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -1365,6 +1387,8 @@ def create_app(
         conversations=store is not None,
         # Claimed only for a list kept where the database's disk and backups do not reach.
         ledger=ledger is not None and ledger.external,
+        tokens=lambda: state["token"] is not None or state["maintainer"] is not None,
+        maintainer_token=lambda: state["maintainer"] is not None,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so

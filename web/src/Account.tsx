@@ -230,8 +230,7 @@ export function Account({ who, doing, deleted = false, reports = false, onDelete
           </p>
         ) : who === "signed-out" ? (
           <p>
-            You are not signed in. <a href="/">Sign in</a> to see your account. With an access token there is no
-            account: nothing you type is kept on the server.
+            You are not signed in. <a href="/">Sign in</a> to see your account.
           </p>
         ) : (
           <>

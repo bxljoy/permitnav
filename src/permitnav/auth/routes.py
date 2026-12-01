@@ -249,10 +249,14 @@ def add_routes(
     index: str | None = None,
     conversations: bool = False,
     ledger: bool = False,
+    tokens: Callable[[], bool] = lambda: False,
+    maintainer_token: Callable[[], bool] = lambda: False,
 ) -> None:
     """`/auth/config` always (the page asks it what to show); the rest only with accounts.
     `conversations`: a signed-in person's conversations are kept on the server, which the
-    page must know before it shows or keeps one."""
+    page must know before it shows or keeps one. `tokens`: whether a request may also come
+    in with an access token beside accounts (asked at each request: the tokens are read
+    when the service starts), which the notice must know before it speaks of tokens."""
 
     @app.get("/auth/config")
     def config() -> dict[str, Any]:
@@ -268,6 +272,10 @@ def add_routes(
             # Said only where it is so: deletions are also listed outside the database
             # and applied again after a restore (the notice words its backups by this).
             **({"deletions_replayed": True} if ledger else {}),
+            # Said only where it is so: a token is a way in beside accounts.
+            **({"tokens": True} if tokens() else {}),
+            # And whether the maintainer's own token is one: its questions are recorded in full.
+            **({"maintainer_token": True} if maintainer_token() else {}),
             **about,
         }
 

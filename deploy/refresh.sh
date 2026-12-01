@@ -46,7 +46,7 @@ capped=$({ grep '^SPEND CAP REACHED' "$log" || true; } | paste -sd';' -)
 if [ "$spend_status" -ne 0 ]; then
   report ERROR "refresh spend check failed to run (exit $spend_status)"; tail -20 "$log"
 elif [ -n "$capped" ]; then
-  if gcloud logging write permitnav-refresh "refresh: $capped. If this was not you, replace API_TOKEN (infra/README.md)" --severity=ERROR --quiet; then
+  if gcloud logging write permitnav-refresh "refresh: $capped. If this was not you, look at who asked (an account, or a token where one is set; infra/README.md)" --severity=ERROR --quiet; then
     echo "refresh: $capped"
     "${C[@]}" run --rm -T api permitnav spend --mark-reported > /dev/null 2>&1 \
       || report ERROR "refresh spend check: could not remember the reported days"

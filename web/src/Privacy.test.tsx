@@ -6,7 +6,8 @@ import type { Operator } from "./api";
 import { Privacy, SOURCE_URL, UPDATED, type Told } from "./Privacy";
 
 const page = (told: Told) => renderToStaticMarkup(<Privacy told={told} />);
-const by = (operator: Operator | null, conversations = true): Told => ({ operator, conversations });
+// A server that, unless a test says otherwise, also lets people in with an access token.
+const by = (operator: Operator | null, conversations = true, tokens = true): Told => ({ operator, conversations, tokens, maintainerToken: tokens });
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
 
 describe("the privacy notice", () => {
@@ -226,6 +227,25 @@ describe("the privacy notice", () => {
       expect(unknown).not.toContain("is not in use on this server");
       expect(unknown).not.toContain("written to a list kept outside the database");
     }
+  });
+
+  it("speaks of access tokens only where the server lets people in with one", () => {
+    const accountsOnly = text(page(by({ name: "Example AB" }, true, false)));
+    expect(accountsOnly.toLowerCase()).not.toContain("access token");
+    expect(accountsOnly).not.toContain("maintainer account or token");
+    expect(accountsOnly).toContain("the one exception is what the operator asks from their own maintainer account, which is recorded in full");
+    expect(accountsOnly).toContain("With an account, your conversations are saved on our server in Sweden until you delete them.");
+    expect(accountsOnly).toContain("In your browser's storage the page keeps: the conversation when it is not saved to an account");
+    const withTokens = text(page(by({ name: "Example AB" }, true, true)));
+    expect(withTokens).toContain("Without an account (with an access token), our server keeps nothing you type");
+    expect(withTokens).toContain("What we keep when you use an access token");
+    expect(withTokens).toContain("an access token if you use one;");
+    // A token beside accounts that is not the maintainer's: nothing of it is recorded in full.
+    const plainToken = text(page({ operator: null, conversations: true, tokens: true, maintainerToken: false }));
+    expect(plainToken).toContain("What we keep when you use an access token");
+    expect(plainToken).not.toContain("maintainer account or token");
+    // Not known yet: described as it does, the case that tells a person more.
+    expect(text(page("loading"))).toContain("What we keep when you use an access token");
   });
 
   it("says nothing is kept on the server where the server keeps no conversations", () => {

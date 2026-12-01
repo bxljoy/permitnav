@@ -896,3 +896,85 @@ def test_without_the_store_a_signed_in_person_is_as_before(corpus: str) -> None:
     assert count(corpus, "conversation") == 0
     with pytest.raises(RuntimeError, match="there are none"):
         create_app(FakeService(), token=TOKEN, store=Conversations(corpus))
+
+
+# Routes a visitor who is not signed in may use on a site with accounts and no token.
+OPEN_TO_ANYONE = {
+    "/health",
+    "/auth/config",
+    "/auth/email/start",
+    "/auth/email/finish",
+    "/auth/email/finish:GET",
+    "/auth/logout",
+    "/auth/google/start",
+    "/auth/google/callback",
+    "/openapi.json",
+    "/docs",
+    "/docs/oauth2-redirect",
+    "/redoc",
+    "/",
+    "/privacy",
+    "/account",
+}
+
+
+def test_with_accounts_and_no_token_only_a_signed_in_person_gets_in(
+    corpus: str, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """The site's way in is an account. Without API_TOKEN the service starts, refuses on every
+    route anyone who is not signed in (whatever token they send), and serves who is."""
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("PERMITNAV_ALLOW_NO_AUTH", raising=False)
+    site = Site(corpus)
+    site.app = create_app(site.service, token=None, auth=site.auth, store=site.store)
+    from fastapi.routing import APIRoute
+
+    with site.browser() as visitor:
+        assert visitor.get("/health").status_code == 200
+        walked = 0
+        for route in site.app.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            for method in (route.methods or set()) - {"HEAD", "OPTIONS"}:
+                name = route.path if method == "POST" else f"{route.path}:{method}"
+                if route.path in OPEN_TO_ANYONE or name in OPEN_TO_ANYONE or "{" in route.path:
+                    continue
+                for headers in (
+                    {},
+                    {"Authorization": "Bearer guessed"},
+                    {"Authorization": "Bearer "},
+                ):
+                    reply = visitor.request(method, route.path, json={}, headers=headers)
+                    assert reply.status_code == 401, (
+                        method,
+                        route.path,
+                        headers,
+                        reply.status_code,
+                    )
+                walked += 1
+        assert walked >= 10  # /ask, /ask/stream, /rating, /source, /conversations, /account/...
+    assert "API_TOKEN is set beside accounts" not in caplog.text
+    with site.browser() as visitor:  # the notice is told that no token is a way in here
+        said = visitor.get("/auth/config").json()
+        assert "tokens" not in said and "maintainer_token" not in said
+    # An empty token given in code is no token: an empty header does not match it.
+    site.app = create_app(
+        site.service, token="", maintainer_token=" ", auth=site.auth, store=site.store
+    )
+    with site.browser() as visitor:
+        for headers in ({}, {"Authorization": "Bearer "}, {"Authorization": "Bearer  "}):
+            ask = visitor.post("/ask", json={"question": QUESTION}, headers=headers)
+            assert ask.status_code == 401, headers
+    with site.browser(ANNA) as anna:
+        assert anna.get("/me").status_code == 200
+        asked = anna.post("/ask", json={"question": QUESTION})
+        assert asked.status_code == 200 and asked.json()["message_id"]
+
+
+def test_a_token_set_beside_accounts_is_said_at_every_start(corpus: str, caplog) -> None:
+    site = Site(corpus)  # built with a token, as the tests do
+    with site.browser() as visitor:
+        assert visitor.get("/health").status_code == 200
+        assert visitor.post("/ask", json={"question": QUESTION}, headers=AUTH).status_code == 200
+        assert visitor.get("/auth/config").json()["tokens"] is True
+    assert "API_TOKEN is set beside accounts" in caplog.text

@@ -90,7 +90,7 @@ describe("the account page", () => {
       }
     }
     expect(text(page("signed-out"))).toContain("You are not signed in");
-    expect(text(page("signed-out"))).toContain("With an access token there is no account");
+    expect(text(page("signed-out"))).not.toContain("With an access token there is no account");
     expect(text(page("failed"))).toContain("could not be loaded just now");
     // Not known yet is not "nobody": it does not say the person is signed out.
     expect(text(page("loading"))).not.toContain("not signed in");

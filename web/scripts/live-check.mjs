@@ -2,20 +2,39 @@
 // a person is shown, at desktop width and as a phone. Headless Chrome over the DevTools
 // protocol; no dependency beyond Node 22+ and a local Chrome.
 //
-//   PN_TOKEN=<access token> PN_OUT=<folder for screenshots> node web/scripts/live-check.mjs [question ...]
+//   PN_ADMIN_TOKEN=$(gcloud auth print-access-token) PN_PROJECT=<Google Cloud project> \
+//   PN_OUT=<folder for screenshots> node web/scripts/live-check.mjs [question ...]
+//
+// On a site with accounts it signs in as a throwaway account at an example.org address,
+// made for the run with the sign-in service's admin API (the link is never mailed) and
+// deleted again at the end, through the page's own "delete my account". On a site without
+// accounts, PN_TOKEN=<access token> instead.
 //
 // It asks real questions (a model call each) and they count in the site's statistics, so
 // run it after a change to the page, not on a schedule. It never saves a report or a rating.
-// The token is read from the environment and never printed. Screenshots hold the questions
-// asked and their answers: keep PN_OUT out of the repository.
+// Credentials are read from the environment and never printed. Screenshots hold the
+// questions asked and their answers: keep PN_OUT out of the repository.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 const TOKEN = process.env.PN_TOKEN, OUT = process.env.PN_OUT;
+const ADMIN = process.env.PN_ADMIN_TOKEN, PROJECT = process.env.PN_PROJECT;
+const EMAIL = `permitnav-live-check-${Math.random().toString(16).slice(2, 10)}@example.org`;
 const SITE = process.env.PN_SITE ?? "https://permitnav.pixel-evolve.com/";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-if (!TOKEN || !OUT) {
-  console.error("set PN_TOKEN (the access token) and PN_OUT (a folder for screenshots)");
+if (!OUT || !(TOKEN || (ADMIN && PROJECT))) {
+  console.error("set PN_OUT (a folder for screenshots), and PN_ADMIN_TOKEN with PN_PROJECT (a site with accounts) or PN_TOKEN (a site without)");
   process.exit(2);
+}
+/** A sign-in link for the throwaway address, made by the admin API and not mailed. */
+async function signInCode() {
+  const reply = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:sendOobCode`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ADMIN}`, "x-goog-user-project": PROJECT, "Content-Type": "application/json" },
+    body: JSON.stringify({ requestType: "EMAIL_SIGNIN", email: EMAIL, continueUrl: new URL("/auth/email/finish", SITE).href, canHandleCodeInApp: true, returnOobLink: true }),
+  });
+  const made = await reply.json();
+  if (!made.oobLink) throw new Error(`no sign-in link (HTTP ${reply.status})`);
+  return new URL(made.oobLink).searchParams.get("oobCode");
 }
 const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=9333", `--user-data-dir=${OUT}/profile`, "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,17 +61,40 @@ const results = []; const check = (name, ok, detail = "") => { results.push([nam
 await connect();
 await send("Page.enable"); await send("Runtime.enable");
 await send("Browser.grantPermissions", { origin: SITE, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
-// The token is put where the page keeps one, before the page loads: a browser that holds a
-// token goes straight in. It is never typed: with accounts on, the page has no token field,
-// and typing would put it into whatever has the focus (the email box).
-await send("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("permitnav.token", ${JSON.stringify(TOKEN)})` });
-await send("Page.navigate", { url: SITE });
-const signedIn = await until(`!!document.querySelector('.composer textarea')`, 20000);
+let signedIn, made = false; // made: the throwaway account exists and must be deleted
+/** The throwaway account goes again, with everything it asked; whatever else happened. */
+async function cleanUp() {
+  if (!made) return;
+  made = false;
+  const gone = await js(`fetch('/account/delete', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm: ${JSON.stringify(EMAIL)}})}).then(r => r.status)`).catch(() => null);
+  check("the throwaway account is deleted", gone === 200, `status ${gone}`);
+  if (gone !== 200) console.log(`FAIL the throwaway account ${EMAIL} was not deleted: delete it with \`permitnav users delete ${EMAIL}\``);
+}
+if (TOKEN) {
+  // A site without accounts: the token is put where the page keeps one, before the page
+  // loads, so the browser goes straight in. It is never typed into the page.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("permitnav.token", ${JSON.stringify(TOKEN)})` });
+  await send("Page.navigate", { url: SITE });
+  signedIn = await until(`!!document.querySelector('.composer textarea')`, 20000);
+} else {
+  // A site with accounts: the page's own sign-in, finished in this browser with the code.
+  await send("Page.navigate", { url: SITE });
+  await until(`!!document.querySelector('#email')`, 20000);
+  const code = await signInCode();
+  const status = await js(`fetch('/auth/email/finish', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code: ${JSON.stringify(code)}, email: ${JSON.stringify(EMAIL)}})}).then(r => r.status)`);
+  made = status === 200;
+  check("the throwaway account signs in", status === 200, `status ${status}`);
+  await send("Page.navigate", { url: SITE });
+  signedIn = await until(`!!document.querySelector('.composer textarea')`, 20000);
+}
 check("signed in", signedIn);
 if (!signedIn) {
   console.log("FAIL signed in: the token was not accepted, or the page did not load");
+  await cleanUp();
   process.exit(1);
 }
+process.on("uncaughtException", async (error) => { console.log(`FAIL ${error.message}`); await cleanUp(); process.exit(1); });
+process.on("unhandledRejection", async (error) => { console.log(`FAIL ${error}`); await cleanUp(); process.exit(1); });
 
 async function ask(q) {
   const before = await js(`document.querySelectorAll('article.answer').length`);
@@ -154,6 +196,7 @@ if (pick) {
   await js(`document.querySelector('.panel-back button').click()`);
   check("phone: 'Back to the answer' returns to the answer", await until(`!document.querySelector('.panel')`, 5000));
 }
+await cleanUp();
 for (const [name, ok, detail] of results) console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  — " + detail : ""}`);
 console.log(JSON.stringify(Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, { kind: v?.kind, conclusion: v?.conclusion, note: !!v?.note, chars: v?.chars }]))));
 ws.close(); chrome.kill();
