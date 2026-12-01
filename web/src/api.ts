@@ -112,8 +112,12 @@ export const SESSION = "";
 export function authorization(token: string): Record<string, string> {
   return token === SESSION ? {} : { Authorization: `Bearer ${token}` };
 }
+/** What a browser is told when the access token it holds is refused. */
+export const TOKEN_REFUSED = "The access token was not accepted. Enter it again.";
+/** The same, where the way back in is an account: there is nowhere to enter a token. */
+export const TOKEN_REFUSED_SIGN_IN = "The access token saved in this browser is no longer accepted. Sign in with your email address or Google.";
 function signedOutMessage(token: string): string {
-  return token === SESSION ? "You have been signed out. Sign in again." : "The access token was not accepted. Enter it again.";
+  return token === SESSION ? "You have been signed out. Sign in again." : TOKEN_REFUSED;
 }
 
 async function call<T>(

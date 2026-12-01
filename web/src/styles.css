@@ -57,13 +57,44 @@ button:disabled { cursor: default; opacity: 0.55; }
 .gate-card label { font-weight: 600; font-size: 0.9rem; margin-top: 0.5rem; }
 .gate-card input { font: inherit; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 .sign-in, .sent { display: grid; gap: 0.75rem; }
+
+/* The way in: what PermitNav is beside the sign-in card on a wide screen; on a narrow one
+   the name and the card first, the rest under them. */
+.welcome { min-height: 100%; display: grid; grid-template-rows: 1fr auto; gap: 1.25rem; padding: clamp(1.25rem, 3vw, 2.25rem) max(16px, env(safe-area-inset-right)) calc(1rem + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left)); }
+.welcome-grid { align-self: center; width: min(1040px, 100%); margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, 420px); grid-template-areas: "head card" "more card"; gap: 1.75rem clamp(2rem, 6vw, 5rem); align-items: start; }
+.welcome-head { grid-area: head; }
+.welcome-card { grid-area: card; align-self: center; width: 100%; box-shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 12px 32px rgb(16 24 40 / 0.07); }
+.welcome-more { grid-area: more; display: grid; gap: 1.25rem; }
+.wordmark { margin: 0 0 0.85rem; font: 600 1.2rem/1 var(--serif); color: var(--accent); letter-spacing: 0.01em; }
+.welcome-head h1 { margin: 0 0 0.75rem; font: 600 clamp(1.75rem, 3.6vw, 2.6rem)/1.15 var(--serif); text-wrap: balance; }
+.welcome-head .lede { color: var(--muted); font-size: 1.05rem; max-width: 34rem; }
+.card-head { display: grid; gap: 0.2rem; }
+.card-head h2 { margin: 0; font: 600 1.35rem/1.2 var(--serif); }
+.welcome-card input::placeholder { color: var(--muted); opacity: 1; }
+.welcome-card .card-foot { margin-top: 0.5rem; padding-top: 0.9rem; border-top: 1px solid var(--line); font-size: 0.85rem; }
+.points { list-style: none; margin: 0; padding: 0; max-width: 34rem; }
+.points li { padding: 0.55rem 0; border-top: 1px solid var(--line); }
+.points li:last-child { border-bottom: 1px solid var(--line); }
+.points strong { display: block; font-weight: 600; }
+.asked p { margin: 0 0 0.4rem; }
+.asked ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; max-width: 34rem; }
+.asked li { padding-left: 0.8rem; border-left: 3px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+.welcome-more .ai-notice { max-width: 34rem; }
+.welcome-foot { text-align: center; }
+@media (max-width: 859px) {
+  .welcome-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "card" "more"; width: min(480px, 100%); gap: 1.5rem; }
+  .welcome-card { box-shadow: none; }
+  .wordmark { margin-bottom: 0.9rem; }
+}
+@media (max-width: 480px) { .welcome-card { padding: 1.35rem 1.25rem; } }
+@media (prefers-color-scheme: dark) { .welcome-card { box-shadow: none; } }
 .sent p { margin: 0; }
 .address { overflow-wrap: anywhere; font-weight: 600; }
-.or { margin: 0; text-align: center; color: var(--muted); font-size: 0.85rem; }
+.or { margin: 0; display: flex; align-items: center; gap: 0.75rem; color: var(--muted); font-size: 0.85rem; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .google { display: block; text-align: center; text-decoration: none; font-weight: 600; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 1.2rem; }
 .google:hover { border-color: var(--accent); }
 .gate-card .primary, .google { min-height: 2.75rem; }
-.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; font: inherit; }
 
 /* App frame */
 .app { height: 100%; display: grid; grid-template-rows: auto 1fr auto; }
