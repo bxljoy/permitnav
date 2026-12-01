@@ -1127,7 +1127,8 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
             Report a problem
           </button>
         )}
-        {response.kind !== "failed" && (
+        {/* An answer that could not be saved to the account has nothing a click could be kept with. */}
+        {response.kind !== "failed" && !unsaved && (
           <span className="rate" role="group" aria-label="Was this answer helpful?">
             {rated ? (
               <span>{rated === "helpful" ? "Marked helpful." : "Marked not helpful."}{!kept && " Only your click was saved."}</span>

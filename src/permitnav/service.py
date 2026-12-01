@@ -186,9 +186,10 @@ class AnswerService:
         if self.online is not None:
             self.online.errored(trace_id)
 
-    def rate(self, trace_id: str | None, helpful: bool) -> bool:
-        """A person's click under an answer; whether it was counted."""
-        return self.online is not None and self.online.rated(trace_id, helpful)
+    def rate(self, trace_id: str | None, helpful: bool, count: bool = True) -> bool:
+        """A person's click under an answer; whether it was taken. `count=False`: a changed
+        click on an answer whose first click was counted (online.rated)."""
+        return self.online is not None and self.online.rated(trace_id, helpful, count)
 
     def keep_judgements(self, keep: Callable[..., None]) -> None:
         """Have each live judgement handed to `keep` (the conversation store)."""

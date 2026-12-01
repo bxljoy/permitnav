@@ -2426,3 +2426,23 @@ What this did not exercise in production, and rests on the tests: the service's 
 The maintainer's decision: the token was taken out of the server's settings (commented out in `.env`, with a copy of the file as it was; putting the line back and starting the api again restores it). Checked on the server: the old token is refused (401), the ordinary access token is accepted and answers `recorded: false`, and the running service has no such setting. So no question text can be sent to Langfuse from production now. The mechanism stays in the code, and the notice's sentence about it stays, as a statement of what would be recorded if the operator used it.
 
 **If a shadow round is wanted again:** not by putting the token back. PostgreSQL already holds, for a stored answer, the question, the answer, the sources exactly as the model and the judge were given them, and the live judge's words; what is missing is the shadow judge's own words (only counts are kept) and anything asked with a token (not stored at all). The change would be: shadow the stored answers of the maintainer's own account, keep the shadow judge's words with the answer so that they are deleted with it, and have the report read from the database (and the 33 from the copy). After that the full-text mode and the notice's exception can be removed.
+
+### A click on "Helpful?" belongs to one's own answer, once (2026-12-01)
+
+**The question left from before others had access.** When the click was built the maintainer was the site's only user: `POST /rating` took a trace id from the browser, counted every click in the day's counts and put a score on that trace. With accounts that is too loose in two ways: a signed-in person could put a score on any record whose id they had (ids are random and shown only to whoever asked, so this was hard, not impossible), and could move the day's helpful and not-helpful counts by sending the same click again and again.
+
+**The rule now** (`Conversations.rate`, the `/rating` route). From a signed-in person, where answers are kept, a click is on one of their own stored answers or it is nothing:
+- found by the answer's id, which must be an answer in a conversation of theirs; anything else (another's answer, no id, an answer since deleted) is not taken, and the page keeps its buttons;
+- put on that answer's own trace, read from the database; the trace id the browser sends is not used;
+- counted the first time only. The same click again does nothing. A change of mind replaces what is kept with the answer and the score at Langfuse, and is not counted again, so the day's counts are of first clicks;
+- two first clicks sent at once are one (the answer's row is held while it is read and written);
+- not put on a record old enough to have been deleted (as before; see "How long Langfuse keeps its records").
+
+Two things this rests on or gives up, said plainly. "That answer's own trace" is the server's own id only because the web server in front strips the `traceparent` header from what browsers send (`deploy/Caddyfile`) and the API is reachable through it alone; the API by itself would take a trace id from that header. And a first click whose count could not be written (the day's counts unreachable in the moment after the click itself was stored) is kept with the answer and shown, and is not counted or scored later unless the person changes their mind: a small loss in the counts, taken so that no click is ever counted twice.
+
+**The page** shows no "Helpful?" under an answer that could not be saved to the account, since there is nothing a click could be kept with.
+
+**What is unchanged.** A click sent with an access token is nobody's in particular and is counted as it comes, on the trace named: the token is the operator's own. The same where accounts are on and no conversations are kept (not this site): there is no stored answer to tie a click to.
+
+**The live judge, looked at again at the same time.** It checks every answer (`LIVE_JUDGE_SHARE=1`), which sends the question, the earlier questions, the answer and the passages to a second model. The notice has said so since it was written, naming the model. The maintainer confirmed on 2026-12-01 that every answer is to be checked.
+

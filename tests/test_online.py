@@ -136,6 +136,8 @@ def test_a_question_is_counted_and_scored_without_any_text(fresh_database_url: s
     live.answered(answer(language="match"), QUESTION, [], TRACE)
     assert live.rated(TRACE, False) is True
     assert live.rated(None, True) is True  # an answer without a trace: counted all the same
+    # A changed click on an answer already counted: its score is replaced, no count added.
+    assert live.rated(TRACE, True, count=False) is True
     finish(live)
     assert sent.scores == [  # quality signals only: the kind is a tag on the trace, not a score
         (TRACE, "output_valid", True),
@@ -144,6 +146,7 @@ def test_a_question_is_counted_and_scored_without_any_text(fresh_database_url: s
         (TRACE, "language_match", True),
         (TRACE, "helpful", False),
         (None, "helpful", True),
+        (TRACE, "helpful", True),
     ]
     counted = totals(fresh_database_url)
     assert counted["kind"] == {"answered": 1}

@@ -84,6 +84,18 @@ class Thread:
 
 
 @dataclass(frozen=True)
+class Click:
+    """What a click on "Helpful?" was to the stored answer it is on."""
+
+    first: bool  # the answer had no click yet: this one is counted
+    changed: bool  # it says something the answer did not say before (so also when first)
+    # The answer's own technical record, to put the click on: None when the answer was not
+    # traced, or is old enough for its record to have been deleted (a score sent after it
+    # would be kept there on its own; permitnav.retention).
+    trace_id: str | None
+
+
+@dataclass(frozen=True)
 class Summary:
     id: uuid.UUID
     title: str
@@ -558,30 +570,23 @@ class Conversations:
                     (trace_id,),
                 )
 
-    def scorable(self, user_id: uuid.UUID, message_id: uuid.UUID) -> bool:
-        """Whether a click on this stored answer may still be put on its technical record:
-        the answer is the person's own, still there, and young enough for its record to
-        exist. A score sent after its record was deleted would be kept there on its own."""
+    def rate(self, user_id: uuid.UUID, message_id: uuid.UUID, helpful: bool) -> Click | None:
+        """Keep a person's click with their own stored answer, so the page shows it again,
+        and say what the click was to that answer: its first, a change, or the same again.
+        None when it is not an answer of theirs (another's, a question, deleted): then
+        nothing is kept. One click at a time per answer (the row is held), so two sent at
+        once cannot both be the first."""
         with self._connect() as conn, conn.transaction():
-            return bool(
-                conn.execute(
-                    "SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id"
-                    " WHERE m.id = %s AND c.user_id = %s"
-                    " AND m.created_at > now() - make_interval(days => %s)",
-                    (message_id, user_id, SCORED_DAYS),
-                ).fetchone()
-            )
-
-    def rated(self, user_id: uuid.UUID, message_id: uuid.UUID | None, helpful: bool) -> bool:
-        """Keep a person's click with their own stored answer, so the page shows it again.
-        By the answer's id: whether it was traced has nothing to do with it."""
-        if message_id is None:
-            return False
-        with self._connect() as conn, conn.transaction():
-            return bool(
-                conn.execute(
-                    "UPDATE message SET rated = %s WHERE id = %s AND role = 'assistant'"
-                    " AND conversation_id IN (SELECT id FROM conversation WHERE user_id = %s)",
-                    (helpful, message_id, user_id),
-                ).rowcount
-            )
+            row = conn.execute(
+                "UPDATE message m SET rated = %s FROM ("
+                "  SELECT id, rated, trace_id,"
+                "    created_at > now() - make_interval(days => %s) AS young"
+                "  FROM message WHERE id = %s AND role = 'assistant' AND conversation_id IN"
+                "    (SELECT id FROM conversation WHERE user_id = %s) FOR UPDATE"
+                ") was WHERE m.id = was.id RETURNING was.rated, was.trace_id, was.young",
+                (helpful, SCORED_DAYS, message_id, user_id),
+            ).fetchone()
+        if row is None:
+            return None
+        before, trace_id, young = row
+        return Click(before is None, before != helpful, trace_id if young else None)

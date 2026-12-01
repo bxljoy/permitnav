@@ -264,6 +264,9 @@ describe("a conversation kept in an account", () => {
   it("says so under an answer that could not be saved to the account", () => {
     expect(kept({ unsaved: true })).toContain(UNSAVED_NOTE);
     expect(kept()).not.toContain("could not be saved");
+    // A click is kept with a saved answer or not at all: no buttons that could do nothing.
+    expect(kept({ unsaved: true })).not.toContain("Helpful?");
+    expect(kept()).toContain("Helpful?");
   });
 });
 

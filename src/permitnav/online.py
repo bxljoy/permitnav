@@ -316,14 +316,19 @@ class Online:
         if self.scores is not None:
             self.scores.add(trace_id, "output_valid", False)
 
-    def rated(self, trace_id: str | None, helpful: bool) -> bool:
-        """A click under an answer; whether it was counted. The count is of clicks: a
-        click sent twice (a lost reply, two tabs) counts twice, while its score in Langfuse,
-        one per trace, is replaced."""
-        counted = self._count({"rating": "helpful" if helpful else "not_helpful"})
-        if counted and self.scores is not None:
+    def rated(self, trace_id: str | None, helpful: bool, count: bool = True) -> bool:
+        """A click under an answer; whether it was taken. Counted in the day's counts, and
+        put on the answer's trace as a score (one per trace: a later click replaces it).
+
+        `count=False`: a click that changes an earlier one on the same answer, which was
+        counted then: only the score is replaced. Who clicked on what is the caller's to
+        know (the API ties a signed-in person's click to their own stored answer, once);
+        left to itself this counts every click it is given."""
+        if count and not self._count({"rating": "helpful" if helpful else "not_helpful"}):
+            return False
+        if self.scores is not None:
             self.scores.add(trace_id, "helpful", helpful)
-        return counted
+        return True
 
     def settle(self, timeout_s: float = 10.0) -> bool:
         """Wait until no answer is with the judge or waiting for it (tests, scripts).
