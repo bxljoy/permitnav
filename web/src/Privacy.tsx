@@ -10,7 +10,10 @@ import { authConfig, type Operator } from "./api";
 /** What the page knows of the server: who runs it (`null`: the server did not say) and
  * whether it keeps the conversations of signed-in people. "loading" and "failed" are not
  * "the server did not say": the page must not report as missing what it has not been told. */
-export type Told = "loading" | "failed" | { operator: Operator | null; conversations: boolean; replayed?: boolean };
+export type Told =
+  | "loading"
+  | "failed"
+  | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean };
 
 export const UPDATED = "1 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
@@ -44,6 +47,12 @@ export function Privacy({ told }: { told: Told }) {
   // a restore: yes, no, or not known (still loading, or unreachable), which is neither
   // claimed nor denied.
   const replayed = known ? known.replayed === true : null;
+  // Whether this server also lets people in with an access token, without an account. Not
+  // known: described as it does, the case that tells a person more.
+  const tokens = known ? known.tokens === true : true;
+  // Whether the operator's own token, whose questions are recorded in full, is set. Not
+  // known: described as it is.
+  const maintainerToken = known ? known.maintainerToken === true : true;
   return (
     <main className="notice">
       <article>
@@ -91,10 +100,12 @@ export function Privacy({ told }: { told: Told }) {
           {kept ? (
             <>
               <li>With an account, your conversations are saved on our server in Sweden until you delete them.</li>
-              <li>
-                Without an account (with an access token), our server keeps nothing you type, unless you save an
-                answer for review.
-              </li>
+              {tokens && (
+                <li>
+                  Without an account (with an access token), our server keeps nothing you type, unless you save an
+                  answer for review.
+                </li>
+              )}
             </>
           ) : (
             <li>
@@ -171,13 +182,21 @@ export function Privacy({ told }: { told: Told }) {
           <p>Your conversations are not stored on our server: see the next section.</p>
         )}
 
-        <h2>{kept ? "What we keep when you use an access token" : "Your conversations"}</h2>
-        <p>
-          {kept ? "Nothing you type is stored on our server" : "Nothing you type is stored on our server, with an account or with an access token"}
-          , unless you save an answer for review (the next section). The conversation is kept in your browser's own
-          storage on your device, and "Delete conversation" or "Sign out" removes it. Your questions are still sent to
-          the AI model providers below to be answered.
-        </p>
+        {(!kept || tokens) && (
+          <>
+            <h2>{kept ? "What we keep when you use an access token" : "Your conversations"}</h2>
+            <p>
+              {kept
+                ? "Nothing you type is stored on our server"
+                : tokens
+                  ? "Nothing you type is stored on our server, with an account or with an access token"
+                  : "Nothing you type is stored on our server"}
+              , unless you save an answer for review (the next section). The conversation is kept in your browser's own
+              storage on your device, and "Delete conversation" or "Sign out" removes it. Your questions are still sent
+              to the AI model providers below to be answered.
+            </p>
+          </>
+        )}
 
         <h2>If you report a problem with an answer</h2>
         <p>
@@ -236,8 +255,8 @@ export function Privacy({ told }: { told: Told }) {
             used, sizes and cost, which passages of law and web pages were found for it (their identifiers, which show
             what a question was about), what kind of answer it was, the result of the automatic check, a made-up label
             that groups the questions of one conversation, and your click on "Helpful?". No question or answer text,
-            and no email address; the one exception is what the operator asks from their own maintainer account or
-            token, which is recorded in full. Langfuse does not remove these records by itself, so we delete them: every
+            and no email address; the one exception is what the operator asks from their own maintainer account
+            {maintainerToken ? " or token" : ""}, which is recorded in full. Langfuse does not remove these records by itself, so we delete them: every
             night, those of this site that are more than 21 days old, so a record is normally gone within 22 days.{" "}
             {kept &&
               "When you delete a conversation, or your account with the conversations in it, we ask Langfuse within about ten minutes to delete the records of the questions asked in those conversations, and try again every ten minutes if Langfuse cannot be reached. Langfuse then carries that out, usually within a quarter of an hour. The record of a question that was not accepted into a saved conversation (a first question that failed or was declined, or one we refused because the conversation had changed, was full or could not be opened) is not found this way and is deleted by age. "}
@@ -412,7 +431,7 @@ export function Privacy({ told }: { told: Told }) {
         <p>
           The only cookies are the ones that sign you in: one for your session, and two short-lived ones while a
           sign-in is under way. There are no analytics, advertising or third-party scripts. In your browser's storage
-          the page keeps: an access token if you use one; the conversation when it is not saved to an account, with a
+          the page keeps: {tokens ? "an access token if you use one; " : ""}the conversation when it is not saved to an account, with a
           random identifier for it; a marker of whose conversation that is, derived from your email address, so that
           another person signing in on the same browser is not shown it; which answers you saved for review, with the
           codes that let you withdraw them; and whether you put the list of conversations away.
@@ -468,6 +487,9 @@ export default function PrivacyPage() {
           operator: config.operator ?? null,
           conversations: config.conversations === true,
           replayed: config.deletions_replayed === true,
+          // Without accounts, a token is the only way in; beside them, only where the server says.
+          tokens: !config.enabled || config.tokens === true,
+          maintainerToken: config.maintainer_token === true,
         }),
       () => setTold("failed"), // the rest of the page is still worth reading
     );

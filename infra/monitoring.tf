@@ -185,7 +185,7 @@ resource "google_monitoring_alert_policy" "spend_cap" {
   }
   notification_channels = [google_monitoring_notification_channel.email.id]
   documentation {
-    content   = "The site declined questions because a day's model spend reached DAILY_SPEND_CAP_USD. Normal use is a few cents a day, so unless that was you, treat the access token as leaked: on the VM put a new random API_TOKEN in /opt/permitnav/.env and run `sudo docker compose -f docker-compose.yml -f deploy/compose.prod.yml up -d` (infra/README.md). `permitnav spend` in the api container shows the days."
+    content   = "The site declined questions because a day's model spend reached DAILY_SPEND_CAP_USD. Normal use is a few cents a day, so look at who asked: `permitnav spend` in the api container shows the days, and each account has its own daily limit (infra/README.md). Do not set an API_TOKEN to deal with it: on this site accounts are the only way in. Where a deployment does have an API_TOKEN, a capped day can mean it leaked: put a new random one in /opt/permitnav/.env and run `sudo docker compose -f docker-compose.yml -f deploy/compose.prod.yml up -d`."
     mime_type = "text/markdown"
   }
   depends_on = [google_project_service.monitoring]

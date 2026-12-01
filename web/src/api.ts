@@ -330,6 +330,8 @@ export interface AuthConfig {
   registration?: "open" | "closed";
   conversations?: boolean; // a signed-in person's conversations are kept on the server
   deletions_replayed?: boolean; // deletions are listed outside the database and applied again after a restore
+  tokens?: boolean; // beside accounts, a request may also come in with an access token
+  maintainer_token?: boolean; // ... and the maintainer's own token is one (its questions are recorded in full)
 }
 
 const UNREACHABLE = "PermitNav could not be reached just now. Try again in a moment.";

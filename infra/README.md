@@ -25,7 +25,7 @@ Then:
    owned by root):
    ```
    DOMAIN=<the subdomain; the same as `domain` in permitnav.tfvars>
-   API_TOKEN=<a new random token, not the local one>
+   API_TOKEN=<a new random token, not the local one; leave it out once accounts are on>
    POSTGRES_PASSWORD=<a new random password; the repo's is for local development only>
    OPENROUTER_API_KEY=<a server-only key with its own monthly credit limit>
    ANSWER_MODEL=anthropic/claude-haiku-5.5
@@ -349,8 +349,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
       The file holds your own questions; keep it out of the repository.
     - When the review is over: remove the three or four `SHADOW_JUDGE_*` lines, `sudo $C up -d`,
       then `sudo $C exec api permitnav shadow clear --yes` (removes every row).
-- **If the access token or a key leaked:** put a new random `API_TOKEN` in `.env` and run
-  `sudo $C up -d` (everyone signs in again with the new token). For the OpenRouter key:
+- **If the access token or a key leaked:** with accounts on, leave `API_TOKEN` unset (accounts
+  are the way in; see `docs/DESIGN.md`, "No access token beside accounts"). Where one is set:
+  put a new random one in `.env` and run `sudo $C up -d`. For the OpenRouter key:
   delete the key at OpenRouter, create a new server-only key with a credit limit, put it in
   `.env`, `sudo $C up -d`. To let questions through again the same day after a capped day,
   raise `DAILY_SPEND_CAP_USD` for that day or wait for midnight in Stockholm.

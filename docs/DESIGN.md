@@ -2462,3 +2462,18 @@ Two things this rests on or gives up, said plainly. "That answer's own trace" is
 
 **What the review found (2026-12-01).** Nobody stuck or locked out. Three things worth changing: the third point claimed more than the app guarantees, in wording the project had already given up; a refused stored token produced an instruction that could no longer be followed; and the live check clicked the link that was removed and would then have typed its token into the email box. Five small ones (the "New here?" line shown when the server had not said that registration is open, a pale placeholder, a dead style, the foot under a phone's home indicator, tests that pinned too little). All taken up.
 
+### No access token beside accounts (2026-12-01)
+
+**Why.** `API_TOKEN` was the way in before accounts. On this site it had become a long-lived shared secret that let a request in without an account and without the per-person limits, so whoever held it could spend up to the site's daily cap every day until it was replaced. Nothing in production needed it any more: the page no longer offered it, the maintainer's token was off, and the checks of the live site sign in with throwaway accounts.
+
+**The rule now** (`authorised` and the start-up check in `api.py`).
+- With accounts on, `API_TOKEN` is not needed. Where it is not set, a signed-in session is the only way in, and every other request is refused (401), whatever token it carries. Before this, the API refused to start without a token, and a start forced without one would have let unsigned requests through; the second is what made the token impossible to simply remove.
+- Where it is set beside accounts, it is still a way in (the operator's choice, for a deployment that wants one), and the log says so at every start.
+- Without accounts, nothing changed: the token is the way in, and the API does not start without it unless `PERMITNAV_ALLOW_NO_AUTH=1` (local use).
+- The server tells the page whether a token is a way in beside accounts (`tokens` in `/auth/config`), and the privacy notice speaks of access tokens only where one is. The account page no longer mentions them.
+- `web/scripts/live-check.mjs` signs in on a site with accounts as a throwaway account made for the run (the admin API's sign-in link, never mailed) and deletes it at the end through the page's own "delete my account"; `PN_TOKEN` is for a site without accounts.
+
+**On this site:** `API_TOKEN` is to be taken out of the server's `.env` once this is deployed (with a copy of the file as it was kept beside it), and a request with the old token checked to be refused. The spend-cap alert (`infra/monitoring.tf`) no longer tells the operator to set a new token.
+
+**What the review found (2026-12-01).** No way past sign-in: every protected route refuses a request without a session, with an empty, wrong or non-Bearer token alike. One thing worth changing: the spend-cap alert's text told the operator to set a new `API_TOKEN`, which would have brought the token back. Small ones, all taken up: an empty token passed in code was not turned into "none" as the environment's is; the notice said a token's questions are recorded in full where only the maintainer's token's are; the live check could leave its throwaway account behind if the page failed to load after signing in; the README and a test's environment assumed a token.
+
