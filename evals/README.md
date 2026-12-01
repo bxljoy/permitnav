@@ -1,6 +1,6 @@
 # Golden set
 
-The questions PermitNav is measured against. The design behind the format is in [`docs/DESIGN.md`](../docs/DESIGN.md) D16–D20.
+The questions PermitNav is measured against. The design behind the format is in [`docs/DESIGN.md`](../docs/DESIGN.md) D16–D20; how the evals fit together when a change is made is in [`docs/EVALS.md`](../docs/EVALS.md).
 
 | File | What | Public? |
 |---|---|---|

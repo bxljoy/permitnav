@@ -108,6 +108,7 @@ What the negative results share: the system can be made to find more law, but ch
 | [`src/permitnav/api.py`](src/permitnav/api.py), [`tracing.py`](src/permitnav/tracing.py) | The HTTP API and OpenTelemetry tracing |
 | [`infra/`](infra), [`deploy/`](deploy) | Terraform, the VM's startup script, production Compose, Caddy, backups, deploy on merge |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Every design decision and measured result, including the negative ones |
+| [`docs/EVALS.md`](docs/EVALS.md) | How a change is evaluated: the checks, the loop from a found case to a release, the rules that keep the numbers honest |
 | [`ROADMAP.md`](ROADMAP.md) | The eight phases and their "done when" checks |
 
 Python 3.12, FastAPI, PostgreSQL with pgvector, sentence-transformers (bge-m3), OpenRouter for model access during development, OpenTelemetry, Terraform, GitHub Actions.
