@@ -251,12 +251,15 @@ def add_routes(
     ledger: bool = False,
     tokens: Callable[[], bool] = lambda: False,
     maintainer_token: Callable[[], bool] = lambda: False,
+    daily_questions: int | None = None,
 ) -> None:
     """`/auth/config` always (the page asks it what to show); the rest only with accounts.
     `conversations`: a signed-in person's conversations are kept on the server, which the
     page must know before it shows or keeps one. `tokens`: whether a request may also come
     in with an access token beside accounts (asked at each request: the tokens are read
-    when the service starts), which the notice must know before it speaks of tokens."""
+    when the service starts), which the notice must know before it speaks of tokens.
+    `daily_questions`: the questions one account may ask in a Stockholm day, as the quota
+    the service enforces counts them (None: no such limit), for the page to say."""
 
     @app.get("/auth/config")
     def config() -> dict[str, Any]:
@@ -276,6 +279,8 @@ def add_routes(
             **({"tokens": True} if tokens() else {}),
             # And whether the maintainer's own token is one: its questions are recorded in full.
             **({"maintainer_token": True} if maintainer_token() else {}),
+            # Said only where there is one: the limit the quota enforces, not a copy of it.
+            **({"daily_questions": daily_questions} if daily_questions else {}),
             **about,
         }
 

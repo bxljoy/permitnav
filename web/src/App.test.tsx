@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
 import { Answer, FinishScreen, Sidebar, SignInScreen, SourcePanel, UNSAVED_NOTE } from "./App";
+import type { AuthConfig } from "./api";
 
 const LAW: Citation = {
   marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
@@ -153,7 +154,7 @@ describe("the source panel", () => {
 });
 
 describe("the sign-in screen", () => {
-  const screen = (config: { enabled: boolean; google?: boolean; registration?: "open" | "closed"; conversations?: boolean }, message: string | null = null) =>
+  const screen = (config: AuthConfig, message: string | null = null) =>
     renderToStaticMarkup(<SignInScreen config={config} message={message} />);
   it("asks for an email address and offers no password field", () => {
     const html = screen({ enabled: true, google: false, registration: "open" });
@@ -169,7 +170,7 @@ describe("the sign-in screen", () => {
   });
   it("says so while registration is closed, and shows a problem it was handed", () => {
     expect(words(screen({ enabled: true, registration: "closed" }))).toContain("only invited addresses can sign in");
-    expect(screen({ enabled: true, registration: "closed" }, "Registration is not open yet.")).toContain('<p class="error" role="alert">Registration is not open yet.</p>');
+    expect(screen({ enabled: true, registration: "closed" }, "Registration is not open yet.")).toContain('<p class="error" id="email-error" role="alert">Registration is not open yet.</p>');
   });
   it("says who receives the address, and offers no access token beside accounts", () => {
     const html = screen({ enabled: true });
@@ -178,13 +179,16 @@ describe("the sign-in screen", () => {
     expect(html).not.toContain('type="password"');
   });
 
-  it("says what PermitNav is in the words the page uses once the person is in, and that it is not legal advice", () => {
+  it("says what PermitNav is, plainly, and that it is not legal advice", () => {
     const html = words(screen({ enabled: true, google: true, registration: "open" }));
-    expect(html).toContain("Ask about Swedish work and residence permits");
-    expect(html).toContain("In English or Swedish. Answers cite the law and Migrationsverket's pages, as they apply on the date you choose.");
+    expect(html).toContain("Swedish immigration answers, backed by sources.");
+    expect(html).toContain("Ask about Swedish work and residence permits in English or Swedish.");
+    expect(html).toContain("including the rules that applied on a date you choose");
+    for (const point of ["Cited legal sources", "Rules for the date you choose", "Clear when the answer is uncertain"]) expect(html).toContain(point);
+    expect(html).toContain("When PermitNav cannot confirm a definite answer from its sources, it tells you.");
     expect(html).toContain("PermitNav is an AI. It is not legal advice; check with Migrationsverket before you act.");
-    expect(html).toContain("When PermitNav cannot confirm an answer from the sources it found, the answer says so.");
     expect(html).toContain("Jag har blivit uppsagd."); // a question in Swedish among the examples
+    for (const promise of ["accurate", "guarantee", "lawyer", "Premium", " plan", "subscription"]) expect(html).not.toContain(promise);
   });
 
   it("marks the Swedish example as Swedish, and asks for the address without a greyed-out button", () => {
@@ -195,15 +199,33 @@ describe("the sign-in screen", () => {
     expect(html).not.toContain("disabled");
   });
 
-  it("says that the first sign-in makes the account, only while registration is open", () => {
-    expect(words(screen({ enabled: true, registration: "open" }))).toContain("New here? Signing in for the first time creates your account.");
-    const closed = words(screen({ enabled: true, registration: "closed" }));
-    expect(closed).not.toContain("creates your account");
+  it("offers Google first, then email, and does not put the keyboard up on its own", () => {
+    const html = screen({ enabled: true, google: true, registration: "open" });
+    expect(html.indexOf("Continue with Google")).toBeLessThan(html.indexOf("or continue with email"));
+    expect(html.indexOf("or continue with email")).toBeLessThan(html.indexOf('id="email"'));
+    expect(html).not.toContain("autofocus"); // a phone would open its keyboard over the Google button
+    expect(html).toMatch(/<input[^>]*inputMode="email"[^>]*autoCapitalize="none"/i);
+    const emailOnly = screen({ enabled: true, google: false, registration: "open" });
+    expect(emailOnly).not.toContain("or continue with email"); // nothing to be "or" to
+    expect(emailOnly).toContain("Send me a sign-in link");
+  });
+
+  it("says it is free and how many questions a day, as the server enforces it", () => {
+    const html = words(screen({ enabled: true, google: true, registration: "open", daily_questions: 30 }));
+    expect(html).toContain("Sign in or create an account");
+    expect(html).toContain("Free to use · Up to 30 questions a day · No password needed");
+    expect(words(screen({ enabled: true, registration: "open", daily_questions: 12 }))).toContain("Up to 12 questions a day");
+    // A server with no daily limit: no number is made up.
+    const unlimited = words(screen({ enabled: true, registration: "open" }));
+    expect(unlimited).toContain("Free to use · No password needed");
+    expect(unlimited).not.toContain("questions a day");
+  });
+
+  it("offers to create an account only while registration is open", () => {
+    const closed = words(screen({ enabled: true, registration: "closed", daily_questions: 30 }));
+    expect(closed).not.toContain("create an account");
+    expect(closed).not.toContain("Free to use");
     expect(closed).toContain("only invited addresses can sign in");
-    // A server that does not say which: neither is claimed.
-    const unsaid = words(screen({ enabled: true }));
-    expect(unsaid).not.toContain("creates your account");
-    expect(unsaid).not.toContain("invited addresses");
   });
 
   it("names who runs the site where the server says, and nobody where it does not", () => {
@@ -214,7 +236,9 @@ describe("the sign-in screen", () => {
 
   it("after a link was asked for, says where it went and offers no second way in beside it", () => {
     const html = renderToStaticMarkup(<SignInScreen config={{ enabled: true, google: true }} message={null} sent="anna@example.org" />);
-    expect(words(html)).toContain("Check your email. If anna@example.org can sign in, a link is on its way.");
+    expect(words(html)).toContain("Check your inbox. If anna@example.org can sign in, we have sent it a link.");
+    expect(words(html)).toContain("Open the link in this browser, the one you are using now.");
+    expect(words(html)).toContain("Not there after a few minutes? Check your spam folder, or ask again.");
     expect(html).not.toContain("Continue with Google");
     expect(html).not.toContain('type="email"');
   });

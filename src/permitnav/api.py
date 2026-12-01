@@ -1389,6 +1389,7 @@ def create_app(
         ledger=ledger is not None and ledger.external,
         tokens=lambda: state["token"] is not None or state["maintainer"] is not None,
         maintainer_token=lambda: state["maintainer"] is not None,
+        daily_questions=quota.daily if quota is not None else None,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so

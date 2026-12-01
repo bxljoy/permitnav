@@ -2477,3 +2477,14 @@ Two things this rests on or gives up, said plainly. "That answer's own trace" is
 
 **What the review found (2026-12-01).** No way past sign-in: every protected route refuses a request without a session, with an empty, wrong or non-Bearer token alike. One thing worth changing: the spend-cap alert's text told the operator to set a new `API_TOKEN`, which would have brought the token back. Small ones, all taken up: an empty token passed in code was not turned into "none" as the environment's is; the notice said a token's questions are recorded in full where only the maintainer's token's are; the live check could leave its throwaway account behind if the page failed to load after signing in; the README and a test's environment assumed a token.
 
+### The way in: what it is worth, that it is free, Google first (2026-12-01)
+
+The maintainer's brief: keep the look and the two columns, say better what PermitNav is good for, make it plain that signing in also creates an account and that the service is free, and put Google first. Nothing about sign-in itself changed (the same two ways in, the same calls, redirects and sessions).
+
+- **What it says.** The headline is the maintainer's: "Swedish immigration answers, backed by sources." The sentence under it says what is asked about (work and residence permits, in English or Swedish) and, on a wide screen, what can be seen behind the answers. The three points are shorter. The third is worded so as not to promise more than the app does: "When PermitNav cannot confirm a definite answer from its sources, it tells you" (the brief's "when the sources don't support a definite answer" would claim that every such case is caught; see "The way in, redesigned" on why). Once signed in, the empty page keeps its own headline.
+- **Sign in or create an account.** One flow, as before; the heading says both while registration is open, and only "Sign in" while it is closed.
+- **Free, and how much.** "Free to use · Up to 30 questions a day · No password needed". The number is the one the quota enforces, sent by the server in `/auth/config` (`daily_questions`, from `USER_DAILY_QUESTIONS`, 30 by default); where there is no per-account limit, no number is said. The per-minute limit and the site's spending cap are not on this page. No plans or prices exist and none are named.
+- **Google first**, then "or continue with email" and the address. The email box no longer takes the focus when the page opens: on a phone that would open the keyboard over the Google button. The box says it is for an email address (`inputMode`, no capitals, no spelling check, a "send" key).
+- **On a phone** the description is one sentence (the rest is in the points under the card), so the card and the Google button are on the first screen.
+- **The confirmation** after asking for a link says to look in the inbox, to open the link in the same browser, and to check the spam folder; a long address wraps inside the card.
+
