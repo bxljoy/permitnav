@@ -78,6 +78,10 @@ def test_a_site_with_accounts_is_offered_to_search_engines(corpus: str, built: P
             for route in ("/og.png", "/favicon.svg"):
                 assert b"not for anyone" not in visitor.get(route, params=params).content
         assert visitor.get("/favicon.svg").status_code == 200
+        # Asked with HEAD (link previews, monitoring): the same answer, without a body.
+        for path in ("/", "/privacy", "/robots.txt", "/sitemap.xml", "/og.png", "/favicon.svg"):
+            asked = visitor.head(path)
+            assert asked.status_code == 200 and asked.content == b"", path
 
 
 def test_a_site_without_accounts_asks_not_to_be_indexed(built: Path) -> None:
