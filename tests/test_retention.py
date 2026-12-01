@@ -7,12 +7,14 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import threading
 import urllib.parse
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 
 from permitnav import cli
 from permitnav import retention as module
@@ -21,7 +23,7 @@ from permitnav.api import create_app
 from permitnav.conversations import SCORED_DAYS, Conversations
 from permitnav.retention import KEEP_DAYS, Langfuse, Retention, RetentionError
 from tests.test_account import machine
-from tests.test_api import TOKEN
+from tests.test_api import TOKEN, FakeService
 from tests.test_auth import ANNA
 from tests.test_conversations import (
     BERIT,
@@ -379,9 +381,28 @@ def test_what_is_deleted_is_decided_by_each_records_own_time_not_by_the_listing(
     with pytest.raises(RetentionError):
         retention(corpus, cloud).prune()
     assert cloud.deleted_scores == []
-    cloud.observations[0]["startTime"] = "sometime"
-    with pytest.raises(RetentionError):
-        retention(corpus, cloud).prune(dry_run=True)
+    # A time that cannot be read, or is not there, or lies before the span: the same.
+    cloud.scores, cloud.unbounded = [], False
+    assert retention(corpus, cloud).prune(dry_run=True).deleted == 1
+    row = dict(cloud.observations[0])
+
+    def listing(*_: object) -> tuple[int, bytes]:
+        return 200, json.dumps({"data": [row]}).encode()
+
+    one = Langfuse("pk", "sk", fetch=listing, sleep=lambda s: None)
+    at = NOW - timedelta(days=KEEP_DAYS + 7.5)
+    assert len(one.traces(at, at + timedelta(seconds=1))) == 1
+    for start, end in (
+        (at + timedelta(seconds=1), NOW),
+        (at - timedelta(days=1), at - timedelta(seconds=1)),
+    ):
+        with pytest.raises(RetentionError):
+            one.traces(start, end)
+    for bad in ("sometime", None, 17):
+        row["startTime"] = bad
+        with pytest.raises(RetentionError) as failed:
+            one.traces(NOW - timedelta(days=29), NOW)
+        assert str(failed.value) == "Langfuse listed a record outside the days asked for"
 
 
 def test_a_run_stops_by_itself_when_its_time_is_up(corpus: str) -> None:
@@ -531,6 +552,75 @@ def test_a_question_that_left_no_stored_answer_goes_with_its_conversation(corpus
     assert rows(corpus, "SELECT trace_id FROM trace_removal") == [("lately",)]
 
 
+def test_a_question_noted_while_its_conversation_is_being_deleted_is_not_lost(corpus: str) -> None:
+    """The note waits for the deletion (it holds the conversation's row), then finds the
+    conversation gone and puts the record on the list itself. Without the wait it would be
+    written beside a deletion that never saw it."""
+    store, anna = Conversations(corpus), person(corpus)
+    one = store.thread(anna, None)
+    store.save(one, QUESTION, answered(corpus), DAY, "b" * 32)
+    deleting = psycopg.connect(corpus)
+    try:
+        deleting.execute("DELETE FROM conversation WHERE id = %s", (one.id,))
+        noting = threading.Thread(target=store.traced, args=(one.id, "c" * 32))
+        noting.start()
+        noting.join(0.5)
+        assert noting.is_alive()  # waiting for the deletion to finish
+        deleting.commit()
+        noting.join(10)
+        assert not noting.is_alive()
+    finally:
+        deleting.close()
+    assert count(corpus, "conversation_trace") == 0
+    assert sorted(r[0] for r in rows(corpus, "SELECT trace_id FROM trace_removal")) == [
+        "b" * 32,
+        "c" * 32,
+    ]
+
+
+def test_a_service_that_is_not_the_production_site_asks_langfuse_for_nothing(
+    corpus: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A developer's machine holds the same keys. Its service, built from its settings,
+    has records on its own list of deleted answers, and leaves Langfuse alone."""
+    cloud = Cloud()
+    keep(corpus)
+    for name, value in (
+        ("AUTH_ENABLED", "1"),
+        ("IDENTITY_PROJECT_ID", "the-project"),
+        ("IDENTITY_API_KEY", "k"),
+        ("AUTH_PUBLIC_URL", "https://permitnav.example"),
+        ("AUTH_SECRET", "s" * 40),
+        ("DATABASE_URL", corpus),
+        ("DELETION_LEDGER", "off"),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(module, "from_environment", lambda connect=None: retention(corpus, cloud))
+
+    def run(environment: str | None) -> None:
+        if environment is None:
+            monkeypatch.delenv("PERMITNAV_ENV", raising=False)
+        else:
+            monkeypatch.setenv("PERMITNAV_ENV", environment)
+        with psycopg.connect(corpus) as conn:
+            conn.execute(
+                "INSERT INTO trace_removal (trace_id) VALUES ('of-a-deleted-answer')"
+                " ON CONFLICT DO NOTHING"
+            )
+        app = create_app(FakeService(), token=TOKEN)
+        with TestClient(app) as client:
+            assert client.get("/health").status_code == 200
+            app.state.housekeeping()
+
+    run(None)
+    run("development")
+    assert cloud.requests == [] and count(corpus, "trace_removal") == 1
+    run("production")
+    # (Asked once or twice: the round at the start and the one called here may overlap,
+    # and asking twice for the same record does no harm.)
+    assert set(cloud.deleted) == {"of-a-deleted-answer"} and count(corpus, "trace_removal") == 0
+
+
 def test_one_refused_hundred_does_not_hold_up_the_others(corpus: str) -> None:
     keep(corpus)
     with psycopg.connect(corpus) as conn:
@@ -677,11 +767,23 @@ def test_the_nightly_command_says_what_it_did_and_fails_when_a_person_is_needed(
     monkeypatch.setattr(module, "from_environment", lambda: retention(corpus, cloud))
 
     def run(
-        action: str = "prune", days: int | None = None, dry_run=False, yes=False, ids=(), why=None
+        action: str = "prune",
+        days: int | None = None,
+        dry_run=False,
+        yes=False,
+        ids=(),
+        why=None,
+        new=False,
     ) -> int:
         return cli.cmd_traces(
             argparse.Namespace(
-                action=action, days=days, dry_run=dry_run, yes=yes, ids=list(ids), why=why
+                action=action,
+                days=days,
+                dry_run=dry_run,
+                yes=yes,
+                ids=list(ids),
+                why=why,
+                new_records=new,
             )
         )
 
@@ -698,12 +800,26 @@ def test_the_nightly_command_says_what_it_did_and_fails_when_a_person_is_needed(
     # Put right from the copy kept outside: the ids, and why.
     assert run("keep", ids=["not-an-id"], why="x") == 1 and run("keep", ids=[KEPT]) == 1
     capsys.readouterr()
+    # While it is still not the site's list, the command says so and offers no setting:
+    # after a restore, a setting made to match a short list would be the way to lose them.
+    monkeypatch.setenv("LANGFUSE_KEPT", module.pin([KEPT, "f" * 32]))
     assert run("keep", ids=[KEPT.upper()], why="a test") == 0
-    assert f"1 records are on the kept list; set LANGFUSE_KEPT={PIN}" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "1 records are on the kept list" in said and "KEPT LIST DIFFERS: still not" in said
+    assert "LANGFUSE_KEPT=" not in said and "Do not change the setting" in said
+    assert run("status") == 0
+    said = capsys.readouterr().out
+    assert "KEPT LIST DIFFERS: the list here (1) is not" in said and PIN not in said
+    monkeypatch.setenv("LANGFUSE_KEPT", PIN)
+    assert run("keep", ids=[KEPT], why="a test") == 0 and "KEPT LIST OK" in capsys.readouterr().out
     assert run("status") == 0 and "KEPT LIST OK" in capsys.readouterr().out
     monkeypatch.delenv("LANGFUSE_KEPT")
     assert run("status") == 0
-    assert "KEPT LIST NOT CONFIRMED" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "KEPT LIST NOT CONFIRMED" in said and PIN not in said
+    # Records the site did not keep before: only then is the new setting given.
+    assert run("keep", ids=[KEPT], why="a test", new=True) == 0
+    assert f"set LANGFUSE_KEPT={PIN}" in capsys.readouterr().out
     monkeypatch.setenv("LANGFUSE_KEPT", PIN)
 
     # A developer's machine has the same keys and another database: it only looks.

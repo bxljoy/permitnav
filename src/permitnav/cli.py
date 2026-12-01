@@ -1493,8 +1493,11 @@ def cmd_traces(args: argparse.Namespace) -> int:
     night by the refresh; --dry-run says what it would do. Only the production site
     deletes; anywhere else only a dry run is made.
     `status`: how many records wait to be removed, and which are kept.
-    `keep <trace id>... --why <reason>`: add records to the list of those never deleted
-    (after which LANGFUSE_KEPT must be set to what `status` prints)."""
+    `keep <trace id>... --why <reason>`: add records to the list of those never deleted.
+    That is for putting the list right (after a restore) until it is again the one the site
+    says it keeps. Only with --new-records, for records the site did not keep before, does
+    it print the setting that names the new list: copied after a restore, that setting
+    would make a short list the right one."""
     import re
 
     from permitnav import retention
@@ -1517,7 +1520,26 @@ def cmd_traces(args: argparse.Namespace) -> int:
         except Exception as error:
             print(f"failed: {type(error).__name__} (has `permitnav migrate` been run?)")
             return 1
-        print(f"{len(now)} records are on the kept list; set LANGFUSE_KEPT={retention.pin(now)}")
+        said = os.environ.get("LANGFUSE_KEPT", "").strip()
+        print(f"{len(now)} records are on the kept list")
+        if said and said == retention.pin(now):
+            print("KEPT LIST OK: it is the one this site says it keeps")
+        elif args.new_records:
+            print(
+                f"for records this site did not keep before: set LANGFUSE_KEPT={retention.pin(now)}"
+                " in .env and start the api again (up -d api). Never after a restore: there"
+                " the setting stays and the list is put right"
+            )
+        elif said:
+            print(
+                f"KEPT LIST DIFFERS: still not the list this site says it keeps"
+                f" ({said.split(':')[0]} said): add the missing ids. Do not change the setting"
+            )
+        else:
+            print(
+                "KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                " (LANGFUSE_KEPT, see infra/README.md)"
+            )
         return 0
     if args.action == "status":
         try:
@@ -1543,13 +1565,14 @@ def cmd_traces(args: argparse.Namespace) -> int:
         said = os.environ.get("LANGFUSE_KEPT", "").strip()
         if not said:
             print(
-                f"KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
-                f" (LANGFUSE_KEPT); nothing is deleted. The list here is {retention.pin(listed)}"
+                "KEPT LIST NOT CONFIRMED: this site has not said which records it keeps"
+                " (LANGFUSE_KEPT, see infra/README.md); nothing is deleted"
             )
         elif said != retention.pin(listed):
             print(
-                f"KEPT LIST DIFFERS: the list here ({retention.pin(listed)}) is not the one"
-                " this site says it keeps (LANGFUSE_KEPT); nothing is deleted"
+                f"KEPT LIST DIFFERS: the list here ({len(listed)}) is not the one this site"
+                f" says it keeps ({said.split(':')[0]}); nothing is deleted. Put the list"
+                " right (traces keep); do not change the setting"
             )
         else:
             print(f"KEPT LIST OK: it is the one this site says it keeps ({said.split(':')[0]})")
@@ -2859,6 +2882,11 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("action", choices=["prune", "status", "keep"])
     tr.add_argument("ids", nargs="*", help="keep: the trace ids to add to the kept list")
     tr.add_argument("--why", help="keep: why these records are kept for ever")
+    tr.add_argument(
+        "--new-records",
+        action="store_true",
+        help="keep: these were not kept before; print the setting that names the new list",
+    )
     tr.add_argument("--days", type=int, help="prune: older than this many days (21)")
     tr.add_argument("--dry-run", action="store_true", help="prune: say what would be deleted")
     tr.add_argument("--yes", action="store_true", help="prune: --days below 21 is meant")

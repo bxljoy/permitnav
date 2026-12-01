@@ -156,17 +156,23 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     do not leave it. "records say neither plainly ..." means a record without an environment,
     or with two: look at it in Langfuse and delete it there by hand if it is the site's.
   - The records named in the table `trace_kept` are never deleted (the shadow-judge
-    comparison's 33). The site says which list that is in `.env`:
-    `LANGFUSE_KEPT=<count>:<digest>` (`none` for a site that keeps none), and nothing is
-    deleted unless the list in the database is that one. `permitnav traces status` prints the
-    list's own count and digest and "KEPT LIST OK", "DIFFERS" or "NOT CONFIRMED". After a
-    restore, or on any "DIFFERS": do not change the setting to match. Put the list right from
-    the copy of the ids kept outside the server:
-    `sudo $C exec api permitnav traces keep --why "<reason>" <id> <id> ...`, until status
-    says OK. Emptying `judge_shadow` (`permitnav shadow clear`) does not touch the list. A
-    later shadow round's records are NOT kept by themselves: they go at 21 days like any
-    other, so finish its review before then or add them with `traces keep` and set the new
-    `LANGFUSE_KEPT` that it prints.
+    comparison's 33). The site says which list that is in `.env`, and nothing is deleted
+    unless the list in the database is that one. For this site (a count and a digest of the
+    ids, which gives none of them away):
+    `LANGFUSE_KEPT=33:b451362df4f5275f905adb1667b8754106c788cf60e4f7978fc818e58f942c2c`
+    (`none` for a site that keeps none.) `permitnav traces status` says "KEPT LIST OK",
+    "DIFFERS" or "NOT CONFIRMED".
+    - After a restore, or on any "DIFFERS": **do not change the setting.** Put the list
+      right from the copy of the ids kept outside the server,
+      `sudo $C exec api permitnav traces keep --why "<reason>" <id> <id> ...`, until it
+      says OK. A setting made to match a short list would let the missing records be deleted.
+    - On a rebuilt server whose `.env` is new: put the line above back.
+    - Emptying `judge_shadow` (`permitnav shadow clear`) does not touch the list.
+    - A later shadow round's records are NOT kept by themselves: they go at 21 days like
+      any other. Finish its review before then, or add them:
+      `permitnav traces keep --new-records --why "<reason>" <id> ...` prints the new
+      setting; put it in `.env` and here, then `sudo $C up -d api` (the running service
+      reads the setting at its start) and check that status says OK.
   - Only `PERMITNAV_ENV=production` deletes. On a developer's machine the command refuses
     anything but `--dry-run`.
 - **The list of deletions** (`DELETION_LEDGER=gs://<backup bucket>/deletions` in `.env`):
