@@ -33,9 +33,10 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, StringConstraints
 
+from permitnav import site
 from permitnav.auth import sealed
 from permitnav.auth.identity import NOT_ADMITTED, UNREACHABLE, IdentityError, IdentityPlatform
 from permitnav.auth.sessions import Accounts, NotAllowed, User
@@ -436,9 +437,11 @@ def add_routes(
     if index:
 
         @app.get("/auth/email/finish", include_in_schema=False)
-        def email_link_page() -> FileResponse:
+        def email_link_page() -> HTMLResponse:
             # The link in the email opens the page, which asks the person to confirm: a GET
             # must not sign anyone in (mail scanners follow links, and would use the code up).
             # The address of this page holds the code: it must not travel on in a Referer.
             headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-            return FileResponse(index, headers=headers)
+            with open(index, encoding="utf-8") as built_page:  # not to be listed anywhere
+                said = site.page(built_page.read(), "/auth/email/finish", None)
+            return HTMLResponse(said, headers=headers)
