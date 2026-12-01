@@ -1396,33 +1396,59 @@ def create_app(
     # every other path still gets the API's 404 or trailing-slash redirect. The page holds no
     # secret; it asks for the access token and sends it with each request.
     if web_dir and os.path.isfile(os.path.join(web_dir, "index.html")):
-        from fastapi.responses import FileResponse
+        from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
         from fastapi.staticfiles import StaticFiles
 
-        index = os.path.join(web_dir, "index.html")
+        from permitnav import site
+
+        with open(os.path.join(web_dir, "index.html"), encoding="utf-8") as built_page:
+            index = built_page.read()
+        # The site's public address, where it is the public one (with accounts): what search
+        # engines and link previews are given depends on it (permitnav.site).
+        origin = auth.identity.public_url if auth is not None else None
+        fresh = {"Cache-Control": "no-cache"}
 
         @app.get("/", include_in_schema=False)
-        def page() -> FileResponse:
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        def page() -> HTMLResponse:
+            return HTMLResponse(site.page(index, "/", origin), headers=fresh)
 
         @app.get("/privacy", include_in_schema=False)
-        def privacy_page() -> FileResponse:
+        def privacy_page() -> HTMLResponse:
             """The privacy notice and terms: the same page, which shows the notice at this
             address. Open to everyone, signed in or not."""
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+            return HTMLResponse(site.page(index, "/privacy", origin), headers=fresh)
 
         @app.get("/account", include_in_schema=False)
-        def account_page() -> FileResponse:
+        def account_page() -> HTMLResponse:
             """A person's own account (a copy of their data, deleting it): the same page,
             which asks the server who is signed in before it shows anything."""
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+            return HTMLResponse(site.page(index, "/account", origin), headers=fresh)
 
+        @app.get("/robots.txt", include_in_schema=False)
+        def robots() -> PlainTextResponse:
+            return PlainTextResponse(site.robots(origin))
+
+        if origin is not None:
+
+            @app.get("/sitemap.xml", include_in_schema=False)
+            def sitemap() -> Response:
+                return Response(site.sitemap(origin), media_type="application/xml")
+
+        # The icon, and the picture in link previews: each a fixed file, by a route that takes
+        # nothing from the request (no parameter a visitor could set to name another file).
         icon = os.path.join(web_dir, "favicon.svg")
         if os.path.isfile(icon):
 
             @app.get("/favicon.svg", include_in_schema=False)
             def favicon() -> FileResponse:
                 return FileResponse(icon)
+
+        picture = os.path.join(web_dir, "og.png")
+        if os.path.isfile(picture):
+
+            @app.get("/og.png", include_in_schema=False)
+            def preview_picture() -> FileResponse:
+                return FileResponse(picture, media_type="image/png")
 
         assets = os.path.join(web_dir, "assets")
         if os.path.isdir(assets):

@@ -2488,3 +2488,18 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 - **On a phone** the description is one sentence (the rest is in the points under the card), so the card and the Google button are on the first screen.
 - **The confirmation** after asking for a link says to look in the inbox, to open the link in the same browser, and to check the spam folder; a long address wraps inside the card.
 
+### Found by search engines (2026-12-01)
+
+**Why.** The page still carried `noindex` from the weeks of private testing, its title was "PermitNav" and nothing else, a shared link showed no text or picture, and the HTML held no words at all until the script ran. The maintainer decided that the site is to be findable.
+
+**What is given now** (`permitnav.site`, `web/index.html`, `web/public/og.png`).
+- Only a site with accounts is offered to search engines: it is the public one. A site without accounts (a deployment of one's own, a local run) says `noindex` on every page and `Disallow: /` in `robots.txt`.
+- Every page: a title and a description ("… Free to use. Not legal advice."), and link-preview tags (Open Graph) with a picture made from the page's own type and colours.
+- The front page and the privacy notice: a canonical address and the preview's address and picture, from the site's own address (`AUTH_PUBLIC_URL`). The notice has its own title and description.
+- The front page's words (the headline, the sentence under it, the three points and the not-legal-advice notice) are in the HTML as it is sent, so a search engine reads them without running the script; the script then draws the page over them. The server's copy of those words is checked against the page's by a test.
+- Not offered: the account page and the sign-in link's page (`noindex`). `robots.txt` keeps crawlers out of `/auth/` and the API's own documentation, but not out of the account page, whose `noindex` a crawler must be able to read.
+- The routes for the icon and the preview picture take nothing from the request. The first version built them in a loop with the file's location as a default parameter, which FastAPI turns into a query parameter: `/og.png?path=…` would have served any file the service can read. Caught before it was committed, and a test now tries it.
+- `robots.txt` names a sitemap of the two public pages.
+
+**A side effect, accepted.** Someone already signed in sees the front page's words for the moment the script takes to load, before their conversation appears.
+
