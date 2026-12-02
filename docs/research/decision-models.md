@@ -603,10 +603,27 @@ tried. About $0.13 per run of 3,520 pairs, or roughly $0.002 per question.
 
 **Verdict: no-go.** Jev ranks Swedish legal text well, better than the deployed order and
 somewhat better than the local bge re-ranker. But it is not stable enough to choose an
-answer's sources, and its probabilities are not calibrated. The local re-ranker gets about
-half the gain for free, is deterministic and keeps questions on the server. If better
-ranking is wanted, the cheaper next step is to measure bge's latency on the VM again; it was
-left off for about 4 s per question on its CPU.
+answer's sources, and its probabilities are not calibrated.
+
+**Neither re-ranker is a clear win, for different reasons.**
+
+- **The local bge re-ranker** gets about half of Jev's gain, is deterministic and keeps
+  questions on the server. But it is not free to run:
+  - It needs about 2.3 GB more memory. The VM has 2 vCPUs and 8 GB, with about 6.3 GB free
+    on 2026-12-02, so it fits.
+  - It needs CPU time the VM does not have. DESIGN.md measured 7.4–8.8 s for 40 pairs on
+    the Mac's CPU cores; this configuration scores 60 pairs, and a cloud vCPU is slower. So
+    it would probably add 15–30 s to every answer and hold both vCPUs while it runs.
+  - Running it properly means a larger machine or a GPU, which is a recurring cost.
+- **Jev** is fast and cheap: about 2.2 s per question as run here, one call per passage,
+  and probably under 0.5 s with batching (not measured). It costs about $0.002 per question
+  and needs no server capacity. Against it are the instability above and a further US
+  processor for people's questions.
+- **A hosted rerank API built on a deterministic cross-encoder** is the option not measured
+  (phase 3 listed it). EU data processing would have to be checked first.
+
+Today's order works, and the gain on offer is 6 to 10 points of R@5, so none of this needs
+deciding now.
 
 ### PoC 2: Jev as a faithfulness screen
 
@@ -671,6 +688,7 @@ the wording, and as a screen it would not let the judge skip anything.
   Whether an answer is faithful is a claim-by-claim reading against Swedish sources. Here the
   generative judge, which writes out the claims, did better, and its output can be checked.
 - **The existing division of labour holds:** dates, citations and limits in code; the
-  answer, the answer kind and the faithfulness check in generative models; ranking by a
-  local model where it pays for itself. Nothing in these results argues for a new processor
+  answer, the answer kind and the faithfulness check in generative models; better
+  ranking only once its running cost (a larger server, or a further processor) is worth
+  the gain. Nothing in these results argues for a new processor
   or a new node.
