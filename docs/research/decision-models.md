@@ -4,6 +4,12 @@ Checked on **2026-12-02** against the code at `fdc5326`, `docs/DESIGN.md`, and T
 documentation, legal pages, PyPI and GitHub. Nothing was installed, no API was called, no
 dependency was added and no production setting was changed.
 
+**Both proofs of concept were run the same day; the results are in §13.** In short: as a
+re-ranker, Jev ranked better than the deployed order and somewhat better than the local bge
+re-ranker, but failed the stability and calibration criteria. As a faithfulness screen, it
+fell short of the live judge and changed its verdict with the wording of the question. Both
+are a no-go for a shadow phase.
+
 Every finding carries one of three marks:
 
 - **[code]**: verified in this repository (file and line given) or in a measurement recorded in `DESIGN.md`.
@@ -517,3 +523,172 @@ every choice measured. The two PoCs add what PermitNav has not measured yet:
 Both carry over to any later decision node, from any vendor or a local model. The
 re-ranking PoC can be rerun with the local bge cross-encoder's scores turned into
 probabilities, which would answer the same question with no data leaving the server.
+
+## 13. Results (2026-12-02)
+
+Both proofs of concept were run offline, on public golden data only, with `jev-1.14.0` (the
+version every one of the 10,731 calls reported; `/v1/models` offers only the moving aliases
+`jev-latest` and `jev-preview`, so a version cannot be pinned by name). Total cost **$0.46**
+of TypeSafe credit; no OpenRouter credit. The scripts, every cached answer and every arm's
+per-item results are kept outside the repository (`private/jev-poc/`); a rerun of the
+reports makes no call.
+
+### PoC 1: Jev as a re-ranker
+
+**Set-up.** Jev was plugged in as a `Reranker`, exactly where the bge cross-encoder goes:
+each ranking's top 20 candidates reordered by the Noul's probability. The queries were
+replayed from the recorded files, against the local corpus. The harness reproduces the
+retrieval eval exactly (dev R@5 0.576, the same as `permitnav eval --queries`; on the CI
+snapshot the same configuration gives 0.52). It used 2,880 (question, passage) pairs on dev
+and 640 on the versions slice, three runs each: $0.39. Jev counted about 45% more input
+tokens than the estimate from characters.
+
+**Ranking** (item-averaged; the CI is a paired bootstrap against fusion, 4,000 resamples):
+
+| Dev set, 48 items | R@1 | R@5 | R@10 | MRR | Law R@5 | Change in R@5 vs. fusion [95% CI] |
+|---|---|---|---|---|---|---|
+| Fusion (deployed) | 0.264 | 0.576 | 0.755 | 0.407 | 0.579 | |
+| bge re-ranker (local) | 0.264 | 0.632 | 0.719 | 0.418 | 0.633 | +0.056 [−0.035, +0.156] |
+| Jev, run 1 | 0.316 | 0.679 | 0.741 | 0.466 | 0.690 | +0.102 [−0.010, +0.214] |
+| Jev, run 2 | 0.326 | 0.668 | 0.747 | 0.475 | 0.677 | +0.092 [−0.021, +0.207] |
+| Jev, run 3 | 0.295 | 0.668 | 0.741 | 0.454 | 0.702 | +0.092 [−0.021, +0.207] |
+| Jev run 1, keep fusion order when the top two are within 0.05 | 0.399 | 0.681 | 0.727 | 0.503 | 0.717 | +0.104 [+0.021, +0.198] |
+
+- **Jev against bge, paired:** R@5 +0.04 (CI from about −0.05 to +0.13) and MRR +0.04 to
+  +0.06; not significant.
+- **The versions slice (12 items, not tuned on):**
+  - R@5: fusion 0.667, bge 0.833, Jev 0.833–0.875.
+  - MRR: fusion 0.302, bge 0.439, Jev 0.68–0.70. Jev against bge on MRR is +0.24 to +0.26,
+    with the CI above zero: Jev puts the right wording first more often.
+- **The fallback margin** (0.05) was chosen from two values tried on dev, and held on the
+  versions slice (R@5 0.875, MRR 0.762). It is one run and lightly tuned: a lead, not a
+  result.
+- **The family-rule trap** (`family-spouse-004`) is unchanged in every arm. Its deciding
+  sections are not among the top 20 candidates, so no re-ranker can reach them; that is a
+  recall problem of the first search.
+
+**Calibration** (run 1, 2,880 pairs, 75 labelled as expected sources, base rate 2.6%):
+Brier 0.134, **ECE 0.214**, AUC 0.850.
+
+- Of the 177 pairs Jev gave 0.9 or more, 12% are labelled expected sources.
+- Of the 1,502 it gave under 0.1, 0.3% are.
+- The labels list the sources an item *requires*, not every useful passage, so the
+  overconfidence is an upper bound. Even so, Jev's probability is a good *ranking* score
+  (AUC 0.85) and not a probability that can be read as "how likely this source is needed".
+
+**Stability** over three identical runs:
+
+- The median change in a pair's probability is 0.010 (p95 0.090), and 2.6% of pairs cross
+  0.5.
+- Yet the top-8 set of sources is the same in every run for only **13 of 48 questions**:
+  near-ties flip.
+- For PermitNav that would mean the same question answered from different sources from one
+  request to the next.
+
+**Latency and cost.** Per call: p50 185 ms, p95 256 ms, p99 319 ms. One call per passage made
+it about 2.2 s per question; batching the 20 passages of a ranking into one request was not
+tried. About $0.13 per run of 3,520 pairs, or roughly $0.002 per question.
+
+**Against the criteria of §10:**
+
+| Criterion | Result |
+|---|---|
+| R@5 +0.05 or more, with the CI above 0 | Size met; the CI's lower end is −0.01 to −0.02 (met only by the fallback arm, which was tuned on dev) |
+| Not below bge | Met |
+| Law and version R@5 not lower | Met |
+| The family-rule trap not worse | Met (unchanged) |
+| ECE 0.10 or less | **Failed: 0.21** |
+| The same top 8 in at least 90% of questions | **Failed: 27%** |
+| P95 under 1 s for 20 candidates | Not measured as one request; per call 256 ms |
+
+**Verdict: no-go.** Jev ranks Swedish legal text well, better than the deployed order and
+somewhat better than the local bge re-ranker. But it is not stable enough to choose an
+answer's sources, and its probabilities are not calibrated.
+
+**Neither re-ranker is a clear win, for different reasons.**
+
+- **The local bge re-ranker** gets about half of Jev's gain, is deterministic and keeps
+  questions on the server. But it is not free to run:
+  - It needs about 2.3 GB more memory. The VM has 2 vCPUs and 8 GB, with about 6.3 GB free
+    on 2026-12-02, so it fits.
+  - It needs CPU time the VM does not have. DESIGN.md measured 7.4–8.8 s for 40 pairs on
+    the Mac's CPU cores; this configuration scores 60 pairs, and a cloud vCPU is slower. So
+    it would probably add 15–30 s to every answer and hold both vCPUs while it runs.
+  - Running it properly means a larger machine or a GPU, which is a recurring cost.
+- **Jev** is fast and cheap: about 2.2 s per question as run here, one call per passage,
+  and probably under 0.5 s with batching (not measured). It costs about $0.002 per question
+  and needs no server capacity. Against it are the instability above and a further US
+  processor for people's questions.
+- **A hosted rerank API built on a deterministic cross-encoder** is the option not measured
+  (phase 3 listed it). EU data processing would have to be checked first.
+
+Today's order works, and the gain on offer is 6 to 10 points of R@5, so none of this needs
+deciding now.
+
+### PoC 2: Jev as a faithfulness screen
+
+**Set-up.** The 40 answers of `evals/judge/faithfulness/` were each sent with the question and
+the sources as the answer model saw them. Two wordings of the same Noul were tried, three
+runs each:
+
+- **(A)** "the answer states at least one factual claim that none of the sources states or
+  directly implies";
+- **(B)** "every factual claim … is stated by one of the sources or follows directly from
+  one".
+
+Both carry the same exemptions as the labelling rules. Scoring used the benchmark's own
+metric code against the maintainer's labels. The harness reproduces the stored judges'
+figures exactly. 240 calls cost $0.074.
+
+| Majority of three, threshold 0.5 | Accuracy | Precision | Recall | F1 | FP | FN |
+|---|---|---|---|---|---|---|
+| Gemini 3.8 Flash, low (live judge) | 38/40 | 100% | 19/21 | 0.95 | 0 | 2 |
+| Gemini 3.5 Flash-Lite, medium | 37/40 | 91% | 20/21 | 0.93 | 2 | 1 |
+| Gemini 3.5 Flash-Lite, low (judge until 2026-11-28) | 32/40 | 100% | 13/21 | 0.76 | 0 | 8 |
+| Jev, wording B | 33/40 | 85% | 17/21 | 0.83 | 3 | 4 |
+| Jev, wording A | 28/40 | 91% | 10/21 | 0.62 | 1 | 11 |
+
+- **The wording changes the verdict.** Wordings A and B ask the same thing, positively and
+  negatively, but the majority verdict differs for **11 of 40 answers**. Their probabilities
+  do not sum to 1 (A + B ranges 0.71–1.17). This is the documented weakness "decisions
+  follow the wording more than the definition", seen here.
+- **Run to run:** 7 verdicts change across three runs with wording A, and 2 with wording B.
+- **Its probabilities are compressed.** Wording A gives 0.20–0.90; most answers, faithful or
+  not, sit between 0.2 and 0.55. At 0.4 wording A would reach 32/40. That is a threshold
+  read off the same 40 answers, so it is not a result.
+- **As a screen it saves nothing.** A screen is only useful if it lets the LLM judge skip
+  answers without missing any. Catching all 21 unfaithful answers with wording A needs a
+  threshold of 0.2, which flags 39 of 40. So the live judge would still read nearly every
+  answer.
+- **The known cases:**
+  - Case 39 is missed by every judge and by Jev; the prompt exempts statements about the
+    sources.
+  - Case 23 ("får ges" where the source says "får inte ges") is caught by wording B and
+    missed by A.
+  - Case 28 (a requirement added inside a list) is missed by both wordings.
+- **Cost and latency:** $0.0003 per answer against about $0.004 for the live judge, and
+  0.24 s against 2.1 s. That saving does not matter for a judge that runs after the answer
+  has been sent, at cents a day.
+- **No reason is given.** A flag cannot be checked against the claim it rests on, so the
+  "right reason" measure of the benchmark cannot be computed for Jev.
+
+**Verdict: no-go.** It is below the live judge on every measure that matters, it depends on
+the wording, and as a screen it would not let the judge skip anything.
+
+### What was learned
+
+- **Ranking and probability are different properties.** Jev's scores ordered passages well
+  (AUC 0.85, a real R@5 and MRR gain), while the same scores were neither calibrated
+  (ECE 0.21) nor stable at the top. Any decision node has to be measured on both, and a
+  threshold policy needs the second.
+- **Small, real gains disappear in small samples.** With 48 items, a gain of +0.09 to +0.10
+  in R@5 has a CI that touches zero. Golden sets of this size can show that something is
+  much better; they cannot certify a modest gain.
+- **A bounded judgment over a long legal context is not easier for a decision model.**
+  Whether an answer is faithful is a claim-by-claim reading against Swedish sources. Here the
+  generative judge, which writes out the claims, did better, and its output can be checked.
+- **The existing division of labour holds:** dates, citations and limits in code; the
+  answer, the answer kind and the faithfulness check in generative models; better
+  ranking only once its running cost (a larger server, or a further processor) is worth
+  the gain. Nothing in these results argues for a new processor
+  or a new node.
