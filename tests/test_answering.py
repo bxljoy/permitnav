@@ -1071,6 +1071,28 @@ def test_the_prompt_answers_for_the_ordinary_work_permit_and_keeps_its_limits() 
     assert "work while an application is pending" in rule  # still asked back
 
 
+def test_the_prompt_does_not_take_a_section_it_was_not_shown_for_a_gap_in_the_law() -> None:
+    """Rule 3: the three months after a job ends are in 7 kap. 3 § utlänningslagen, which the
+    search does not find for the short question; 3 of 20 answers then said the period is
+    guidance "and not the law" (2026-12-04). Four wordings were measured (DESIGN.md); each
+    part held here was in the one kept, and a later edit must not drop one unmeasured."""
+    from permitnav.answering.answerer import load_prompt
+
+    rule = next(line for line in load_prompt().splitlines() if line.startswith("3. "))
+    assert "a selection, never the whole law" in rule
+    # Only what a web page alone states: a position paper is still called the agency's view.
+    assert "a rule that only a `web_page` source states" in rule
+    assert "never write that such a rule is not in the law" in rule
+    assert "unless a source says so in its own words" in rule  # a source may say it
+    assert "and stop there" in rule
+    assert "is always about a section you were shown and names it" in rule
+    # Measured and dropped: the permission that tripled "my sources hold no law text"
+    # (untrue ones included), and an example taken from a question the rule was measured on.
+    assert "include no law text" not in rule
+    assert '("X kap. Y § does not …")' in rule and "6 kap. 2 § does not" not in rule
+    assert "binding for its own staff but not for courts" in rule  # untouched by the above
+
+
 @pytest.mark.parametrize(
     "text",
     [
