@@ -6,7 +6,7 @@ It covers work permits (including the EU Blue Card), family members of work-perm
 
 > **Not legal advice.** PermitNav points to the rules; it cannot predict the outcome of an individual case. Always check with [Migrationsverket](https://www.migrationsverket.se).
 
-**Live at [permitnav.pixel-evolve.com](https://permitnav.pixel-evolve.com/)**, free with an account (sign in by email link or Google).
+**Live at [permitnav.pixel-evolve.com](https://permitnav.pixel-evolve.com/)**, free: ask up to 5 questions a day without an account, or sign in (by email link or Google) for 30 a day and to keep your conversations.
 
 **Status:** phases 1–5 of 8 done and most of phase 6: baseline RAG, evaluated retrieval and answering, a deployed, traced, monitored service, rule versions by date, and a measured agentic layer; then the chat UI, accounts and stored conversations, with open registration ahead of a wider beta. Built with an evaluation-first workflow: every change is measured on a reviewed golden set, and results on held-out questions are reported next to the tuned numbers, including where they fall short.
 
