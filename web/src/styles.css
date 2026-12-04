@@ -232,6 +232,12 @@ button:disabled { cursor: default; opacity: 0.55; }
   .row-delete { opacity: 1; padding: 0.6rem; } /* no hover to reveal it on a phone */
 }
 .row-confirm .error { flex: 1 1 100%; margin: 0; }
+/* Asking without an account: how many are left, with the way to sign in beside it. */
+.guest-note { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin-top: 0; margin-bottom: 0; }
+.guest-note span { flex: 1 1 16rem; }
+.guest-note .primary { min-height: 2.25rem; }
+.guest-way { margin: 0; text-align: center; }
+.guest-way .quiet { color: var(--accent); font-weight: 600; min-height: 2.75rem; }
 .unsaved { font-size: 0.85rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.75rem 0 0; }
 .answer-foot { display: grid; gap: 0.35rem; font-size: 0.8rem; color: var(--muted); }
 .answer-meta { margin: 0; display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; }

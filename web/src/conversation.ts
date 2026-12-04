@@ -58,6 +58,16 @@ export function claimConversation(owner: string): boolean {
   }
 }
 
+/** Whose the conversation kept in this browser is recorded as, without changing it; null:
+ * nobody's (nothing was ever kept here, or storage is blocked). */
+export function conversationOwner(): string | null {
+  try {
+    return storage()?.getItem(STORED_OWNER) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Forget whose conversation this browser held and how they left the list of conversations:
  * for an account that has been deleted, of which nothing is to stay here. */
 export function forgetAccount(): void {

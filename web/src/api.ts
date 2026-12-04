@@ -29,6 +29,8 @@ export interface AskResponse {
   // was not saved there (no account, or the saving failed).
   conversation_id?: string | null;
   message_id?: string | null; // the saved answer's own id, the same on every visit
+  // Asked without an account: how many more questions this internet address may ask today.
+  guest_left?: number | null;
 }
 
 export interface Source {
@@ -84,6 +86,16 @@ export const DAILY_LIMIT = "PermitNav has reached its limit for today. Try again
 export const USER_DAILY_LIMIT = "You have reached your limit of questions for today. It starts again at midnight, Swedish time.";
 export const TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and ask again.";
 
+/** The limits for asking without an account, in the server's words (api.py): this internet
+ * address has asked its questions for today, or all such questions for today are used up.
+ * Both are said with a way to sign in. */
+export const GUEST_DAILY_LIMIT = "You have asked as many questions as one can in a day without an account. Sign in to go on: it is free.";
+export const GUESTS_FULL = "PermitNav has answered as many questions without an account as it can today. Sign in to ask yours: it is free.";
+/** Whether a message is one of those: the page then offers the way to sign in beside it. */
+export function needsAccount(message: string | null): boolean {
+  return message === GUEST_DAILY_LIMIT || message === GUESTS_FULL;
+}
+
 /** A question for a conversation in the person's account that is not there any more
  * (deleted, perhaps in another tab), and for one that holds as many questions as it may. */
 export const CONVERSATION_GONE = "This conversation no longer exists. Start a new one.";
@@ -101,7 +113,7 @@ export function messageFor(status: number | undefined, kept = false, said?: stri
   if (status === 404) return kept ? CONVERSATION_GONE : QUESTION.missing;
   if (status === 409 && kept) return said === TOO_MANY_CONVERSATIONS || said === CONVERSATION_CHANGED ? said : CONVERSATION_FULL;
   // The person's own limit when the server says so in words this page knows; else the site's.
-  if (status === 429) return said === USER_DAILY_LIMIT || said === TOO_FAST ? said : DAILY_LIMIT;
+  if (status === 429) return said === USER_DAILY_LIMIT || said === TOO_FAST || needsAccount(said ?? null) ? (said as string) : DAILY_LIMIT;
   return QUESTION.failed;
 }
 
@@ -109,14 +121,22 @@ export function messageFor(status: number | undefined, kept = false, said?: stri
  * account (`SESSION`): nothing, because the browser sends the session cookie itself, which
  * this page cannot read. */
 export const SESSION = "";
+/** Asking without an account, where the server offers it: the page says so with each
+ * request, and the server counts it by the internet address it comes from. Never a token:
+ * those are trimmed before they are kept, and this begins with a space. */
+export const GUEST = " guest";
 export function authorization(token: string): Record<string, string> {
+  if (token === GUEST) return { "X-PermitNav-Guest": "1" };
   return token === SESSION ? {} : { Authorization: `Bearer ${token}` };
 }
 /** What a browser is told when the access token it holds is refused. */
 export const TOKEN_REFUSED = "The access token was not accepted. Enter it again.";
 /** The same, where the way back in is an account: there is nowhere to enter a token. */
 export const TOKEN_REFUSED_SIGN_IN = "The access token saved in this browser is no longer accepted. Sign in with your email address or Google.";
+/** What a page that asks without an account is told when the server no longer offers that. */
+export const NO_GUESTS = "Asking without an account is not available just now. Sign in to go on.";
 function signedOutMessage(token: string): string {
+  if (token === GUEST) return NO_GUESTS;
   return token === SESSION ? "You have been signed out. Sign in again." : TOKEN_REFUSED;
 }
 
@@ -332,6 +352,7 @@ export interface AuthConfig {
   deletions_replayed?: boolean; // deletions are listed outside the database and applied again after a restore
   tokens?: boolean; // beside accounts, a request may also come in with an access token
   daily_questions?: number; // questions one account may ask in a Stockholm day, where there is a limit
+  guest_questions?: number; // questions one internet address may ask in a day without an account, where that is offered
   maintainer_token?: boolean; // ... and the maintainer's own token is one (its questions are recorded in full)
 }
 

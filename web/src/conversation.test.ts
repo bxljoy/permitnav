@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { answerKey, answered, arrived, grouped, loadSide, saveSide, storedCount, titleOf, turnsFrom, withAnswered, claimConversation, conversationId, ownerOf, historyFor, loadToken, loadTurns, MAX_HISTORY, saveToken, saveTurns, type Turn } from "./conversation";
+import { answerKey, answered, arrived, grouped, loadSide, saveSide, storedCount, titleOf, turnsFrom, withAnswered, claimConversation, conversationId, conversationOwner, ownerOf, historyFor, loadToken, loadTurns, MAX_HISTORY, saveToken, saveTurns, type Turn } from "./conversation";
 
 function fakeStorage(): Storage {
   const data = new Map<string, string>();
@@ -229,3 +229,17 @@ describe("the list of an account's conversations", () => {
   });
 });
 
+describe("whose the browser's conversation is, before anyone enters", () => {
+  it("is read without being changed, so that a visitor is not let in over somebody's own", () => {
+    (globalThis as { window?: unknown }).window = { localStorage: fakeStorage() };
+    expect(conversationOwner()).toBeNull(); // nothing was ever kept here
+    const anna = ownerOf("anna@example.org");
+    claimConversation(anna);
+    expect(conversationOwner()).toBe(anna);
+    expect(conversationOwner()).toBe(anna); // looking does not claim
+    expect(claimConversation("guest")).toBe(false); // entering as a visitor would clear hers
+    expect(conversationOwner()).toBe("guest");
+    (globalThis as { window?: unknown }).window = { get localStorage(): Storage { throw new Error("blocked"); } };
+    expect(conversationOwner()).toBeNull();
+  });
+});

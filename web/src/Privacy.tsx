@@ -13,9 +13,9 @@ import { authConfig, type Operator } from "./api";
 export type Told =
   | "loading"
   | "failed"
-  | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean };
+  | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean };
 
-export const UPDATED = "1 December 2026";
+export const UPDATED = "4 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -53,6 +53,9 @@ export function Privacy({ told }: { told: Told }) {
   // Whether the operator's own token, whose questions are recorded in full, is set. Not
   // known: described as it is.
   const maintainerToken = known ? known.maintainerToken === true : true;
+  // Whether a visitor may ask here without an account. Not known: described as they may,
+  // the case that tells a person more.
+  const guests = known ? known.guests === true : true;
   return (
     <main className="notice">
       <article>
@@ -111,6 +114,12 @@ export function Privacy({ told }: { told: Told }) {
             <li>
               Our server keeps nothing you type, unless you save an answer for review: a conversation is kept in your
               own browser.
+            </li>
+          )}
+          {guests && (
+            <li>
+              If you ask without an account, our server keeps nothing you type. It counts how many questions come from
+              your internet address that day.
             </li>
           )}
           <li>
@@ -180,6 +189,29 @@ export function Privacy({ told }: { told: Told }) {
           </p>
         ) : (
           <p>Your conversations are not stored on our server: see the next section.</p>
+        )}
+
+        {guests && (
+          <>
+            <h2>What we keep when you ask without an account</h2>
+            <p>
+              Nothing you type is stored on our server. The conversation is kept in your browser's own storage on your
+              device, and "Delete conversation" removes it; it is not moved to an account if you sign in later. Your
+              questions are still sent to the AI model providers below to be answered, and a technical record without
+              any text is made of each, as described under "Who receives what you type". Saving an answer for review
+              needs an account.
+            </p>
+            <p>
+              <strong>How much is asked from your internet address:</strong> asking without an account is limited to a
+              few questions a day for each internet address, so our server counts them. The count is kept under a key
+              made from the address (for an IPv6 address, from the network it belongs to) with a secret that only our
+              server holds; the address itself is not stored with it, and the count says nothing about what was asked.
+              It is removed shortly after the day ends, Swedish time. An internet address can be shared, by a
+              workplace or a mobile network: the count is then shared too. Our server also keeps how many questions
+              were asked without an account by everyone together each day, for 35 days; that number says nothing about
+              who asked.
+            </p>
+          </>
         )}
 
         {(!kept || tokens) && (
@@ -339,6 +371,12 @@ export function Privacy({ told }: { told: Told }) {
             from your email address and cannot be turned back into it. It outlasts a deleted account so that a new
             account for the same address does not start a new daily limit.
           </li>
+          {guests && (
+            <li>
+              <strong>The count of questions asked from an internet address without an account:</strong> until
+              shortly after the day ends, Swedish time, under the key described above.
+            </li>
+          )}
           <li>
             <strong>The web server's log:</strong> at most 30 days. It holds the internet address, path and time of
             each request, never what you typed.
@@ -372,6 +410,7 @@ export function Privacy({ told }: { told: Told }) {
           it is made and can still be recovered for 7 days after that. Google carries out the removal on its own
           schedule, without a guaranteed time
           {kept ? ", so a deleted conversation or account remains in backups for about 40 days before it is gone for good" : ", so a deleted account remains in backups for about 40 days before it is gone for good"}.
+          {guests && " The same goes for the day's counts of questions, including the one kept for an internet address: the backup made that night holds it."}
         </p>
         {replayed === null ? (
           <p className="notice-gap">
@@ -432,8 +471,8 @@ export function Privacy({ told }: { told: Told }) {
           The only cookies are the ones that sign you in: one for your session, and two short-lived ones while a
           sign-in is under way. There are no analytics, advertising or third-party scripts. In your browser's storage
           the page keeps: {tokens ? "an access token if you use one; " : ""}the conversation when it is not saved to an account, with a
-          random identifier for it; a marker of whose conversation that is, derived from your email address, so that
-          another person signing in on the same browser is not shown it; which answers you saved for review, with the
+          random identifier for it; a marker of whose conversation that is, derived from your email address when you
+          are signed in, so that another person signing in on the same browser is not shown it; which answers you saved for review, with the
           codes that let you withdraw them; and whether you put the list of conversations away.
         </p>
 
@@ -454,7 +493,7 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           <li>
             <strong>Fair use.</strong> An account can ask a limited number of questions each day, and the service as a
-            whole has a daily limit. Do not use it in bulk by automated means, try to
+            whole has a daily limit.{guests && " Without an account, a smaller number can be asked from one internet address each day."} Do not use it in bulk by automated means, try to
             get around its limits or security, or use it to harm others. An account used that way can be closed.
           </li>
           <li>
@@ -490,6 +529,7 @@ export default function PrivacyPage() {
           // Without accounts, a token is the only way in; beside them, only where the server says.
           tokens: !config.enabled || config.tokens === true,
           maintainerToken: config.maintainer_token === true,
+          guests: typeof config.guest_questions === "number" && config.guest_questions > 0,
         }),
       () => setTold("failed"), // the rest of the page is still worth reading
     );

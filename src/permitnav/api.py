@@ -7,6 +7,11 @@ sent with it is let in too, without the per-person limits: the operator's choice
 log at every start). Without accounts, it is `Authorization: Bearer <API_TOKEN>`, and without
 API_TOKEN the app refuses to start, unless PERMITNAV_ALLOW_NO_AUTH=1 (local only).
 
+Where GUEST_DAILY_QUESTIONS is set (beside accounts only), a question may also be asked
+without an account: a few a day per internet address, and so many a day for all such
+questions together (permitnav.quota.Guests). Somebody asking that way can ask, open the
+sources an answer cites and click "Helpful?"; nothing else, and nothing of theirs is kept.
+
 MAINTAINER_TOKEN, when set, is a second token that is accepted everywhere API_TOKEN is. A
 question sent with it is the maintainer's own: its trace records the texts and is labelled
 "maintainer" (permitnav.tracing). Every other question is traced as metadata only.
@@ -49,7 +54,7 @@ from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
 from permitnav.auth.identity import IdentityError
-from permitnav.auth.routes import SESSION, Auth, Limiter, add_routes, clear_cookie
+from permitnav.auth.routes import SESSION, Auth, Limiter, _client, add_routes, clear_cookie
 from permitnav.auth.routes import from_environment as auth_from_environment
 from permitnav.auth.sessions import User
 from permitnav.conversations import Conversations, Stored, Thread
@@ -60,7 +65,7 @@ from permitnav.feedback import (
     FeedbackRefused,
     quiet_access_log,
 )
-from permitnav.quota import Quota
+from permitnav.quota import Guests, Quota
 from permitnav.retention import Retention, RetentionError
 from permitnav.retention import for_service as retention_for_service
 from permitnav.retention import sweep as retention_sweep
@@ -87,6 +92,25 @@ USER_DAILY_LIMIT = (
     "You have reached your limit of questions for today. It starts again at midnight, Swedish time."
 )
 TOO_FAST = "You are asking faster than PermitNav can answer. Wait a minute and ask again."
+# What somebody without an account is told at the limits for asking that way (the page shows
+# these word for word, with a way to sign in):
+GUEST_DAILY_LIMIT = (
+    "You have asked as many questions as one can in a day without an account."
+    " Sign in to go on: it is free."
+)
+GUESTS_FULL = (
+    "PermitNav has answered as many questions without an account as it can today."
+    " Sign in to ask yours: it is free."
+)
+NO_GUESTS = "an account is needed"
+GUEST_HEADER = "x-permitnav-guest"  # sent by a page that asks without an account
+# What an address may do without an account beside asking, in so many seconds: open the
+# sources of its answers, and click under them. Both cost a look in the database or less.
+GUEST_SOURCES = (120, 3600.0)
+GUEST_RATINGS = (10, 86400.0)
+# And all clicks without an account together: an address can be changed, the day's counts
+# of "helpful" must not be anybody's to fill.
+GUEST_RATINGS_ALL = (300, 86400.0)
 # About one's own account (the page shows these word for word):
 WRONG_CONFIRMATION = "That is not the address of this account. Nothing was deleted."
 NOT_DELETED = "Your account could not be deleted just now. Nothing was deleted. Try again later."
@@ -281,6 +305,8 @@ class AskResponse(BaseModel):
     conversation_id: uuid.UUID | None = None
     # The stored answer's own id: what the page knows a saved answer by on every visit.
     message_id: uuid.UUID | None = None
+    # Asked without an account: how many more questions the address may ask today.
+    guest_left: int | None = None
 
 
 class ConversationOut(BaseModel):
@@ -453,6 +479,12 @@ def _user(http: Request) -> User | None:
     return getattr(http.state, "user", None)
 
 
+def _guest(http: Request) -> str | None:
+    """The internet address a question without an account came from (`asker` puts it
+    there); None for everybody else."""
+    return getattr(http.state, "guest", None)
+
+
 def create_app(
     service: Service | None = None,
     token: str | None = None,
@@ -461,6 +493,7 @@ def create_app(
     auth: Auth | None = None,
     store: Conversations | None = None,
     quota: Quota | None = None,
+    guests: Guests | None = None,
     account: Account | None = None,
     ledger: ledgers.Ledger | None = None,
     keeper: Retention | None = None,
@@ -473,6 +506,8 @@ def create_app(
     None: nobody's are, and a conversation lives in its browser as before. `quota`: how
     much one signed-in person may ask (permitnav.quota); with accounts from the environment
     it is from the environment too (USER_DAILY_QUESTIONS), otherwise only what is given.
+    `guests`: how much may be asked without an account (permitnav.quota.Guests); None: an
+    account is needed. From the environment (GUEST_DAILY_QUESTIONS) when accounts are.
     `account`: a person's copy of their data and the deletion of their account
     (permitnav.account); made over the accounts' own database when not given. `ledger`:
     the list of deletions kept outside the database (permitnav.ledger); with accounts from
@@ -490,6 +525,13 @@ def create_app(
         auth = auth_from_environment()
         if auth is not None and quota is None:
             quota = quotas.from_environment(auth.secret)
+        if auth is not None and guests is None:
+            guests = quotas.guests_from_environment(auth.secret)
+        if auth is None and quotas.guests_wanted():
+            # Without accounts there is no way past the limit, and no site to be a guest of.
+            raise RuntimeError("GUEST_DAILY_QUESTIONS is set and AUTH_ENABLED is not")
+    if guests is not None and auth is None:
+        raise RuntimeError("questions without an account go beside accounts: there are none")
     if store is None and conversations.enabled():
         if auth is None:
             raise RuntimeError("CONVERSATION_STORE is set and AUTH_ENABLED is not")
@@ -509,6 +551,19 @@ def create_app(
         secret = auth.secret
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
+    guest_sources, guest_ratings = Limiter(*GUEST_SOURCES), Limiter(*GUEST_RATINGS)
+    guest_ratings_all = Limiter(*GUEST_RATINGS_ALL)
+
+    def within(limiter: Limiter, address: str) -> bool:
+        """Count one event for a visitor's address if it is within the limit. A limiter
+        that holds as many addresses as it can lets a new one through uncounted: many
+        addresses must not be a way to shut every other visitor out."""
+        who = quotas.network(address)
+        if limiter.full(who):
+            return False
+        limiter.allow(who)
+        return True
+
     stopping = threading.Event()  # set when the service stops: its threads end
 
     def listed() -> None:
@@ -811,6 +866,29 @@ def create_app(
             return False  # no accounts and no token: local use, allowed at startup
         raise HTTPException(status_code=401, detail="missing or wrong token")
 
+    def asker(
+        http: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        guest: Annotated[str | None, Header(alias=GUEST_HEADER)] = None,
+    ) -> bool:
+        """As `authorised`, and where questions may be asked without an account, lets
+        through a request that says it is one: for what such a person may do (ask, open a
+        source, click under an answer), not for anything of an account's.
+
+        The page says which it is, and the server does not guess it from a cookie: a page
+        that believes it is signed in must be told when it is not (401), not be answered
+        as somebody else. Saying "without an account" claims nothing: it is the least
+        anyone may do, and it is counted by the address the request came from, never by
+        anything the request says about itself. It must come from our own pages, as a
+        signed-in request must: another site cannot spend its visitors' questions here."""
+        if guest is None or (authorization or "").strip():
+            return authorised(http, authorization)
+        if guests is None or auth is None:
+            raise HTTPException(status_code=401, detail=NO_GUESTS)
+        auth.same_origin(http)
+        http.state.guest = _client(http)
+        return False
+
     @app.get("/health")
     def health() -> dict[str, str]:
         if not state["service"].healthy():
@@ -824,7 +902,7 @@ def create_app(
         page says where the questions are typed."""
         return {"ok": True, "recorded": maintainer}
 
-    @app.post("/rating", dependencies=[Depends(authorised)])
+    @app.post("/rating", dependencies=[Depends(asker)])
     def rating(given: RatingIn, http: Request) -> dict[str, bool]:
         """A person's click under an answer: helpful or not. Counted per day, and put on
         the answer's trace as a score. No text is sent or stored. `saved` is false when
@@ -838,8 +916,18 @@ def create_app(
         ask, or move the day's counts by clicking again.
 
         Sent with an access token (which is nobody in particular), or where no answers are
-        kept, there is no answer to tie it to: it is counted as it comes, on the trace named."""
+        kept, there is no answer to tie it to: it is counted as it comes, on the trace named.
+        So is a click without an account, and only so many from one address in a day."""
         user = _user(http)
+        address = _guest(http)
+        if address is not None:
+            # A click without an account is on an answer that was traced, or it is nothing;
+            # and only so many from one address, and from all of them, in a day.
+            if given.trace_id is None or guest_ratings_all.full("all"):
+                return {"saved": False}
+            if not within(guest_ratings, address):
+                return {"saved": False}
+            guest_ratings_all.allow("all")
         if store is not None and user is not None:
             if given.message_id is None:
                 return {"saved": False}
@@ -987,11 +1075,15 @@ def create_app(
             clear_cookie(response, SESSION)
             return {"deleted": True}
 
-    @app.post("/source", dependencies=[Depends(authorised)])
-    def source(request: SourceRequest) -> SourceOut:
+    @app.post("/source", dependencies=[Depends(asker)])
+    def source(request: SourceRequest, http: Request) -> SourceOut:
         """The full text of the exact wording an answer cited (the citation panel). By
         version id, since an older wording shares its unit with the current one; a POST
         body, so which sources a person opens never appears in a URL or an access log."""
+        address = _guest(http)
+        if address is not None and not within(guest_sources, address):
+            # Many times what reading one's answers takes: somebody copying the sources out.
+            raise HTTPException(status_code=429, detail="too many sources opened")
         try:
             found = state["service"].source(request.version_id)
         except Exception as error:
@@ -1030,11 +1122,11 @@ def create_app(
         return {"withdrawn": True}
 
     @app.post("/ask")
-    def ask(
-        request: AskRequest, http: Request, maintainer: bool = Depends(authorised)
-    ) -> AskResponse:
+    def ask(request: AskRequest, http: Request, maintainer: bool = Depends(asker)) -> AskResponse:
         try:
-            return _traced_ask(request, maintainer, top=_request_span(http), user=_user(http))
+            return _traced_ask(
+                request, maintainer, top=_request_span(http), user=_user(http), guest=_guest(http)
+            )
         except HTTPException:
             raise
         except Exception as error:
@@ -1044,7 +1136,7 @@ def create_app(
 
     @app.post("/ask/stream")
     async def ask_stream(
-        request: AskRequest, http: Request, maintainer: bool = Depends(authorised)
+        request: AskRequest, http: Request, maintainer: bool = Depends(asker)
     ) -> StreamingResponse:
         """The same answer as /ask, as server-sent events: `stage` events while it is being
         prepared ("understanding", "searching", "checking", "writing"), then one `answer`
@@ -1058,6 +1150,7 @@ def create_app(
         context = otel_context.get_current()  # the request's trace, carried into the worker
         top = _request_span(http)
         user = _user(http)
+        guest = _guest(http)
         gone = threading.Event()
 
         async def stream() -> AsyncIterator[str]:
@@ -1071,7 +1164,7 @@ def create_app(
             def work() -> tuple[str, dict[str, Any]] | None:
                 token = otel_context.attach(context)
                 try:
-                    response = _traced_ask(request, maintainer, progress, top, user)
+                    response = _traced_ask(request, maintainer, progress, top, user, guest)
                     return ("answer", response.model_dump(mode="json"))
                 except HTTPException as error:
                     return ("error", {"status": error.status_code, "message": error.detail})
@@ -1120,11 +1213,14 @@ def create_app(
         progress: Callable[[str], None] | None = None,
         top: Span | None = None,
         user: User | None = None,
+        guest: str | None = None,
     ) -> AskResponse:
         """`top`: the HTTP request's own span, the first row of the trace. It gets the
         conversation and user as the other spans do, and, for the maintainer's own question
         only, the question and the answer, so a list of traces shows them. `user`: the
-        signed-in person asking, if any: with a store, their conversation is kept."""
+        signed-in person asking, if any: with a store, their conversation is kept. `guest`:
+        the address a question without an account came from: counted by it, and it goes
+        no further than that count (not to a trace, a log or the answer)."""
         as_of = request.as_of or date.today()
         asked_at = datetime.now(UTC)
         # Where the question is kept. A refusal (not the person's conversation, a full one,
@@ -1138,15 +1234,20 @@ def create_app(
         # Counted against the person's day before any model is called, and given back if
         # the service then fails them (permitnav.quota).
         counted = None  # the day it was counted on
-        if refused is None:
+        left = None  # without an account: how many more the address may ask today
+        if refused is None and guest is not None:
+            refused, counted, left = _guests_limit(guest)
+        elif refused is None:
             refused, counted = _over_limit(user)
         # A refusal of ours (not their conversation, their own limit): no error of the service.
         declined = refused is not None and refused.status_code < 500
         # Whose question it is, as a label and never as a person: the maintainer's own, an
-        # account made for testing, an account, or the shared access token.
+        # account made for testing, an account, somebody without one, or the shared access token.
         traffic = (
             "maintainer"
             if maintainer
+            else "guest"
+            if guest is not None
             else "token"
             if user is None
             else "test"
@@ -1235,9 +1336,12 @@ def create_app(
                     # and a question written to break the reply must not be asked for free.
                     raise
                 except Exception:
-                    if counted is not None and quota is not None and user is not None:
+                    if counted is not None:
                         try:  # we failed before an answer was made: not one of their day's
-                            quota.give_back(user.id, counted)
+                            if guest is not None and guests is not None:
+                                guests.give_back(guest, counted)
+                            elif quota is not None and user is not None:
+                                quota.give_back(user.id, counted)
                         except Exception as failure:
                             log.error("question not given back: %s", type(failure).__name__)
                     raise
@@ -1259,6 +1363,7 @@ def create_app(
                         top.set_attribute("langfuse.observation.level", "ERROR")
                 raise
             response.recorded = maintainer
+            response.guest_left = left
             current.set_attribute("permitnav.kind", response.kind)
             if top is not None:
                 tracing.text(top, output=response.text)
@@ -1360,6 +1465,23 @@ def create_app(
         said = TOO_FAST if taken == "burst" else USER_DAILY_LIMIT
         return HTTPException(status_code=429, detail=said), None
 
+    def _guests_limit(
+        address: str,
+    ) -> tuple[HTTPException | None, date | None, int | None]:
+        """Whether a question without an account may be asked now from this address: the
+        refusal when it may not (else None), and when it was counted, the day it was
+        counted on and how many the address has left."""
+        assert guests is not None  # `asker` lets nobody through as a guest without it
+        try:
+            taken = guests.take(address)
+        except Exception as error:
+            _crashed(error)
+            return HTTPException(status_code=503, detail="try again in a moment"), None, None
+        if not isinstance(taken, str):
+            return None, taken[0], taken[1]
+        said = {"burst": TOO_FAST, "day": GUEST_DAILY_LIMIT}.get(taken, GUESTS_FULL)
+        return HTTPException(status_code=429, detail=said), None, None
+
     def _thread(request: AskRequest, user: User | None) -> Thread | None:
         """Where a signed-in person's question is kept (None: nowhere). A conversation that
         is not theirs is refused before anything is asked of a model."""
@@ -1390,6 +1512,7 @@ def create_app(
         tokens=lambda: state["token"] is not None or state["maintainer"] is not None,
         maintainer_token=lambda: state["maintainer"] is not None,
         daily_questions=quota.daily if quota is not None else None,
+        guest_questions=guests.daily if guests is not None else None,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so

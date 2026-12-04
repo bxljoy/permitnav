@@ -298,6 +298,15 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
     in a minute. The maintainer's role is not limited, and an access token is nobody in
     particular: for it, and for the site as a whole, `DAILY_SPEND_CAP_USD` is the limit.
     A person's count for today: `usage_day`, under a key that names nobody.
+  - **Questions without an account** (off unless set, and only with accounts on):
+    `GUEST_DAILY_QUESTIONS=5` lets a visitor ask that many questions per Stockholm day from
+    one internet address without signing in, and `GUEST_DAILY_TOTAL` (100 when not set)
+    bounds all such questions in a day together. The address is the one Caddy saw, so the
+    per-address limit holds only behind the proxy as deployed here; the total holds
+    everywhere. Set it in `.env` and restart the API; `0` or no value switches it off.
+    How many were asked that way each day:
+    `SELECT day, questions FROM usage_day WHERE subject_key = 'guests' ORDER BY day`.
+    The privacy notice describes this only where it is switched on.
   - **Reading a conversation** (only for a reason the privacy notice gives; every reading is
     recorded before anything is shown). `sudo $C exec api permitnav review flagged` lists what
     the automatic check flagged (ids, no text). To read one:
