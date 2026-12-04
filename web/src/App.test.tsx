@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, FinishScreen, Sidebar, SignInScreen, SourcePanel, UNSAVED_NOTE } from "./App";
+import { Answer, FinishScreen, GuestNote, Sidebar, SignInScreen, SourcePanel, swedishDay, TRY, UNSAVED_NOTE } from "./App";
 import type { AuthConfig } from "./api";
 
 const LAW: Citation = {
@@ -336,3 +336,52 @@ describe("a conversation kept in an account", () => {
   });
 });
 
+describe("asking without an account", () => {
+  const guest = (config: AuthConfig, offered = true) =>
+    words(renderToStaticMarkup(<SignInScreen config={config} message={null} onGuest={offered ? () => {} : undefined} />));
+  const note = (left: number | null, account?: number, keeps = true) =>
+    words(renderToStaticMarkup(<GuestNote terms={{ daily: 5, account, keeps }} left={left} onSignIn={() => {}} />));
+
+  it("is offered at the way in only where the server offers it, with how much", () => {
+    const open = { enabled: true, registration: "open" as const, daily_questions: 30, guest_questions: 5 };
+    expect(guest(open)).toContain("Continue without an account 5 questions a day");
+    expect(guest({ ...open, guest_questions: undefined }, false)).not.toContain("without an account");
+    // Once a link is on its way, the page says where it went and nothing else.
+    const sent = words(renderToStaticMarkup(<SignInScreen config={open} message={null} sent="anna@example.org" onGuest={() => {}} />));
+    expect(sent).not.toContain("Continue without an account");
+  });
+
+  it("says how many questions are left as the server counted them, and what an account adds", () => {
+    expect(note(null, 30)).toContain("Without an account: up to 5 questions a day. Sign in for up to 30 a day, and to keep your conversations.");
+    expect(note(3, 30)).toContain("3 of 5 questions left today without an account. Sign in for up to 30 a day");
+    expect(note(0, 30)).toContain("That was today's last question without an account.");
+    // No number is made up where accounts have no daily limit, and nothing is promised to be kept where it is not.
+    const plain = note(2, undefined, false);
+    expect(plain).toContain("2 of 5 questions left today without an account. Sign in to ask more.");
+    expect(plain).not.toContain("keep your conversations");
+    expect(note(1)).toContain("Sign in");
+    // After a refusal, said in the server's words above it, only the way on is said here.
+    const after = words(renderToStaticMarkup(<GuestNote terms={{ daily: 5, account: 30, keeps: true }} left={0} refused onSignIn={() => {}} />));
+    expect(after).toContain("Sign in for up to 30 a day, and to keep your conversations.");
+    expect(after).not.toContain("last question");
+    expect(TRY(5)).toBe("No account needed to try it: you can ask up to 5 questions a day.");
+  });
+
+  it("knows the day the server counts by, so that yesterday's count is not said today", () => {
+    expect(swedishDay(new Date("2026-12-04T22:59:00Z"))).toBe("2026-12-04"); // 23:59 in Stockholm
+    expect(swedishDay(new Date("2026-12-04T23:01:00Z"))).toBe("2026-12-05"); // past midnight there
+    expect(swedishDay(new Date("2026-06-30T21:59:00Z"))).toBe("2026-06-30"); // summer time
+    expect(swedishDay(new Date("2026-06-30T22:01:00Z"))).toBe("2026-07-01");
+  });
+
+  it("leaves out saving an answer for review, which takes an account, and keeps the click", () => {
+    const html = renderToStaticMarkup(
+      <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" visitor onRate={nothing} onReport={nothing} onWithdraw={nothing}
+        onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} />,
+    );
+    expect(html).not.toContain("Report a problem");
+    expect(html).toContain("Helpful?");
+    expect(html).toContain("Copy answer");
+    expect(card(response())).toContain("Report a problem"); // with a way in, as before
+  });
+});

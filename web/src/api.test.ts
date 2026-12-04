@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
+import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, GUEST, GUEST_DAILY_LIMIT, GUESTS_FULL, needsAccount, NO_GUESTS, source, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -236,3 +236,31 @@ describe("conversations kept in an account", () => {
   });
 });
 
+describe("asking without an account", () => {
+  it("says so with each request, and sends neither a token nor anything about who asks", async () => {
+    expect(authorization(GUEST)).toEqual({ "X-PermitNav-Guest": "1" });
+    expect(GUEST.trim()).not.toBe(GUEST); // never a token: those are trimmed before they are kept
+    const fetched = vi.fn(async () => streamOf([`event: answer\ndata: ${JSON.stringify({ ...ANSWER, guest_left: 4 })}\n\n`]));
+    vi.stubGlobal("fetch", fetched);
+    const answer = await askStream(GUEST, "q?", null, HERE, () => {});
+    expect(answer.guest_left).toBe(4);
+    const [, init] = fetched.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.headers).toEqual({ "Content-Type": "application/json", "X-PermitNav-Guest": "1" });
+    expect(JSON.parse(String(init.body))).toEqual({ question: "q?", as_of: null, history: [], conversation: HERE.kept ? "" : HERE.conversation });
+  });
+
+  it("gives the limits in the server's words, and knows them for what a sign-in gets past", async () => {
+    expect(messageFor(429, false, GUEST_DAILY_LIMIT)).toBe(GUEST_DAILY_LIMIT);
+    expect(messageFor(429, false, GUESTS_FULL)).toBe(GUESTS_FULL);
+    expect(needsAccount(GUEST_DAILY_LIMIT) && needsAccount(GUESTS_FULL)).toBe(true);
+    expect(needsAccount(DAILY_LIMIT) || needsAccount(USER_DAILY_LIMIT) || needsAccount(null)).toBe(false);
+    vi.stubGlobal("fetch", vi.fn(async () => streamOf([`event: error\ndata: ${JSON.stringify({ status: 429, message: GUESTS_FULL })}\n\n`])));
+    await expect(askStream(GUEST, "q?", null, HERE, () => {})).rejects.toMatchObject({ message: GUESTS_FULL, status: 429 });
+  });
+
+  it("is told when the server no longer offers it, as a way in that has closed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    await expect(askStream(GUEST, "q?", null, HERE, () => {})).rejects.toMatchObject({ message: NO_GUESTS, signedOut: true });
+    await expect(source(GUEST, 7)).rejects.toMatchObject({ message: NO_GUESTS, signedOut: true });
+  });
+});

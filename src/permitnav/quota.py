@@ -20,6 +20,11 @@ for them, and neither leaving nor a question written to break the reply may be a
 spend the site's budget for nothing.
 
 An access token is nobody in particular and is not counted here: the site's cap is its limit.
+
+Somebody without an account (`Guests`, only where GUEST_DAILY_QUESTIONS is set) is counted
+by the internet address they ask from, and all of them together against a number of their
+own, so that people nobody knows cannot use up what the accounts share. See docs/DESIGN.md,
+"Questions without an account".
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import os
 import threading
 import uuid
@@ -43,6 +49,10 @@ BURST = (6, 60.0)  # questions in so many seconds: faster than a person reads th
 KEPT_DAYS = 35  # how long a day's count is kept: a little over a month, for looking back
 CONNECT_TIMEOUT_S = 3
 MOST_KEYS = 10_000  # accounts whose key is remembered by this process
+GUEST_DAILY_TOTAL = 100  # all questions without an account in a day, unless the environment says
+GUEST_PREFIX = "guest:"  # what the key of an address's count begins with (an account's never does)
+GUESTS = "guests"  # the key all questions without an account are counted under, per day
+GUEST_TRIES = (20, 60.0)  # tries from one address in so many seconds, answered or refused
 
 DAY = "(now() AT TIME ZONE 'Europe/Stockholm')::date"
 
@@ -176,10 +186,161 @@ class Quota:
 
 def sweep(conn: psycopg.Connection) -> int:
     """Remove old counts whether or not anybody is limited now: what was counted while a
-    limit was on must not stay because the limit was switched off."""
-    return conn.execute(f"DELETE FROM usage_day WHERE day < {DAY} - %s", (KEPT_DAYS,)).rowcount  # noqa: S608
+    limit was on must not stay because the limit was switched off. A count kept for an
+    internet address goes as soon as its day is over: it has no use after it."""
+    old = conn.execute(f"DELETE FROM usage_day WHERE day < {DAY} - %s", (KEPT_DAYS,)).rowcount  # noqa: S608
+    guests = conn.execute(
+        f"DELETE FROM usage_day WHERE day < {DAY} AND left(subject_key, %s) = %s",  # noqa: S608
+        (len(GUEST_PREFIX), GUEST_PREFIX),
+    ).rowcount
+    return old + guests
 
 
 def from_environment(secret: str) -> Quota | None:
     daily = daily_from_environment()
     return Quota(secret, daily) if daily is not None else None
+
+
+# --- without an account ---------------------------------------------------------------
+
+
+def network(address: str) -> str:
+    """What one asker without an account is counted as: an IPv4 address, or the /64 an IPv6
+    address is in (a household or a phone is given a whole /64, and may use any address in
+    it). Anything that is not an address is one asker, whoever sends it."""
+    try:
+        ip = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return "unknown"
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network((ip, 64), strict=False).network_address) + "/64"
+    return str(ip)
+
+
+def guest_key(secret: str, address: str) -> str:
+    """The key an address's day is counted under: made with the server's secret, so the
+    table holds no address, and the same for every address of one IPv6 /64."""
+    made = hmac.new(secret.encode(), f"guest:{network(address)}".encode(), hashlib.sha256)
+    return GUEST_PREFIX + made.hexdigest()
+
+
+class Guests:
+    """Questions asked without an account: `daily` per internet address and Stockholm day,
+    and `total` for all such questions together in a day. An address is not a person (an
+    office, a university or a mobile network shares one), so the limit is low and the way
+    past it is an account; and an address can be changed, so the total is the limit that
+    holds: what is asked without an account never costs more than `total` questions a day."""
+
+    def __init__(
+        self,
+        secret: str,
+        daily: int,
+        total: int = GUEST_DAILY_TOTAL,
+        database_url: str | None = None,
+        connect: Callable[[], psycopg.Connection] | None = None,
+        burst: Limiter | None = None,
+    ) -> None:
+        if daily < 1 or total < 1:
+            raise ValueError("a daily limit is at least one question")
+        self.daily, self.total = daily, total
+        self._secret = secret
+        self._connect = connect or (
+            lambda: psycopg.connect(
+                database_url or db.database_url(), connect_timeout=CONNECT_TIMEOUT_S
+            )
+        )
+        self._burst = burst or Limiter(*BURST)
+        self._tries = Limiter(*GUEST_TRIES)
+
+    def take(self, address: str) -> tuple[date, int] | str:
+        """Count one question for the address if it may be asked. Returns the Stockholm day
+        it was counted on and how many the address has left today, else why not: "burst"
+        (too fast), "day" (the address's questions for today are used up) or "full" (as
+        many were asked without an account today as may be). Counted for the address and
+        for all together, or for neither."""
+        who = network(address)
+        # Every try is counted here, in memory, also one that is then refused: an address
+        # at its limit that keeps asking must not get a database connection each time.
+        # Looked at and then counted, as the other limit is: when the limiter holds as
+        # many addresses as it can, a new one is let through and not turned away.
+        if self._burst.full(who) or self._tries.full(who):
+            return "burst"
+        self._tries.allow(who)
+        key = guest_key(self._secret, address)
+        count = (
+            "INSERT INTO usage_day AS u (subject_key, questions) VALUES (%s, 1)"
+            " ON CONFLICT (subject_key, day) DO UPDATE SET questions = u.questions + 1"
+            " WHERE u.questions < %s RETURNING u.day, u.questions"
+        )
+        refused = None
+        with self._connect() as conn, conn.transaction():
+            # The address first, always, then the row all share: one order, so two
+            # questions at once wait for each other and never for each other's row.
+            mine = conn.execute(count, (key, self.daily)).fetchone()
+            if mine is None:
+                return "day"
+            if conn.execute(count, (GUESTS, self.total)).fetchone() is None:
+                refused = "full"
+                raise psycopg.Rollback  # the address's count is not kept either
+        if refused is not None:
+            return refused
+        self._burst.allow(who)
+        day: date = mine[0]
+        return day, self.daily - mine[1]
+
+    def give_back(self, address: str, day: date) -> None:
+        """A question counted on `day` got no answer through no doing of the asker's:
+        uncount it, for the address and for all together."""
+        key = guest_key(self._secret, address)
+        with self._connect() as conn, conn.transaction():
+            for which in (key, GUESTS):
+                conn.execute(
+                    "UPDATE usage_day SET questions = questions - 1 WHERE subject_key = %s"
+                    " AND day = %s AND questions > 0",
+                    (which, day),
+                )
+
+    def asked(self) -> int:
+        """How many questions were asked without an account today."""
+        with self._connect() as conn, conn.transaction():
+            row = conn.execute(
+                f"SELECT questions FROM usage_day WHERE subject_key = %s AND day = {DAY}",  # noqa: S608
+                (GUESTS,),
+            ).fetchone()
+        return row[0] if row else 0
+
+
+def _whole(name: str, default: int | None) -> int | None:
+    """A limit from the environment: `default` when it is not set. Anything but a whole
+    number from 0 stops the start: a mistyped limit must never mean "no limit"."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        number = -1
+    if number < 0:
+        raise RuntimeError(f"{name} must be a whole number: {value!r}")
+    return number
+
+
+def guests_from_environment(secret: str) -> Guests | None:
+    """Whether questions may be asked without an account, and how many: GUEST_DAILY_QUESTIONS
+    per address and day (not set, or 0: none, an account is needed) and GUEST_DAILY_TOTAL
+    for all of them together (100 when not set). A total of 0 beside a limit per address
+    stops the start: it would say "open" on the page and answer nobody."""
+    daily = _whole("GUEST_DAILY_QUESTIONS", None)
+    if not daily:
+        return None
+    total = _whole("GUEST_DAILY_TOTAL", GUEST_DAILY_TOTAL)
+    if not total:
+        raise RuntimeError("GUEST_DAILY_TOTAL must be at least 1 beside GUEST_DAILY_QUESTIONS")
+    return Guests(secret, daily, total)
+
+
+def guests_wanted() -> bool:
+    """Whether the environment asks for questions without an account at all."""
+    return bool(_whole("GUEST_DAILY_QUESTIONS", None))

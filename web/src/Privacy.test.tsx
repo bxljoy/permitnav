@@ -248,6 +248,30 @@ describe("the privacy notice", () => {
     expect(text(page("loading"))).toContain("What we keep when you use an access token");
   });
 
+  it("speaks of asking without an account only where the server offers it, and says what is counted", () => {
+    const offered = text(page({ ...(by({ name: "Example AB" }, true, false) as object), guests: true } as Told));
+    expect(offered).toContain("What we keep when you ask without an account");
+    expect(offered).toContain("If you ask without an account, our server keeps nothing you type. It counts how many questions come from your internet address that day.");
+    expect(offered).toContain("with a secret that only our server holds; the address itself is not stored with it");
+    expect(offered).toContain("for an IPv6 address, from the network it belongs to");
+    expect(offered).toContain("It is removed shortly after the day ends, Swedish time.");
+    expect(offered).toContain("An internet address can be shared");
+    expect(offered).toContain("it is not moved to an account if you sign in later");
+    expect(offered).toContain("Saving an answer for review needs an account.");
+    // Not claimed to be gone at once everywhere: the night's backup holds the day's count.
+    expect(offered).toContain("The same goes for the day's counts of questions, including the one kept for an internet address");
+    expect(offered).toContain("Without an account, a smaller number can be asked from one internet address each day.");
+    expect(offered).toContain("The count of questions asked from an internet address without an account: until shortly after the day ends");
+    // The questions still go where everybody's go, and that is said in the same section.
+    expect(offered).toContain("Your questions are still sent to the AI model providers below to be answered, and a technical record without any text is made of each");
+    const closed = text(page(by({ name: "Example AB" }, true, false)));
+    for (const unsaid of ["ask without an account", "asked from an internet address", "the one kept for an internet address", "a smaller number can be asked"]) {
+      expect(closed).not.toContain(unsaid);
+    }
+    // Not known yet: described as offered, the case that tells a person more.
+    expect(text(page("loading"))).toContain("What we keep when you ask without an account");
+  });
+
   it("says nothing is kept on the server where the server keeps no conversations", () => {
     const off = text(page(by({ name: "Example AB" }, false)));
     expect(off).toContain(

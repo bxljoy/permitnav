@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { account, ApiError, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, TOKEN_REFUSED, TOKEN_REFUSED_SIGN_IN, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
+import { account, ApiError, GUEST, GUEST_DAILY_LIMIT, needsAccount, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, TOKEN_REFUSED, TOKEN_REFUSED_SIGN_IN, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
-import { answerKey, arrived, grouped, loadSide, saveSide, storedCount, claimConversation, conversationId, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
+import { answerKey, arrived, grouped, loadSide, saveSide, storedCount, claimConversation, conversationId, conversationOwner, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
   addPending,
@@ -36,6 +36,8 @@ const WELCOME_HEADLINE = "Swedish immigration answers, backed by sources.";
 const WELCOME_ABOUT = "Ask about Swedish work and residence permits in English or Swedish.";
 // Left out on a phone, where the points under the sign-in say the same.
 const WELCOME_MORE = "See the laws, court rulings and Migrationsverket guidance behind the answers, including the rules that applied on a date you choose.";
+/** Said on the empty page to a visitor who has not signed in. */
+export const TRY = (daily: number) => `No account needed to try it: you can ask up to ${daily} questions a day.`;
 const ABOUT = "In English or Swedish. Answers cite the law and Migrationsverket's pages, as they apply on the date you choose.";
 
 const SITUATION_LABEL: Record<string, string> = {
@@ -57,6 +59,7 @@ type Gate =
   | { at: "sign-in"; config: AuthConfig }
   | { at: "finish"; config: AuthConfig; code: string }
   | { at: "in"; token: string; config: AuthConfig; email?: string };
+// `token: GUEST`: asking without an account, where the server offers that.
 
 const OFF: AuthConfig = { enabled: false };
 
@@ -72,6 +75,14 @@ function enter(owner: string): void {
   }
 }
 
+/** Whose the browser's conversation is while nobody is signed in and no token is used. */
+const VISITOR = "guest";
+
+/** Today's date where the server counts its days (YYYY-MM-DD). */
+export function swedishDay(now = new Date()): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm" }).format(now);
+}
+
 export default function App() {
   const [gate, setGate] = useState<Gate>(() => {
     const stored = loadToken();
@@ -79,6 +90,9 @@ export default function App() {
     return stored && !linkInAddress() ? { at: "in", token: stored, config: OFF } : { at: "loading" };
   });
   const [notice, setNotice] = useState<string | null>(null);
+  // Set when the person asked for the way in (a new sign-in link): if nobody turns out to
+  // be signed in, they are shown it, also where a visitor may ask without an account.
+  const wantsSignIn = useRef(false);
 
   useEffect(() => {
     if (gate.at !== "loading") return;
@@ -98,6 +112,19 @@ export default function App() {
         const who = await account();
         if (!live) return;
         if (!who) {
+          // Where the server offers it, a visitor asks straight away, without an account.
+          // Not when there is something to tell them first (a sign-in that did not work,
+          // a session that ended): that is said at the way in.
+          // And not in a browser that holds somebody's conversation or their notes of
+          // answers saved for review (an account whose session ended): entering as a
+          // visitor clears those, which only the person's own choice at the way in may do.
+          const nobodys = conversationOwner() === VISITOR || (loadTurns().length === 0 && Object.keys(loadReports()).length === 0);
+          const asked = wantsSignIn.current;
+          wantsSignIn.current = false;
+          if (config.guest_questions && !problem && !notice && !asked && nobodys) {
+            enter(VISITOR);
+            return setGate({ at: "in", token: GUEST, config });
+          }
           // A token this browser held was refused: on this page it cannot be entered again.
           setNotice((said) => (said === TOKEN_REFUSED ? TOKEN_REFUSED_SIGN_IN : said));
           return setGate({ at: "sign-in", config });
@@ -143,14 +170,29 @@ export default function App() {
       />
     );
   }
-  if (gate.at === "sign-in") return <SignInScreen config={gate.config} message={notice} />;
+  if (gate.at === "sign-in") {
+    const config = gate.config;
+    const asGuest = () => {
+      enter(VISITOR);
+      setNotice(null);
+      setGate({ at: "in", token: GUEST, config });
+    };
+    return <SignInScreen config={config} message={notice} onGuest={config.guest_questions ? asGuest : undefined} />;
+  }
   if (gate.at === "finish") {
     const leave = () => {
       window.history.replaceState(null, "", "/"); // the code is out of the address either way
       setNotice(null);
       setGate({ at: "loading" }); // who is signed in now is the server's to say
     };
-    return <FinishScreen code={gate.code} onSignedIn={leave} onGiveUp={leave} />;
+    // Giving up is for asking a new link. Who is signed in is still the server's to say (a
+    // used link opened by someone who is signed in leads back to their conversations); if
+    // nobody is, the way in is shown, also where a visitor may ask without an account.
+    const giveUp = () => {
+      wantsSignIn.current = true;
+      leave();
+    };
+    return <FinishScreen code={gate.code} onSignedIn={leave} onGiveUp={giveUp} />;
   }
   const { token, config } = gate;
   return (
@@ -158,6 +200,11 @@ export default function App() {
       token={token}
       kept={token === SESSION && config.conversations === true}
       email={gate.email}
+      guest={token === GUEST ? { daily: config.guest_questions ?? 0, account: config.daily_questions, keeps: config.conversations === true } : undefined}
+      onSignIn={() => {
+        setNotice(null);
+        setGate({ at: "sign-in", config });
+      }}
       onSignedOut={async (message, forget) => {
         if (token === SESSION && forget && !(await signOut())) {
           // Not confirmed by the server: still signed in, and nothing here is cleared.
@@ -191,7 +238,7 @@ export function PrivacyLink({ children }: { children: string }) {
  * sent by email, or with Google when the server offers it. The page is never given a token:
  * the server keeps the session in a cookie this page cannot read. What is said about the
  * service here is said in the words the service itself uses once the person is in. */
-export function SignInScreen({ config, message, sent = null }: { config: AuthConfig; message: string | null; sent?: string | null }) {
+export function SignInScreen({ config, message, sent = null, onGuest }: { config: AuthConfig; message: string | null; sent?: string | null; onGuest?: () => void }) {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [busy, setBusy] = useState(false);
@@ -300,6 +347,14 @@ export function SignInScreen({ config, message, sent = null }: { config: AuthCon
                 </p>
               </form>
             </>
+          )}
+          {onGuest && !sentTo && (
+            <p className="guest-way">
+              <button type="button" className="quiet" onClick={onGuest}>
+                Continue without an account
+              </button>
+              {config.guest_questions ? <span className="muted small"> {config.guest_questions} questions a day</span> : null}
+            </p>
           )}
           <p className="muted small card-foot">
             Signing in is handled by Google's identity service, which receives your email address.
@@ -431,7 +486,42 @@ function TokenScreen({ message, onToken }: { message: string | null; onToken: (t
 /** `kept`: the person is signed in to an account whose conversations the server keeps. The
  * conversation shown is then one of theirs from the server, and nothing of it is kept in
  * this browser; otherwise it lives in this browser only, as before accounts. */
-function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolean; email?: string; onSignedOut: (message: string, forget?: boolean) => void }) {
+/** What the page says to somebody asking without an account: how many questions a day one
+ * internet address has, and what an account would add (as the server states both). */
+export interface GuestTerms {
+  daily: number;
+  account?: number; // questions a day with an account, where there is a limit
+  keeps: boolean; // an account's conversations are kept on the server
+}
+
+/** How many questions are left today without an account, said under the conversation.
+ * `left`: as the server counted it with the last answer; null before the first. `refused`:
+ * a question was just refused at a limit, in the server's words above this note: only the
+ * way on is said here. */
+export function GuestNote({ terms, left, refused, onSignIn }: { terms: GuestTerms; left: number | null; refused?: boolean; onSignIn: () => void }) {
+  const more = terms.account ? `Sign in for up to ${terms.account} a day` : "Sign in to ask more";
+  const count = refused
+    ? ""
+    : left === null
+      ? `Without an account: up to ${terms.daily} questions a day. `
+      : left === 0
+        ? "That was today's last question without an account. "
+        : `${left} of ${terms.daily} questions left today without an account. `;
+  return (
+    <p className="guest-note" role="status">
+      <span>
+        {count}
+        {more}
+        {terms.keeps ? ", and to keep your conversations." : "."}
+      </span>
+      <button type="button" className="primary small" onClick={onSignIn}>
+        Sign in
+      </button>
+    </p>
+  );
+}
+
+function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: string; kept: boolean; email?: string; guest?: GuestTerms; onSignIn: () => void; onSignedOut: (message: string, forget?: boolean) => void }) {
   // The list of conversations has two ways of being there, each with its own state. Beside
   // the page, where there is room: shown unless the person put it away (remembered in this
   // browser). Over the page, where there is not (a narrow screen, or a mid-width one with a
@@ -456,12 +546,20 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
   const [reports, setReports] = useState<Reports>(() => loadReports()); // answers saved for review
   const alive = useRef(true);
   const [recorded, setRecorded] = useState(false); // this token's questions are kept with their text
+  // Without an account: questions left, as the server counted them, and the Swedish day
+  // that count was for. Said only on that day: tomorrow it is no longer true.
+  const [counted, setCounted] = useState<{ left: number; day: string } | null>(null);
+  const left = counted && counted.day === swedishDay() ? counted.left : null;
+  const setLeft = (n: number) => setCounted({ left: n, day: swedishDay() });
   useEffect(() => {
     alive.current = true;
-    checkToken(token).then(
-      (r) => alive.current && setRecorded(r.recorded === true),
-      () => {}, // a wrong token shows on the first question
-    );
+    // Without an account there is nothing to check: nothing of it is ever recorded in full.
+    if (!guest) {
+      checkToken(token).then(
+        (r) => alive.current && setRecorded(r.recorded === true),
+        () => {}, // a wrong token shows on the first question
+      );
+    }
     const onStorage = (e: StorageEvent) => {
       if (isReportsKey(e.key)) setReports(loadReports()); // another tab saved or withdrew
     };
@@ -644,6 +742,8 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
       const savedTo = kept ? (response.conversation_id ?? null) : null;
       // The account's list is told also when another conversation is on the screen by now.
       if (savedTo && alive.current) setList((l) => withAnswered(l, savedTo, question, now));
+      // How many are left is the address's, whatever became of the conversation meanwhile.
+      if (guest && typeof response.guest_left === "number" && alive.current) setLeft(response.guest_left);
       if (generation.current !== mine) return; // the conversation was deleted, or left, meanwhile
       setRecorded(response.recorded === true); // also when the check at sign-in did not get through
       if (savedTo) setCurrent(savedTo);
@@ -674,6 +774,7 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
         await show(current);
         if (!alive.current) return;
       }
+      if (guest && e instanceof ApiError && e.message === GUEST_DAILY_LIMIT) setLeft(0);
       setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
     } finally {
       if (generation.current === mine) setPending(null);
@@ -836,18 +937,25 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
                 Account
               </a>
             )}
-            <button
-              type="button"
-              className="quiet"
-              title={
-                Object.keys(reports).length > 0
-                  ? "Also deletes this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
-                  : "Also deletes this conversation from this browser"
-              }
-              onClick={signOut}
-            >
-              Sign out
-            </button>
+            {guest ? (
+              // Not while an answer is on its way: leaving would lose it, and it is counted.
+              <button type="button" className="primary small" disabled={!!pending} onClick={onSignIn}>
+                Sign in
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="quiet"
+                title={
+                  Object.keys(reports).length > 0
+                    ? "Also deletes this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
+                    : "Also deletes this conversation from this browser"
+                }
+                onClick={signOut}
+              >
+                Sign out
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -870,10 +978,11 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
         )}
         {!kept && (
           <p className="ai-notice kept">
+            {guest && "You are asking without an account. This conversation is kept in this browser only, and is not moved to an account if you sign in. "}
             Your questions are sent to AI model providers to be answered. <PrivacyLink>Privacy and terms</PrivacyLink>
           </p>
         )}
-        {turns.length === 0 && !pending && !opening && <Empty onPick={send} />}
+        {turns.length === 0 && !pending && !opening && <Empty onPick={send} guest={guest} />}
         {turns.map((turn, i) =>
           turn.role === "user" ? (
             <Question key={i} text={turn.text} asOf={turn.asOf} />
@@ -887,6 +996,7 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
               rated={turn.rated}
               kept={kept}
               unsaved={turn.unsaved}
+              visitor={!!guest}
               onRate={(helpful) => rateAnswer(turn.at, turn.response, helpful)}
               onReport={(feedback, code) => report(answerKey(turn, kept), feedback, code)}
               onWithdraw={(code) => withdraw(answerKey(turn, kept), code)}
@@ -897,6 +1007,8 @@ function Chat({ token, kept, email, onSignedOut }: { token: string; kept: boolea
         )}
         {pending && <Pending started={pending.started} stages={pending.stages} followOn={pending.followOn} />}
         {error && <p className="error" role="alert">{error}</p>}
+        {/* At a limit of asking without an account, the note below is the way on. */}
+        {guest && (turns.length > 0 || needsAccount(error)) && !pending && <GuestNote terms={guest} left={left} refused={needsAccount(error)} onSignIn={onSignIn} />}
         <div ref={end} />
       </main>
 
@@ -1019,11 +1131,12 @@ export function Sidebar({ list, current, answering, opening, deleting, email, ha
   );
 }
 
-function Empty({ onPick }: { onPick: (q: string) => void }) {
+function Empty({ onPick, guest }: { onPick: (q: string) => void; guest?: GuestTerms }) {
   return (
     <section className="empty">
       <h1>{HEADLINE}</h1>
       <p className="muted">{ABOUT}</p>
+      {guest && <p className="muted small">{TRY(guest.daily)}</p>}
       <div className="examples">
         {EXAMPLES.map((q) => (
           <button key={q} type="button" className="example" onClick={() => onPick(q)}>
@@ -1056,6 +1169,7 @@ interface AnswerProps {
   rated?: "helpful" | "not_helpful";
   kept?: boolean; // the conversation is saved to the person's account
   unsaved?: boolean; // ... and this answer could not be
+  visitor?: boolean; // asked without an account: saving an answer for review takes one
   onRate: (helpful: boolean) => Promise<void>;
   onReport: (feedback: FeedbackCase, code: string) => Promise<void>;
   onWithdraw: (code: string) => Promise<void>;
@@ -1065,7 +1179,7 @@ interface AnswerProps {
   active?: Citation;
 }
 
-export function Answer({ response, at, question, reported, rated, kept, unsaved, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
+export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
@@ -1191,7 +1305,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         <button type="button" className="quiet small" onClick={copy}>
           {copied ? "Copied" : "Copy answer"}
         </button>
-        {response.kind !== "failed" && !reported && !reporting && (
+        {response.kind !== "failed" && !reported && !reporting && !visitor && (
           <button type="button" className="quiet small" onClick={() => setReporting(true)}>
             Report a problem
           </button>
