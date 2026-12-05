@@ -2725,3 +2725,27 @@ The paid runs above were made before these fixes. Afterwards the search was meas
 
 **Cost.** $2.62: $1.74 for the six dev runs and $0.88 for the probes. The retrieval comparisons cost nothing (two translations, $0.0001).
 
+### CI's corpus with points (2026-12-05)
+
+**Why.** The points of law sections were merged with a CI corpus that has none (`eval-corpus-2026-11-23`), so CI's gates exercised the lead rule and not the points: a change that broke the points would have passed.
+
+**What the new snapshot is.** `eval-corpus-2026-12-05` is the 23 November snapshot with the points added and nothing else: the old snapshot loaded into an empty database, `permitnav index` run on it (0 new text chunks, 1,353 points, embedded with bge-m3), exported. The wordings, links, translations and text chunks are the same rows, and the recorded queries are unchanged, so a difference in the numbers is the points. It is not a fresh reading of the sources; the local working database was not used, because it also holds the description experiment's chunks.
+
+**The export keeps a source's own text only** (`snapshot.KINDS`: `text` and `point`). Before, it took every `structure` chunk, which in a database that had run the description experiment would have published model-written descriptions as "public source text". The 23 November snapshot holds none (checked: 6,250 chunks, all `text`). The manifest now names the kinds.
+
+**Measured on the new corpus** (recorded queries, no model):
+
+| | dev R@5 | dev MRR | versions R@5 | versions MRR | 201 found |
+|---|---|---|---|---|---|
+| neither option | 0.5764 | 0.4075 | 0.6667 | 0.3021 | no |
+| lead rule only | 0.6181 | 0.4115 | 0.6667 | 0.3160 | no |
+| both (the defaults) | 0.6181 | 0.4162 | 0.7500 | 0.3889 | yes, both languages |
+
+**The gates, set just under what was measured,** as the versions slice's were: dev R@5 0.61 and MRR 0.41 (were 0.52 and 0.35, set on 22 November and not raised since); versions R@5 0.74 and MRR 0.38 (were 0.66 and 0.30). Item 201 in both languages joins item 104 as a required find: without points it fails ("no expected source in the top 8"), with them it passes. Between them the gates now hold both options at search time: the dev minimum fails without the lead rule, and the versions minimum and item 201 fail without the points. They do not hold the cutting: CI searches the points stored in the snapshot and never runs `permitnav index`, so a change to `chunking.points` or `build_points` cannot move a gate. The cutter has its own unit tests, and a change to it needs a new snapshot to be measured. A minimum this close fails on the loss of one item; that is the intent, and a change that trades one item for another for a good reason resets it.
+
+**The smoke slices** search the same corpus with the real answer model. Run once on the new corpus before the change: 12 of 12 and 4 of 4 ($0.03).
+
+**Code review (2026-12-05), seven findings.** Two were the publishing steps not yet done when the review ran (the release and its checksum). The others, all changed: the round-trip test searched without points, so it now searches a point's own words on both sides and requires a hit found through a point; the test read the file in the platform's encoding; the snapshot was first exported from a tree with uncommitted changes, so it was exported again from the commit that holds the export's filter; the claim about the gates said more than they hold (above); and the server setup steps in `infra/README.md` still named the 22 November snapshot (older than this change).
+
+**Not done.** A fresh snapshot of today's sources. The corpus is twelve days old; that is fine for a gate that asks whether the code changed the result, and it means a golden item written against a newer wording cannot be tested in CI.
+

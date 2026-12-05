@@ -129,7 +129,9 @@ requests from forks:
 
 - **The corpus** comes from a public GitHub release asset, `eval-corpus.txt.gz` (tag
   `eval-corpus-YYYY-MM-DD`): the wordings the sources show now, their links, page
-  translations and `structure` chunks with bge-m3 embeddings. Public source text only:
+  translations and `structure` chunks with bge-m3 embeddings (a wording's text and, since
+  `eval-corpus-2026-12-05`, the numbered points of law sections; never a model-written
+  description of a section, which the export leaves out). Public source text only:
   statutes (Källa: Sveriges riksdag), Migrationsverket's text (Källa: Migrationsverket) and
   MIG rulings (Sveriges Domstolar, CC0), and since `eval-corpus-2026-11-23` the statute history
   rebuilt from the official SFS acts (phase 4; also no copyright). Never the change log. CI
@@ -138,7 +140,9 @@ requests from forks:
   its Swedish translation and the translation's vector, recorded from a local run. The
   version-dependent slice (`golden.versions.jsonl`) has its own, `queries.versions.json`, and
   its own minimums.
-- **The gate**: the job fails if overall R@5 or MRR fall below the minimums in the workflow.
+- **The gate**: the job fails if overall R@5 or MRR fall below the minimums in the workflow,
+  or if an item named with `--must-find` has an expected source group missing from the top
+  eight (item 104, and item 201, which is found only through a point of its law section).
   With the corpus and the queries fixed, the eval is deterministic: a change in its numbers
   comes from the code under review.
 
