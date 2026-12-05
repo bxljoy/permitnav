@@ -64,16 +64,36 @@ def test_an_unknown_replay_format_is_rejected(tmp_path: Path) -> None:
         QueryCache.load(path)
 
 
-def _indexed_corpus(url: str) -> None:
-    from permitnav.corpus.indexing import build_chunks, embed_chunks
+DESCRIPTION = "En beskrivning som en modell har skrivit, inte en källa."
+
+
+def _through_points(conn: psycopg.Connection, question: str) -> list[tuple[str, bool]]:
+    """The sources for a question with points searched: each unit, and whether a point found it."""
+    from permitnav.retrieval.retriever import RetrievalConfig, Retriever
+
+    searcher = Retriever(conn, FAKE, RetrievalConfig(points=True))
+    return [(h.unit_id, h.via_point) for h in searcher.search(question, date(2026, 11, 20), k=8)]
+
+
+def _indexed_corpus(url: str) -> int:
+    """A corpus with every kind of chunk. Returns the number of point chunks."""
+    from permitnav.corpus.indexing import build_chunks, build_points, embed_chunks
     from tests.test_ingest import FIXTURE, ingest
 
     with psycopg.connect(url) as conn:
         ingest(conn, FIXTURE, 20)
         build_chunks(conn, "structure")
         build_chunks(conn, "fixed500")
+        points = build_points(conn)
+        conn.execute(
+            "INSERT INTO chunk (version_id, strategy, ordinal, text, ts_config, kind)"
+            " SELECT version_id, strategy, 1000, %s, ts_config, 'description'"
+            " FROM chunk WHERE kind = 'point' LIMIT 1",
+            (DESCRIPTION,),
+        )
         embed_chunks(conn, FAKE)
         conn.commit()
+    return points
 
 
 @pytest.mark.db
@@ -100,7 +120,7 @@ def test_the_snapshot_round_trips_and_searches_the_same(tmp_path: Path, database
         for url in urls:
             with psycopg.connect(url) as conn:
                 db.migrate(conn)
-        _indexed_corpus(urls[0])
+        points = _indexed_corpus(urls[0])
         path = tmp_path / "corpus.txt.gz"
         from permitnav.corpus import reread
 
@@ -112,17 +132,32 @@ def test_the_snapshot_round_trips_and_searches_the_same(tmp_path: Path, database
             before = [
                 h.unit_id for h in Retriever(conn, FAKE).search(query, date(2026, 11, 20), k=8)
             ]
+            # A point's own words as the question: its section is found through the point.
+            (point,) = conn.execute(
+                "SELECT substr(text, strpos(text, E'\\n\\n') + 2) FROM chunk"
+                " WHERE kind = 'point' ORDER BY id LIMIT 1"
+            ).fetchone()  # type: ignore[misc]
+            through = _through_points(conn, point)
+            assert any(via for _, via in through)
         assert manifest["commit"] == "abc123" and manifest["strategy"] == "structure"
         assert manifest["counts"]["chunk"] == manifest["counts"]["chunk_embedding_bge_m3"] > 0
-        with gzip.open(path, "rt") as f:
-            assert "fixed500" not in f.read()  # only the strategy the eval uses
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            written = f.read()
+        assert "fixed500" not in written  # only the strategy the eval uses
+        # A source's own text only: the points of law sections, never a model's description.
+        assert DESCRIPTION not in written and "description" not in manifest["kinds"]
+        assert points >= 2
 
         with psycopg.connect(urls[1]) as conn:
             assert import_snapshot(conn, path)["counts"] == manifest["counts"]
             assert reread.page_reading(conn) == manifest["page_reading"] == 2
+            kinds = dict(conn.execute("SELECT kind, count(*) FROM chunk GROUP BY 1").fetchall())
+            assert set(kinds) == {"text", "point"} and kinds["point"] == points
             after = [
                 h.unit_id for h in Retriever(conn, FAKE).search(query, date(2026, 11, 20), k=8)
             ]
+            # The points search the same too: their vectors and their sections' text came over.
+            assert _through_points(conn, point) == through
             # New rows after an import get fresh ids (the sequences were moved on).
             conn.execute(
                 "INSERT INTO download (source, url, fetched_at, content_hash, storage_path,"

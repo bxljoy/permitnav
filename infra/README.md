@@ -39,11 +39,12 @@ Then:
    ```
 3. **Start:** `sudo google_metadata_script_runner startup` (or reboot) builds and starts the
    containers.
-4. **Corpus:** load the published eval corpus (enough to answer; phase 4 adds re-crawling):
+4. **Corpus:** load the newest published eval corpus, the newest `eval-corpus-*` release
+   (enough to answer; the daily refresh then reads the sources again):
    ```
    cd /opt/permitnav
    C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
-   sudo curl -fsSLO https://github.com/bxljoy/permitnav/releases/download/eval-corpus-2026-11-22/eval-corpus.txt.gz
+   sudo curl -fsSLO https://github.com/bxljoy/permitnav/releases/download/eval-corpus-2026-12-05/eval-corpus.txt.gz
    sudo $C cp eval-corpus.txt.gz api:/tmp/
    sudo $C exec api permitnav import-eval-corpus /tmp/eval-corpus.txt.gz
    ```

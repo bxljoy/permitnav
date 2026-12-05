@@ -2,7 +2,10 @@
 
 Contents: every stored wording, their units, downloads (metadata only, never page
 content), citation and transitional links, page translations, and `structure` chunks with
-their bge-m3 embeddings. All of it, so the eval in CI sees what a local run sees (a golden
+their bge-m3 embeddings: a wording's text and, since `eval-corpus-2026-12-05`, the numbered
+points of law sections (cut from the same text). Never a chunk of another kind: a
+plain-language description of a section (phase 5) is written by a model, not by a source.
+All of the wordings, so the eval in CI sees what a local run sees (a golden
 item may expect a section a page no longer shows, or a date before the current wording).
 This includes the statute history rebuilt from the amending acts (phase 4), so the CI eval can
 test questions whose answer depends on which wording applies. It is published as a public
@@ -36,6 +39,12 @@ from permitnav.corpus import reread
 HEADER = "PERMITNAV-EVAL-CORPUS 1"
 END = "\\."
 STRATEGY = "structure"
+# The chunk kinds that are a source's own text. A description is a model's.
+KINDS = ("text", "point")
+_CHUNKS = (
+    f"strategy = '{STRATEGY}' AND kind IN ({', '.join(repr(k) for k in KINDS)})"
+    " AND version_id IN (SELECT id FROM kept_versions)"
+)
 SEQUENCES = {"download": "id", "unit_version": "id", "chunk": "id"}
 
 # Each table with the rows to keep; `kept_versions` is a temporary table of version ids.
@@ -52,12 +61,8 @@ TABLES: list[tuple[str, str]] = [
         " (SELECT unit_id FROM unit_version WHERE id IN (SELECT id FROM kept_versions))",
     ),
     ("page_translation", "true"),
-    ("chunk", f"strategy = '{STRATEGY}' AND version_id IN (SELECT id FROM kept_versions)"),
-    (
-        "chunk_embedding_bge_m3",
-        f"chunk_id IN (SELECT id FROM chunk WHERE strategy = '{STRATEGY}'"
-        " AND version_id IN (SELECT id FROM kept_versions))",
-    ),
+    ("chunk", _CHUNKS),
+    ("chunk_embedding_bge_m3", f"chunk_id IN (SELECT id FROM chunk WHERE {_CHUNKS})"),
 ]
 
 
@@ -100,6 +105,7 @@ def export_snapshot(conn: psycopg.Connection, path: Path, commit: str) -> dict:
             "commit": commit,
             "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "strategy": STRATEGY,
+            "kinds": list(KINDS),
             "counts": counts,
             # How its page sections were read (corpus.reread), so that a database loaded
             # from it knows, and does not ask for them to be read again.
