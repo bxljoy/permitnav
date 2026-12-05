@@ -135,6 +135,35 @@ def test_an_addresss_count_goes_when_its_day_is_over_and_the_days_number_stays(
         assert quotas.sweep(conn) == 4  # and by age, like every other count
 
 
+def test_the_days_numbers_are_read_for_the_last_days_and_no_addresss_count_with_them(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit = guests(url)
+    with psycopg.connect(url) as conn:
+        assert quotas.guests_by_day(conn, 30) == []
+    limit.take(HOME)
+    limit.take(OFFICE)
+    with psycopg.connect(url) as conn:
+        conn.execute("UPDATE usage_day SET day = day - 3")
+    today = limit.take(HOME)[0]
+    assert isinstance(today, date)
+    limit.take(OFFICE)
+    limit.give_back(OFFICE, today)
+    with psycopg.connect(url) as conn:
+        conn.execute("INSERT INTO usage_day (subject_key, questions) VALUES ('an-account', 9)")
+        by_day = quotas.guests_by_day(conn, 30)
+        # What all asked, per day and oldest first: not the addresses' rows beside it, and
+        # not an account's.
+        assert [n for _, n in by_day] == [2, 1] and by_day[1][0] == today
+        back = (today - by_day[0][0]).days  # 3, or 4 when midnight came in between
+        assert quotas.guests_by_day(conn, back) == [(today, 1)]  # today and the days before
+        assert quotas.guests_by_day(conn, back + 1) == by_day
+    limit.give_back(HOME, today)
+    with psycopg.connect(url) as conn:  # a day whose every question was given back: none
+        assert [n for _, n in quotas.guests_by_day(conn, 30)] == [2]
+
+
 def test_asking_without_an_account_is_off_unless_the_environment_says_how_much(
     monkeypatch,
 ) -> None:
