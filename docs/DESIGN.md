@@ -2523,7 +2523,7 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 
 **The address.** It is the one the proxy saw: the last entry of `X-Forwarded-For`, which Caddy writes itself and does not take from the client. An IPv6 address is counted as its /64, because a household or a phone is given the whole /64 and can use any address in it; an IPv4 address written as IPv6 is the IPv4 address; anything that is not an address is one asker, whoever sends it. The limit is only as good as the proxy in front: on a deployment that exposes the API directly, the header can be made up, and then only the total holds. This is said in `infra/README.md`.
 
-**What is kept.** `usage_day` gets one row per address and day, under `guest:` followed by `HMAC-SHA256(AUTH_SECRET, "guest:" + the address or its /64)`, and one row a day under `guests` for the total. No address is stored, and nothing about what was asked. The address's row has no use once its day is over and is removed then: by the sweep that already runs at every start, with the first counted question of a day, and every ten minutes. The total's row says nothing about anybody and is kept the usual 35 days, which is how the number of visitors' questions per day can be read later (`SELECT day, questions FROM usage_day WHERE subject_key = 'guests'`). The night's backup (03:30 UTC) holds the rows of that day, so a keyed hash of an address can stay in backups for about 40 days; the privacy notice says so. The address goes into the count and nowhere else: not into a trace, a log line of ours or the answer (tested for all three). The web server's access log holds the address of every request, as it did.
+**What is kept.** `usage_day` gets one row per address and day, under `guest:` followed by `HMAC-SHA256(AUTH_SECRET, "guest:" + the address or its /64)`, and one row a day under `guests` for the total. No address is stored, and nothing about what was asked. The address's row has no use once its day is over and is removed then: by the sweep that already runs at every start, with the first counted question of a day, and every ten minutes. The total's row says nothing about anybody and is kept the usual 35 days, which is how the number of visitors' questions per day can be read later: `permitnav stats` prints it (since 2026-12-05, below). The night's backup (03:30 UTC) holds the rows of that day, so a keyed hash of an address can stay in backups for about 40 days; the privacy notice says so. The address goes into the count and nowhere else: not into a trace, a log line of ours or the answer (tested for all three). The web server's access log holds the address of every request, as it did.
 
 **Traces.** A visitor's question is tagged `traffic:guest` and traced as everybody's is, without text. Its conversation label is the random id the browser made, as for the access token before accounts.
 
@@ -2537,7 +2537,7 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 - No CAPTCHA and no proof of work: the total is the bound, and a visitor meets no obstacle.
 - No cookie to tell two people at one address apart: it would be a second identifier to explain for little gain, and clearing it would reset it.
 - The limits for sources and clicks are in the process's memory and start again when the service restarts.
-- `permitnav stats` does not yet show visitors apart from accounts; the tag on the trace and the row above do.
+- `permitnav stats` did not show visitors apart from accounts at first. Since 2026-12-05 it does, from the row above; see "The visitors' number in `permitnav stats`" below. Still not shown: accounts apart from the maintainer's own questions; the tag on the trace has that.
 
 **Found in review, and fixed before the first commit.**
 - *Entering as a visitor cleared what the browser held for somebody else.* A visitor's page claims the browser's conversation as nobody's, which clears a conversation and the notes of answers saved for review that are recorded as an account's. On a first load that happened unasked: an account holder whose session had ended (a week without use) would have lost the codes that let them withdraw what they saved. Now a visitor is let in unasked only where nothing would be lost (the browser's conversation is already a visitor's, or it holds no conversation and no such notes); otherwise the sign-in page is shown, and "Continue without an account" there is the person's own choice.
@@ -2621,3 +2621,22 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 **Open: the faithfulness judge is not told the date.** It flags the true sentence "that date has passed" whenever an answer applies a transitional date, and 1 December 2026 has just passed: 18 of the 31 flags on the probes, and the flag on the first reproduction of this evening's test question. On the site this inflates the not-faithful rate for salary and extension questions until the judge is given the question's date; a change to the judge's input needs the judge benchmarks run again and is not made here.
 
 **Cost:** $5.91 of model credit (about 370 probe answers, nine dev runs, four interpretation runs, all judged).
+
+### The visitors' number in `permitnav stats` (2026-12-05)
+
+**Why.** The day after questions without an account were switched on, the question was how many had been asked, and the answer took a hand-written query on the production database. The number was already kept (the `guests` row of `usage_day`, one a day, 35 days); the report did not print it.
+
+**What it prints.** Under `kind`, a line "without an account": the number, about what share it is of the questions counted in the same days, and on how many days. `--by-day` lists each day's number among that day's counts, as `asked=without_account`. Nothing new is recorded, and no address's own row is read (`quota.guests_by_day`).
+
+**What the share is not.** The two numbers are counted in different places: a visitor's question when it is let through, every other count when an answer exists. A visitor who leaves while the answer is written stays counted for the limit and is in no `kind`. So the share is worded "about", and where more were let through than were answered the line says that and gives no percentage.
+
+**Found in review, and fixed before the first commit.**
+- *The line vanished when the days held counts but no `kind`* (only a click, or a verdict that came after midnight). It is printed then too.
+- *The share could read "300% of the 1 above"* (three visitors, two of whom left). See above.
+- *The report needed the web framework.* `quota` imported the rate limiter from the sign-in routes, and with it FastAPI, which `permitnav stats` had never needed. The limiter is now imported where a limit is made; a test runs the report in a fresh interpreter and checks FastAPI was not loaded.
+- *`--by-day` listed the visitors' numbers after all days, in another shape.* They are now among their day's rows, shaped like them.
+- *A 0 was printed where nobody is let in without an account*, as if measured. The line is left out there unless something was counted.
+- *The new test could fail across Stockholm midnight.* It now takes the distance between the two days from what it reads.
+- *Before this change:* `--days 3000000` ended in a database traceback, here and in `permitnav spend`. Both now take at most 3650.
+
+**Not done.** A count of visitors turned away at their limit, which would say whether five a day is too few. The report does not have it; the traces do, as the tags `kind:declined` and `traffic:guest`, for as long as Langfuse keeps them.

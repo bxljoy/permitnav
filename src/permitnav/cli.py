@@ -892,6 +892,16 @@ def _positive_int(text: str) -> int:
     return value
 
 
+MOST_DAYS = 3650  # how far back a report may be asked for: a date further back is no date
+
+
+def _days(text: str) -> int:
+    value = _positive_int(text)
+    if value > MOST_DAYS:
+        raise argparse.ArgumentTypeError(f"must be {MOST_DAYS} or less")
+    return value
+
+
 def cmd_spend(args: argparse.Namespace) -> int:
     """What the site's model calls cost per day (the daily spend cap, permitnav.spend).
     `--unreported` and `--mark-reported` are for the daily refresh: one line per finished day
@@ -922,15 +932,49 @@ def cmd_spend(args: argparse.Namespace) -> int:
     return 0
 
 
-def stats_report(counts: list, days: int) -> list[str]:
-    """The lines `permitnav stats` prints: per measure, each value's count and share."""
+def guests_line(guests: list, days: int, questions: int) -> str:
+    """How many of the questions were asked without an account (permitnav.quota: the
+    number all such questions share for a day). `questions`: every question counted in
+    the same days, to give the share of; 0 when there is none to compare with. The two
+    are counted in different places: a visitor's question when it is let through, the
+    others when an answer exists. So the share is "about", and where more were let
+    through than were answered (people who left while the answer was written) there is
+    no share to give."""
+    from permitnav import quota
+
+    asked = sum(n for _, n in guests)
+    line = f"  {'without an account':<18} {asked:>5}"
+    if days > quota.KEPT_DAYS + 1:  # today and KEPT_DAYS before it are what is kept
+        # The two numbers are no longer of the same days: no share of one in the other.
+        kept = f"a day's number is kept {quota.KEPT_DAYS} days"
+        return line + f"  ({kept}: earlier days are not in it)"
+    if not asked:
+        return line
+    on = f"on {len(guests)} " + ("day" if len(guests) == 1 else "days")
+    if not questions:
+        return line + f"  {on}"
+    if asked > questions:
+        return line + f"  {on}; more than the {questions} above, which are counted once answered"
+    return line + f"  about {asked / questions:.0%} of the {questions} above, {on}"
+
+
+def stats_report(counts: list, days: int, guests: list | None = None) -> list[str]:
+    """The lines `permitnav stats` prints: per measure, each value's count and share.
+    `guests`: the questions asked without an account, per day (permitnav.quota
+    .guests_by_day); None: not looked up, and no line about them."""
     from permitnav import stats
 
     summed = stats.totals(counts)
     if not summed:
-        return [f"no questions counted in the last {days} days"]
+        lines = [f"no questions counted in the last {days} days"]
+        if guests:  # counted for the limit, and nothing counted of their answers
+            lines.append(guests_line(guests, days, 0))
+        return lines
+    # The same beside counts of something else only (a click, a late verdict).
+    guests_first = [guests_line(guests, days, 0)] if guests and not summed.get("kind") else []
     span = sorted({c.day for c in counts})
     lines = [f"last {days} days ({span[0]} to {span[-1]}, {len(span)} with questions)"]
+    lines += guests_first
     for measure, values in stats.MEASURES.items():
         of_measure = summed.get(measure)
         if not of_measure:
@@ -947,6 +991,8 @@ def stats_report(counts: list, days: int) -> list[str]:
         if apart:
             parts.append(f"and {apart} without a verdict")
         lines.append(f"  {measure:<18} {total:>5}  " + ", ".join(parts))
+        if measure == "kind" and guests is not None:
+            lines.append(guests_line(guests, days, total))
     for measure in stats.VERSIONS:  # which versions the questions ran on, most used first
         of_measure = summed.get(measure)
         if of_measure:
@@ -962,18 +1008,37 @@ def stats_report(counts: list, days: int) -> list[str]:
 
 def cmd_stats(args: argparse.Namespace) -> int:
     """What happened to the questions asked on the site, summed over the last days: answer
-    kinds, second model calls, the live judge's verdicts, ratings (permitnav.stats). Counts
-    only; `--by-day` lists each day."""
-    from permitnav import stats
+    kinds, how many were asked without an account, second model calls, the live judge's
+    verdicts, ratings (permitnav.stats). Counts only; `--by-day` lists each day."""
+    from permitnav import quota, stats
 
     with db.connect() as conn:
         counts = stats.since(conn, args.days)
-    for line in stats_report(counts, args.days):
+        guests = quota.guests_by_day(conn, args.days)
+    # Where nobody is let in without an account and none was counted, a 0 would read as
+    # something measured: no line then.
+    for line in stats_report(counts, args.days, guests if guests or _guests_on() else None):
         print(line)
     if args.by_day:
-        for count in counts:
-            print(f"  {count.day}  {count.measure}={count.value}  {count.n}")
+        rows = [(count.day, f"{count.measure}={count.value}  {count.n}") for count in counts]
+        rows += [(day, f"{GUESTS_BY_DAY}  {asked}") for day, asked in guests]
+        for day, text in sorted(rows, key=lambda row: row[0]):  # a day's own rows stay in order
+            print(f"  {day}  {text}")
     return 0
+
+
+GUESTS_BY_DAY = "asked=without_account"  # `--by-day`: a day's number, shaped like its counts
+
+
+def _guests_on() -> bool:
+    """Whether this environment lets anybody ask without an account. A limit that cannot
+    be read stops the service, not this report: taken as on."""
+    from permitnav import quota
+
+    try:
+        return quota.guests_wanted()
+    except RuntimeError:
+        return True
 
 
 def cmd_shadow(args: argparse.Namespace) -> int:
@@ -2947,12 +3012,12 @@ def main(argv: list[str] | None = None) -> int:
     il.add_argument("--out", default="curation/position_papers.csv")
     il.set_defaults(run=cmd_import_lifos_results)
     sp = sub.add_parser("spend", help="the site's model spend per day (the daily cap)")
-    sp.add_argument("--days", type=_positive_int, default=7)
+    sp.add_argument("--days", type=_days, default=7)
     sp.add_argument("--unreported", action="store_true", help="capped days not yet reported")
     sp.add_argument("--mark-reported", action="store_true", help="remember they were reported")
     sp.set_defaults(run=cmd_spend)
     st = sub.add_parser("stats", help="counts of what happened to the site's questions")
-    st.add_argument("--days", type=_positive_int, default=30)
+    st.add_argument("--days", type=_days, default=30)
     st.add_argument("--by-day", action="store_true", help="also list every day's counts")
     st.set_defaults(run=cmd_stats)
     sh = sub.add_parser("shadow", help="the shadow judge's comparison: status, report, clear")

@@ -38,11 +38,16 @@ import threading
 import uuid
 from collections.abc import Callable
 from datetime import date
+from typing import TYPE_CHECKING
 
 import psycopg
 
 from permitnav import db
-from permitnav.auth.routes import Limiter
+
+if TYPE_CHECKING:
+    # Only where a limit is made (below): reading the counts, as `permitnav stats` does,
+    # must not need the web framework that module imports.
+    from permitnav.auth.routes import Limiter
 
 DAILY_QUESTIONS = 30  # per account and Stockholm day, unless USER_DAILY_QUESTIONS says otherwise
 BURST = (6, 60.0)  # questions in so many seconds: faster than a person reads the answers
@@ -91,6 +96,8 @@ class Quota:
         connect: Callable[[], psycopg.Connection] | None = None,
         burst: Limiter | None = None,
     ) -> None:
+        from permitnav.auth.routes import Limiter
+
         if daily < 1:
             raise ValueError("a daily limit is at least one question")
         self.daily = daily
@@ -184,6 +191,19 @@ class Quota:
         return row[0] if row else 0
 
 
+def guests_by_day(conn: psycopg.Connection, days: int) -> list[tuple[date, int]]:
+    """How many questions were asked without an account on each of the last `days` Stockholm
+    days (today included), oldest first; a day without any is left out. Read from the row
+    all such questions share (GUESTS), never from an address's own: a number a day, kept
+    KEPT_DAYS days, so a longer look back finds only that much."""
+    rows = conn.execute(
+        f"SELECT day, questions FROM usage_day WHERE subject_key = %s AND day > {DAY} - %s"  # noqa: S608
+        " AND questions > 0 ORDER BY day",
+        (GUESTS, days),
+    ).fetchall()
+    return [(row[0], row[1]) for row in rows]
+
+
 def sweep(conn: psycopg.Connection) -> int:
     """Remove old counts whether or not anybody is limited now: what was counted while a
     limit was on must not stay because the limit was switched off. A count kept for an
@@ -242,6 +262,8 @@ class Guests:
         connect: Callable[[], psycopg.Connection] | None = None,
         burst: Limiter | None = None,
     ) -> None:
+        from permitnav.auth.routes import Limiter
+
         if daily < 1 or total < 1:
             raise ValueError("a daily limit is at least one question")
         self.daily, self.total = daily, total

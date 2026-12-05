@@ -90,6 +90,112 @@ def test_the_report_gives_each_values_count_and_share() -> None:
     )
 
 
+def test_the_report_says_how_many_were_asked_without_an_account() -> None:
+    from datetime import date
+
+    from permitnav.cli import stats_report
+
+    day, next_day = date(2026, 12, 4), date(2026, 12, 5)
+    counts = [stats.Count(day, "kind", "answered", 6), stats.Count(next_day, "kind", "answered", 2)]
+    header = "last 30 days (2026-12-04 to 2026-12-05, 2 with questions)"
+    kind = "  kind                   8  answered 8 (100%)"
+    assert stats_report(counts, 30, [(day, 2), (next_day, 1)]) == [
+        header,
+        kind,
+        "  without an account     3  about 38% of the 8 above, on 2 days",
+    ]
+    assert stats_report(counts, 30, [(day, 1)])[2] == (
+        "  without an account     1  about 12% of the 8 above, on 1 day"
+    )
+    # Counted when let through, the others when answered: visitors who left while the
+    # answer was written can outnumber what was answered, and that is no share of it.
+    assert stats_report(counts[1:], 1, [(next_day, 3)])[2] == (
+        "  without an account     3  on 1 day; more than the 2 above, which are counted"
+        " once answered"
+    )
+    # Looked up and none found is said; not looked up is not.
+    assert stats_report(counts, 30, []) == [header, kind, "  without an account     0"]
+    assert stats_report(counts, 30) == [header, kind]
+    # Further back than a day's number is kept: no share of numbers from different days.
+    assert stats_report(counts, 90, [(day, 2)])[2] == (
+        "  without an account     2  (a day's number is kept 35 days: earlier days are not in it)"
+    )
+    assert "of the" in stats_report(counts, 36, [(day, 2)])[2]  # today and 35 before it
+    # Counted for the limit when nothing was counted of an answer: shown, not hidden.
+    assert stats_report([], 7, [(day, 2)]) == [
+        "no questions counted in the last 7 days",
+        "  without an account     2  on 1 day",
+    ]
+    assert stats_report([], 7, []) == ["no questions counted in the last 7 days"]
+    # The same beside counts of something else (a click, a verdict that came after midnight).
+    assert stats_report([stats.Count(day, "rating", "helpful", 1)], 1, [(day, 2)]) == [
+        "last 1 days (2026-12-04 to 2026-12-04, 1 with questions)",
+        "  without an account     2  on 1 day",
+        "  rating                 1  helpful 1 (100%)",
+    ]
+
+
+def test_the_report_needs_no_web_framework() -> None:
+    """`permitnav stats` reads counts: it ran without the `api` extra and still must."""
+    import subprocess
+    import sys
+
+    script = (
+        "import sys; import permitnav.quota; from permitnav.cli import stats_report;"
+        " stats_report([], 1, []); sys.exit('fastapi' in sys.modules)"
+    )
+    assert subprocess.run([sys.executable, "-c", script], check=False).returncode == 0
+
+
+@pytest.mark.db
+def test_the_command_prints_the_days_number_of_questions_without_an_account(
+    fresh_database_url: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from permitnav import cli
+    from permitnav.quota import GUEST_PREFIX, GUESTS
+
+    monkeypatch.setenv("DATABASE_URL", fresh_database_url)
+    # Where nobody is let in without an account, a 0 is not printed as if measured.
+    with psycopg.connect(fresh_database_url) as conn:
+        stats.add(conn, {"kind": "answered"})
+        stats.add(conn, {"kind": "answered"})
+    assert cli.main(["stats"]) == 0
+    assert "without an account" not in capsys.readouterr().out
+    monkeypatch.setenv("GUEST_DAILY_QUESTIONS", "5")
+    assert cli.main(["stats"]) == 0
+    assert "  without an account     0" in capsys.readouterr().out.splitlines()
+    monkeypatch.delenv("GUEST_DAILY_QUESTIONS")
+    # What was counted is shown whatever the setting is now; an address's own row and an
+    # account's are not in it.
+    with psycopg.connect(fresh_database_url) as conn:
+        conn.execute(
+            "INSERT INTO usage_day (subject_key, questions) VALUES (%s, 1), (%s, 1), ('k', 1)",
+            (GUESTS, GUEST_PREFIX + "0" * 64),
+        )
+        conn.execute(
+            "INSERT INTO usage_day (subject_key, questions, day) SELECT %s, 4, day - 2"
+            " FROM usage_day WHERE subject_key = %s",
+            (GUESTS, GUESTS),
+        )
+        conn.execute(
+            "INSERT INTO daily_count (day, measure, value, n) SELECT day, 'kind', 'answered', 4"
+            " FROM usage_day WHERE questions = 4"
+        )
+    assert cli.main(["stats", "--by-day"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert "  without an account     5  about 83% of the 6 above, on 2 days" in printed
+    # By day: each day's number among that day's counts, in the counts' own shape.
+    by_day = [line.split("  ")[2:] for line in printed if line.startswith("  20")]
+    assert by_day == [
+        ["kind=answered", "4"],
+        ["asked=without_account", "4"],
+        ["kind=answered", "2"],
+        ["asked=without_account", "1"],
+    ]
+    with pytest.raises(SystemExit):  # further back than any date: said, not a traceback
+        cli.main(["stats", "--days", "3000000"])
+
+
 @pytest.mark.db
 def test_a_version_is_a_short_hex_name_and_nothing_else(conn: psycopg.Connection) -> None:
     stats.add(conn, {"release": "0ab9798c1d2e", "judge_version": "abcdef012345"})
