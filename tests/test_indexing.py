@@ -5,7 +5,7 @@ from __future__ import annotations
 import psycopg
 import pytest
 
-from permitnav.corpus.indexing import build_chunks, embed_chunks
+from permitnav.corpus.indexing import build_chunks, build_points, embed_chunks
 from permitnav.embedding.fake import FakeEmbedder
 from tests.test_ingest import FIXTURE, count, ingest
 
@@ -20,6 +20,42 @@ def test_every_version_gets_structure_chunks_once(conn: psycopg.Connection) -> N
     assert created >= versions
     assert count(conn, "SELECT count(DISTINCT version_id) FROM chunk") == versions
     assert build_chunks(conn, "structure") == 0  # incremental
+
+
+def test_law_wordings_get_their_points_once_and_nothing_else_does(
+    conn: psycopg.Connection,
+) -> None:
+    ingest(conn, FIXTURE, 20)
+    assert build_points(conn) == 0  # a wording without text chunks is not indexed yet
+    build_chunks(conn, "structure")
+    build_chunks(conn, "fixed500")
+    texts = count(conn, "SELECT count(*) FROM chunk WHERE kind = 'text'")
+    created = build_points(conn)
+    assert created >= 2
+    assert build_points(conn) == 0  # incremental
+    assert count(conn, "SELECT count(*) FROM chunk WHERE kind = 'text'") == texts
+    rows = conn.execute(
+        "SELECT u.source_type, u.heading, c.text, c.ordinal, c.strategy, c.ts_config::text,"
+        " v.text FROM chunk c JOIN unit_version v ON v.id = c.version_id"
+        " JOIN unit u ON u.id = v.unit_id WHERE c.kind = 'point'"
+    ).fetchall()
+    assert len(rows) == created
+    for source_type, heading, text, ordinal, strategy, config, wording in rows:
+        assert source_type in ("statute", "transitional") and strategy == "structure"
+        assert ordinal >= 2000 and config == "swedish"
+        head, body = text.split("\n\n", 1)
+        assert head == heading and body in wording
+        assert body[0].isdigit() or body[1] == ")"
+    # Every wording of the salary section has its points: the one in force and the older.
+    salary = conn.execute(
+        "SELECT count(DISTINCT c.version_id) FROM chunk c JOIN unit_version v"
+        " ON v.id = c.version_id WHERE c.kind = 'point' AND v.unit_id = 'sfs:2005:716/6kap/2§'"
+    ).fetchone()
+    assert salary is not None and salary[0] >= 1
+    # Points are embedded with the rest.
+    embed_chunks(conn, FakeEmbedder(dims=1024), table=TABLE, allow_foreign_model=True)
+    embedded = f"SELECT count(*) FROM {TABLE} e JOIN chunk c ON c.id = e.chunk_id"  # noqa: S608
+    assert count(conn, embedded + " WHERE c.kind = 'point'") == created
 
 
 def test_chunks_are_keyword_searchable_in_swedish(conn: psycopg.Connection) -> None:

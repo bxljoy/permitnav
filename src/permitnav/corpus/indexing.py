@@ -9,7 +9,7 @@ from collections.abc import Callable
 import psycopg
 from psycopg import sql
 
-from permitnav.corpus.chunking import STRATEGIES, chunk_text
+from permitnav.corpus.chunking import STRATEGIES, chunk_text, points
 from permitnav.embedding.port import Embedder
 
 # One table per model, because dimensions differ and pgvector indexes are per column.
@@ -42,6 +42,45 @@ def build_chunks(conn: psycopg.Connection, strategy: str) -> int:
             cur.executemany(
                 "INSERT INTO chunk (version_id, strategy, ordinal, text, ts_config)"
                 " VALUES (%s, %s, %s, %s, %s::regconfig)",
+                records,
+            )
+    return len(records)
+
+
+# Points are made for the strategy production searches, and for law only: a page's numbered
+# list is steps to follow, not cases of one rule.
+POINT_STRATEGY = "structure"
+POINT_SOURCE_TYPES = ("statute", "transitional")
+FIRST_POINT_ORDINAL = 2000  # after a wording's text chunks (from 0) and descriptions (1000)
+
+
+def build_points(conn: psycopg.Connection) -> int:
+    """A chunk of kind 'point' for each numbered point of every law wording that has text
+    chunks and no points yet (chunking.points). Returns chunks created. A wording without
+    points is read again each time, which costs a pass over some 1,500 texts."""
+    with conn.transaction():
+        rows = conn.execute(
+            """
+            SELECT v.id, u.heading, v.text, u.language
+            FROM unit_version v JOIN unit u ON u.id = v.unit_id
+            WHERE u.source_type = ANY(%s)
+              AND EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.id AND c.strategy = %s
+                          AND c.kind = 'text')
+              AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.id
+                              AND c.strategy = %s AND c.kind = 'point')
+            ORDER BY v.id
+            """,
+            (list(POINT_SOURCE_TYPES), POINT_STRATEGY, POINT_STRATEGY),
+        ).fetchall()
+        records = [
+            (version_id, POINT_STRATEGY, FIRST_POINT_ORDINAL + ordinal, text, TS_CONFIG[language])
+            for version_id, heading, body, language in rows
+            for ordinal, text in enumerate(points(heading, body))
+        ]
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO chunk (version_id, strategy, ordinal, text, ts_config, kind)"
+                " VALUES (%s, %s, %s, %s, %s::regconfig, 'point')",
                 records,
             )
     return len(records)

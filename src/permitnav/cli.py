@@ -158,6 +158,13 @@ TRANSLATED_KEYWORD_WEIGHT = 0.5
 # no English version, lets English questions reach Swedish-only guidance (the trade-union
 # page) without crowding out English twins. Weight 1 (2 crowded out other sources).
 TRANSLATED_PAGE_WEIGHT = 1.0
+# Measured 2026-12-05 (docs/DESIGN.md, "Points of a law section"): a law section is also
+# found through its numbered points, and the law section that leads by meaning by 0.02 or
+# more is kept within the law's first two. Together 110 of 224 expected source groups in
+# the top eight against 101, none lost; each alone gains less and points alone lose three.
+# 0.015 to 0.025 measured the same within one group.
+POINTS = True
+MEANING_LEAD = 0.02
 
 
 # The settings that decide which texts a run embeds or translates, and so what a recording of
@@ -184,6 +191,8 @@ def _retrieval_config(args: argparse.Namespace) -> RetrievalConfig:
         raise SystemExit("--mix rerank needs --rerank")
     if args.rerank_depth < 1:
         raise SystemExit("--rerank-depth must be at least 1")
+    if getattr(args, "meaning_lead", 0.0) < 0:
+        raise SystemExit("--meaning-lead must be at least 0")
     translate = not args.no_translate
     weight = args.keyword_weight
     if weight is None:
@@ -212,6 +221,8 @@ def _retrieval_config(args: argparse.Namespace) -> RetrievalConfig:
         paper_follow_law=getattr(args, "paper_follow_law", RetrievalConfig.paper_follow_law),
         mix=args.mix,
         description_weight=getattr(args, "description_weight", 0.0),
+        points=getattr(args, "points", POINTS),
+        meaning_lead=getattr(args, "meaning_lead", MEANING_LEAD) if args.mode == "hybrid" else 0.0,
     )
 
 
@@ -228,6 +239,20 @@ def _add_retrieval_options(parser: argparse.ArgumentParser) -> None:
         "--keyword-weight",
         type=float,
         help=f"hybrid fusion weight (default {TRANSLATED_KEYWORD_WEIGHT} with translation, else 0)",
+    )
+    parser.add_argument(
+        "--points",
+        action=argparse.BooleanOptionalAction,
+        default=POINTS,
+        help="find a law section also through its numbered points (made by `permitnav index`);"
+        " --no-points: only as a whole",
+    )
+    parser.add_argument(
+        "--meaning-lead",
+        type=float,
+        default=MEANING_LEAD,
+        help="keep the law section that leads by meaning by this much (cosine) within the law's"
+        f" first two after fusion (default {MEANING_LEAD}); 0 = off",
     )
     parser.add_argument(
         "--translated-page-weight",
@@ -1818,11 +1843,13 @@ def cmd_index(args: argparse.Namespace) -> int:
     import resource
     import time
 
-    from permitnav.corpus.indexing import build_chunks, embed_chunks
+    from permitnav.corpus.indexing import POINT_STRATEGY, build_chunks, build_points, embed_chunks
 
     with db.connect() as conn:
         for strategy in args.strategy:
             print(f"chunks ({strategy}): {build_chunks(conn, strategy):,} new")
+        if POINT_STRATEGY in args.strategy:
+            print(f"points of law sections: {build_points(conn):,} new")
         if args.no_embed:
             return 0
         from permitnav.embedding.bge_m3 import BgeM3Embedder

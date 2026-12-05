@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, date, datetime
 
 import psycopg
@@ -11,7 +12,7 @@ from permitnav.corpus.indexing import build_chunks, embed_chunks
 from permitnav.embedding.fake import FakeEmbedder
 from permitnav.evals.golden import GoldenItem
 from permitnav.evals.run import run_retrieval, slices
-from permitnav.retrieval.retriever import RetrievalConfig, Retriever, units_applying_on
+from permitnav.retrieval.retriever import Hit, RetrievalConfig, Retriever, units_applying_on
 from tests.test_ingest import FIXTURE, S4, ingest
 
 pytestmark = pytest.mark.db
@@ -599,3 +600,215 @@ def test_following_the_law_prefers_the_paper_that_cites_it(
     )
     assert plain.search(QUERY, as_of=as_of, k=5)[1].unit_id == "rs:RS/900/2026/1"
     assert follow.search(QUERY, as_of=as_of, k=5)[1].unit_id == "rs:RS/900/2026/2"
+
+
+# --- a law section found through one of its numbered points ------------------------------
+
+SALARY = "sfs:2005:716/6kap/2§"
+DAY = date(2026, 11, 20)
+
+
+def _a_point(conn: psycopg.Connection) -> str:
+    """The body of the last point of the salary section's wording in force."""
+    from permitnav.corpus.indexing import build_points
+
+    assert build_points(conn) > 0
+    embed_chunks(conn, FAKE)
+    row = conn.execute(
+        "SELECT c.text FROM chunk c JOIN unit_version v ON v.id = c.version_id"
+        " WHERE c.kind = 'point' AND v.unit_id = %s AND v.valid_from <= %s"
+        " AND (v.valid_to IS NULL OR v.valid_to > %s) ORDER BY c.ordinal DESC LIMIT 1",
+        (SALARY, DAY, DAY),
+    ).fetchone()
+    assert row is not None
+    return row[0].split("\n\n", 1)[1]
+
+
+@pytest.mark.parametrize("mode", ["vector", "keyword", "hybrid"])
+def test_a_section_is_found_through_its_point_and_given_as_the_section(
+    conn: psycopg.Connection, retriever: Retriever, mode: str
+) -> None:
+    point = _a_point(conn)
+    weight = 0.5 if mode == "hybrid" else 0.0
+
+    def search(points: bool) -> dict[str, Hit]:
+        config = RetrievalConfig(mode=mode, points=points, keyword_weight=weight)
+        hits = Retriever(conn, FAKE, config).search(point, as_of=DAY, k=50)
+        assert len({h.unit_id for h in hits}) == len(hits)  # each section once, as before
+        return {h.unit_id: h for h in hits}
+
+    without, found = search(False), search(True)
+    # The point's own words match the point better than the whole section.
+    assert found[SALARY].score > without[SALARY].score
+    # What is given on is the section: its unit, its wording, its own text, never the point.
+    assert found[SALARY].text == without[SALARY].text != f"{found[SALARY].heading}\n\n{point}"
+    assert found[SALARY].version_id == without[SALARY].version_id
+    assert not found[SALARY].via_description
+    assert found[SALARY].via_point and not without[SALARY].via_point
+    if mode == "vector":  # by meaning nothing is found worse for it (by words, the chunk
+        # that matches the words best speaks for its section, whatever its score by meaning)
+        assert all(found[unit].score >= hit.score - 1e-9 for unit, hit in without.items())
+
+
+def test_points_are_ignored_unless_asked_for_and_by_a_lookup_of_named_sections(
+    conn: psycopg.Connection, retriever: Retriever
+) -> None:
+    before = retriever.search("heltäckande sjukförsäkring", as_of=DAY, k=50)
+    point = _a_point(conn)
+    after = retriever.search("heltäckande sjukförsäkring", as_of=DAY, k=50)
+    assert [(h.unit_id, h.chunk_id, h.score) for h in after] == [
+        (h.unit_id, h.chunk_id, h.score) for h in before
+    ]
+    # A section the question names is looked up whole: its score is the section's.
+    searcher = Retriever(conn, FAKE, RetrievalConfig(mode="hybrid", points=True))
+    named = searcher.search(f"6 kap. 2 § utlänningslagen {point}", as_of=DAY)[0]
+    whole = Retriever(conn, FAKE, RetrievalConfig(mode="hybrid")).search(
+        f"6 kap. 2 § utlänningslagen {point}", as_of=DAY
+    )[0]
+    assert named.unit_id == whole.unit_id == SALARY and named.chunk_id == whole.chunk_id
+
+
+def test_a_point_of_a_long_section_gives_the_piece_that_holds_it(
+    conn: psycopg.Connection, retriever: Retriever
+) -> None:
+    point = _a_point(conn)
+    version, heading, config = conn.execute(
+        "SELECT v.id, u.heading, c.ts_config::text FROM unit_version v JOIN unit u"
+        " ON u.id = v.unit_id JOIN chunk c ON c.version_id = v.id AND c.kind = 'text'"
+        " AND c.strategy = 'structure' WHERE v.unit_id = %s AND v.valid_from <= %s"
+        " AND (v.valid_to IS NULL OR v.valid_to > %s)",
+        (SALARY, DAY, DAY),
+    ).fetchone()  # type: ignore[misc]
+    # The section as two pieces, as a long one is stored; the point is in the second.
+    conn.execute(
+        "DELETE FROM chunk_embedding_bge_m3 WHERE chunk_id IN (SELECT id FROM chunk"
+        " WHERE version_id = %s AND kind = 'text' AND strategy = 'structure')",
+        (version,),
+    )
+    conn.execute(
+        "DELETE FROM chunk WHERE version_id = %s AND kind = 'text' AND strategy = 'structure'",
+        (version,),
+    )
+    pieces = [
+        f"{heading}\n\nEtt första stycke om något annat.",
+        f"{heading}\n\nEtt andra stycke.\n\n{point}",
+        f"{heading}\n\na) en underpunkt som hamnade i nästa del.",
+    ]
+    # The point runs over two pieces (its sub-point is in the third), and the unit's heading
+    # was renamed after the chunks were made: the piece is still found, by the point's first
+    # paragraph under the chunk's own heading line.
+    conn.execute(
+        "UPDATE chunk SET text = text || %s WHERE kind = 'point' AND version_id = %s AND text = %s",
+        ("\n\na) en underpunkt som hamnade i nästa del.", version, f"{heading}\n\n{point}"),
+    )
+    conn.execute("UPDATE unit SET heading = 'Ett nytt kapitelnamn, 2 §' WHERE id = %s", (SALARY,))
+    for ordinal, piece in enumerate(pieces):
+        conn.execute(
+            "INSERT INTO chunk (version_id, strategy, ordinal, text, ts_config)"
+            " VALUES (%s, 'structure', %s, %s, %s::regconfig)",
+            (version, ordinal, piece, config),
+        )
+    embed_chunks(conn, FAKE)
+    searcher = Retriever(conn, FAKE, RetrievalConfig(mode="vector", points=True))
+    hit = next(h for h in searcher.search(point, as_of=DAY, k=50) if h.unit_id == SALARY)
+    kind = conn.execute("SELECT kind FROM chunk WHERE id = %s", (hit.chunk_id,)).fetchone()
+    assert kind == ("point",)  # found through the point …
+    assert hit.text == pieces[1]  # … and given as the piece of the section that holds it
+
+
+def test_a_clear_lead_by_meaning_is_kept_within_the_first_two() -> None:
+    from permitnav.retrieval.retriever import keep_clear_lead
+
+    def hit(unit: str, score: float) -> Hit:
+        now = datetime(2026, 11, 20, tzinfo=UTC)
+        return Hit(unit, 1, 1, "t", score, "law", "h", "u", None, None, now, f"hash-{unit}")
+
+    a, b, c, d = hit("A", 0.60), hit("B", 0.57), hit("C", 0.50), hit("D", 0.40)
+    ids = lambda hits: [h.unit_id for h in hits]  # noqa: E731
+    # Fourth after fusion with a clear lead: moved to second, the others in their order.
+    assert ids(keep_clear_lead([a, b, c, d], [c, d, b, a], 0.02)) == ["C", "A", "D", "B"]
+    # Missed by the fusion altogether (the word ranking's candidates filled it): the same.
+    assert ids(keep_clear_lead([a, b], [c, d], 0.02)) == ["C", "A", "D"]
+    assert ids(keep_clear_lead([a, b], [], 0.02)) == ["A"]
+    # Already among the first two, a lead that is not clear, or nothing to lead: untouched.
+    for by_meaning, fused in (([a, b, c], [c, a, b]), ([a, b, c], [a, c, b])):
+        assert keep_clear_lead(by_meaning, fused, 0.02) == fused
+    assert keep_clear_lead([a, b, c, d], [c, d, b, a], 0.04) == [c, d, b, a]
+    assert keep_clear_lead([a], [c, d], 0.02) == [c, d]
+    # A copy with the same text counts as the section itself.
+    twin = dataclasses.replace(a, unit_id="A2")
+    assert keep_clear_lead([a, b], [twin, c], 0.02) == [twin, c]
+
+
+def test_the_lead_rule_is_the_laws_only_and_off_unless_set(
+    conn: psycopg.Connection, retriever: Retriever
+) -> None:
+    question = "lönen medianlönen procent lönekravet"
+
+    def units(lead: float) -> list[str]:
+        config = RetrievalConfig(mode="hybrid", keyword_weight=0.5, meaning_lead=lead)
+        return [h.unit_id for h in Retriever(conn, FAKE, config).search(question, as_of=DAY, k=8)]
+
+    assert units(0.0) == units(5.0)  # a lead nothing has: as without the rule
+    by_meaning = Retriever(conn, FAKE, RetrievalConfig(mode="vector", mix="none")).search(
+        question, as_of=DAY, k=1
+    )[0]
+    law = [u for u in units(1e-9) if u.startswith("sfs:")]
+    assert by_meaning.unit_id in law[:2]
+    with pytest.raises(ValueError, match="meaning_lead"):
+        Retriever(conn, FAKE, RetrievalConfig(meaning_lead=-0.1))
+
+
+def test_the_lead_rule_is_for_the_first_search_and_the_questions_own_ranking(
+    conn: psycopg.Connection, retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from permitnav.retrieval import retriever as module
+
+    calls: list[int] = []
+    real = module.keep_clear_lead
+
+    def counted(by_meaning: list[Hit], fused: list[Hit], lead: float) -> list[Hit]:
+        calls.append(len(fused))
+        return real(by_meaning, fused, lead)
+
+    monkeypatch.setattr(module, "keep_clear_lead", counted)
+    question = "lönen medianlönen procent lönekravet"
+    config = RetrievalConfig(mode="hybrid", keyword_weight=0.5, meaning_lead=0.02)
+    searcher = Retriever(conn, FAKE, config)
+    searcher.search(question, as_of=DAY, k=8)
+    assert len(calls) == 1  # once: for the law, not for the pages or the other sources
+    # A tool's search with a query a model wrote ranks as it did before the rule.
+    searcher.search_types(question, DAY, 3, ("statute", "transitional"))
+    assert len(calls) == 1
+    # A law ranking ordered by another vector (the translated question's) has no lead that
+    # the hits' scores could measure: the rule stays out of it.
+    vector = searcher._embed(question)
+    law = ("statute", "transitional")
+    searcher._ranking((question, question), vector, DAY, 8, law, False, vector, keep_lead=True)
+    assert len(calls) == 1
+    searcher._ranking((question, question), vector, DAY, 8, law, False, None, keep_lead=True)
+    assert len(calls) == 2
+
+
+def test_the_trace_says_what_points_and_the_lead_rule_did_to_a_search(
+    conn: psycopg.Connection, retriever: Retriever, spans
+) -> None:
+    point = _a_point(conn)
+    config = RetrievalConfig(mode="hybrid", keyword_weight=0.5, points=True, meaning_lead=0.02)
+    hits = Retriever(conn, FAKE, config).search(point, as_of=DAY, k=8)
+    (span,) = [s for s in spans.get_finished_spans() if s.name == "retrieve"]
+    attributes = dict(span.attributes or {})
+    assert attributes["permitnav.points"] is True
+    assert attributes["permitnav.meaning_lead"] == 0.02
+    assert attributes["permitnav.point_hits"] == sum(1 for h in hits if h.via_point) >= 1
+    assert attributes["permitnav.lead_kept"] in (True, False)
+    assert point not in str(attributes)  # counts and ids, never text
+
+
+def test_a_negative_lead_is_refused_before_any_model_is_loaded() -> None:
+    from permitnav import cli
+
+    with pytest.raises(SystemExit, match="--meaning-lead must be at least 0"):
+        cli.main(["eval", "--meaning-lead", "-0.02"])
+    with pytest.raises(SystemExit, match="--meaning-lead must be at least 0"):
+        cli.main(["eval", "--mode", "vector", "--meaning-lead", "-1"])
