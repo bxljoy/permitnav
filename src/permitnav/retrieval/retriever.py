@@ -17,6 +17,11 @@ With `rerank`, a cross-encoder (reranking/) reorders each ranking's top `rerank_
 candidates; with `mix="rerank"` the groups are merged into one ranking by its scores, which,
 unlike cosine scores, compare across law and pages.
 
+With `points`, a law section can be found through one of its numbered points (chunks of
+kind 'point', corpus/chunking.py), in both of the law's rankings; the hit is still the
+section, with the section's own text. With `meaning_lead`, the law section that leads the
+ranking by meaning clearly is kept among the law's first two after fusion.
+
 Returns citable units, not chunks: when several chunks of one unit match, the best one
 represents the unit (D2). Only wordings that apply on `as_of` are searched (D8, D5):
 wordings waiting for a government decision, and withdrawn ones, never are.
@@ -61,6 +66,8 @@ class Hit:
     # Found through the wording's plain-language description (phase 5 experiment); `text` is
     # still the wording's own text, never the description.
     via_description: bool = False
+    # Found through one of the section's numbered points; `text` is the section's own text.
+    via_point: bool = False
 
 
 # Which wordings apply on a date (D8, D5). Web pages are dated by when the crawler saw them,
@@ -152,6 +159,20 @@ class RetrievalConfig:
     # 1, since an English question's words don't occur in the Swedish law; with translation
     # 0.56 at 0.5 (slice 4), the CLI's default. The default here stays offline: 0.
     keyword_weight: float = 0.0
+    # A law section's numbered points are searched beside the section as a whole (chunks of
+    # kind 'point', made by `permitnav index`): a section that lists unrelated cases is found
+    # by the case the question is about. Off: such chunks are ignored, as where none exist.
+    points: bool = False
+    # Hybrid, law only: when the first law section by meaning leads the second by at least
+    # this much (cosine), it is kept within the law's first KEPT_WITHIN places after fusion.
+    # Reciprocal Rank Fusion flattens a clear lead: a section the word ranking misses loses
+    # to any section both rankings place in their first thirty. 0: off. Without the
+    # condition the rule was measured and dropped twice (it promotes a section in most
+    # questions, and that section is an expected one in about a third of them).
+    meaning_lead: float = 0.0
+
+
+KEPT_WITHIN = 2  # of the three or four places the law has among eight sources
 
 
 class Retriever:
@@ -169,6 +190,7 @@ class Retriever:
         self._reranker = reranker
         self._citations: dict[int, set[str]] = {}
         self._vectors: dict[str, str] = {}  # query text -> vector, see _embed
+        self._lead_kept = False  # the lead rule moved a section in the search under way
         self.config = config or RetrievalConfig()
         if self.config.rerank and reranker is None:
             raise ValueError("rerank=True needs a reranker")
@@ -188,6 +210,8 @@ class Retriever:
             raise ValueError("keyword_weight must be >= 0 and candidates >= 1")
         if self.config.translated_page_weight < 0:
             raise ValueError("translated_page_weight must be >= 0")
+        if self.config.meaning_lead < 0:
+            raise ValueError("meaning_lead must be >= 0")
         if self.config.translated_page_weight > 0 and not self.config.translate:
             raise ValueError("translated_page_weight needs translate=True")
         table = EMBEDDING_TABLES.get(embedder.model_id)
@@ -211,13 +235,22 @@ class Retriever:
                 "permitnav.k": k,
                 "permitnav.mode": self.config.mode,
                 "permitnav.rerank": self.config.rerank,
+                "permitnav.points": self.config.points,
+                "permitnav.meaning_lead": self.config.meaning_lead,
             },
         ) as current:
             tracing.text(current, input=query)
+            self._lead_kept = False
             hits = self._search_all(query, as_of, k)
             tracing.set_attributes(
                 current,
                 **{
+                    # What the two law options did to this result (counts, never text): how
+                    # many of the sources were found through a point, and whether the lead
+                    # rule moved a section. The settings alone do not say: a corpus without
+                    # points yet has `points` on and none found.
+                    "permitnav.point_hits": sum(1 for h in hits if h.via_point),
+                    "permitnav.lead_kept": self._lead_kept,
                     "permitnav.hits": len(hits),
                     # The best score, not the first hit's: named sections come first.
                     "permitnav.top_score": round(max(h.score for h in hits), 4) if hits else None,
@@ -313,7 +346,15 @@ class Retriever:
 
         def ranked(types, exclude, order_vector, extra_order=None):
             hits = self._ranking(
-                keyword, vector, as_of, fetch, types, exclude, order_vector, extra_order
+                keyword,
+                vector,
+                as_of,
+                fetch,
+                types,
+                exclude,
+                order_vector,
+                extra_order,
+                keep_lead=True,
             )
             if self.config.rerank:  # the top candidates reordered; the rest kept after them
                 cut = self.config.rerank_depth
@@ -436,9 +477,12 @@ class Retriever:
         exclude: bool,
         order_vector: str | None,
         extra_order: str | None = None,
+        keep_lead: bool = False,
     ) -> list[Hit]:
         """One group's ranking. `extra_order`: a further vector ranking (the translated
-        question, for pages) fused in with translated_page_weight."""
+        question, for pages) fused in with translated_page_weight. `keep_lead`: apply the
+        lead rule (meaning_lead) to the law; only the first search asks for it, so a tool's
+        search with a query a model wrote ranks as it did."""
         mode = self.config.mode
         if mode == "vector":
             return self._search(vector, as_of, k, types, exclude, order_vector=order_vector)
@@ -466,7 +510,20 @@ class Retriever:
                 )
             )
             weights.append(self.config.translated_page_weight)
-        return fuse(rankings, weights)[:k]
+        fused = fuse(rankings, weights)
+        # Not when the law is ordered by another vector (translated_vector): a hit's score
+        # is against the question's own vector, so it would not be that ranking's lead.
+        if (
+            keep_lead
+            and self.config.meaning_lead > 0
+            and types == SOURCE_GROUPS["law"]
+            and not exclude
+            and order_vector is None
+        ):
+            kept = keep_clear_lead(rankings[0], fused, self.config.meaning_lead)
+            self._lead_kept = self._lead_kept or kept is not fused
+            fused = kept
+        return fused[:k]
 
     def _search(
         self,
@@ -509,11 +566,22 @@ class Retriever:
                 WITH {keyword_ctes} {twinned}
                 scored AS MATERIALIZED (
                   SELECT u.id AS unit_id, v.id AS version_id, c.id AS chunk_id,
+                         -- A chunk that only finds its wording (a description, a point) is
+                         -- never the text given on: the wording's own text is, and for a
+                         -- point of a long section the piece of it that holds the point.
                          CASE WHEN c.kind = 'text' THEN c.text ELSE (
                            SELECT t.text FROM chunk t WHERE t.version_id = c.version_id
                              AND t.strategy = c.strategy AND t.kind = 'text'
-                           ORDER BY t.ordinal LIMIT 1) END AS text,
+                           -- The piece that holds the point's first paragraph (a point
+                           -- with sub-points can run over two pieces), cut from the
+                           -- chunk's own heading line: a unit's heading can be renamed
+                           -- after its chunks were made.
+                           ORDER BY (c.kind = 'point' AND strpos(t.text, split_part(
+                                      substr(c.text, strpos(c.text, E'\n\n') + 2),
+                                      E'\n\n', 1)) > 0) DESC,
+                                    t.ordinal LIMIT 1) END AS text,
                          c.kind = 'description' AS via_description,
+                         c.kind = 'point' AS via_point,
                          v.text_hash,
                          e.embedding <=> %(q)s::vector AS distance,
                          {order} AS rank_key,
@@ -524,7 +592,7 @@ class Retriever:
                   JOIN unit u ON u.id = v.unit_id
                   {keyword_join}
                   WHERE c.strategy = %(strategy)s AND {applies} {keyword_where}
-                    AND c.kind = %(kind)s
+                    AND (c.kind = %(kind)s OR (%(points)s AND c.kind = 'point'))
                     AND (%(types)s::text[] IS NULL
                          OR (u.source_type = ANY(%(types)s::text[])) <> %(exclude)s)
                     AND (%(units)s::text[] IS NULL OR u.id = ANY(%(units)s::text[]))
@@ -540,7 +608,8 @@ class Retriever:
                   ORDER BY text_hash, CASE WHEN %(copies)s THEN unit_id END, rank_key, unit_id
                 )
                 SELECT unit_id, version_id, chunk_id, text, 1 - distance, authority, heading,
-                       url, valid_from, valid_to, observed_from, text_hash, NULL, via_description
+                       url, valid_from, valid_to, observed_from, text_hash, NULL, via_description,
+                       via_point
                 FROM best ORDER BY rank_key, unit_id LIMIT %(k)s
                 """
             ).format(
@@ -560,6 +629,9 @@ class Retriever:
                 "copies": copies,
                 "strategy": self.config.strategy,
                 "kind": kind,
+                # Points find a section in a ranking of its group; a lookup of given units
+                # (sections the question names, a page's siblings) is of whole sections.
+                "points": self.config.points and kind == "text" and units is None,
                 "d": as_of,
                 "k": k,
                 "types": list(source_types) if source_types else None,
@@ -665,6 +737,18 @@ def fuse(rankings: list[list[Hit]], weights: list[float] | None = None) -> list[
             chosen.setdefault(hit.text_hash, hit)
     order = sorted(scores, key=lambda h: (-scores[h], chosen[h].unit_id))
     return [chosen[h] for h in order]
+
+
+def keep_clear_lead(by_meaning: list[Hit], fused: list[Hit], lead: float) -> list[Hit]:
+    """`fused` with the first of `by_meaning` within its first KEPT_WITHIN places, when that
+    one leads the second by meaning by at least `lead`; otherwise `fused` as it is."""
+    if len(by_meaning) < 2 or by_meaning[0].score - by_meaning[1].score < lead:
+        return fused
+    first = by_meaning[0]
+    if any(hit.text_hash == first.text_hash for hit in fused[:KEPT_WITHIN]):
+        return fused
+    rest = [hit for hit in fused if hit.text_hash != first.text_hash]
+    return rest[: KEPT_WITHIN - 1] + [first] + rest[KEPT_WITHIN - 1 :]
 
 
 def _unique(hits: list[Hit]) -> list[Hit]:

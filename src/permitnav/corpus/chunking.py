@@ -11,6 +11,8 @@ come from the embedding model's tokenizer if phase 2 needs them.
 
 from __future__ import annotations
 
+import re
+
 STRATEGIES = ("structure", "fixed500")
 
 
@@ -56,6 +58,43 @@ def _structure(heading: str, text: str, max_tokens: int) -> list[str]:
         else:
             chunks += [with_heading(w) for w in _fixed(piece, size=budget, overlap=budget // 7)]
     return chunks
+
+
+_NUMBERED = re.compile(r"\d+\.\s")  # "2. utlänningen har beviljats …"
+_LETTERED = re.compile(r"[a-zåäö]\)\s")  # "a) i Sverige eller …"
+_DASHED = re.compile(r"[-–—]\s")  # "– adoptionsbeslutet har meddelats …"
+MIN_POINT_CHARS = 40  # shorter ("1. är under 18 år,") says too little alone to be found by
+
+
+def points(heading: str, text: str, max_tokens: int = 800) -> list[str]:
+    """The numbered points of a law section, each as a chunk of its own under the section's
+    heading, for sections that have at least two (docs/DESIGN.md, "Points of a law section").
+
+    A section that lists unrelated cases in one sentence matches a question about one of
+    them weakly as a whole; the point alone matches it well. A point's sub-points (lettered,
+    or set off with a dash) stay with it; letters that stand straight under a paragraph are
+    points themselves. The
+    sentence that leads into the points is left out: it says what all the points share,
+    which is what made the whole section a weak match (measured: with it, the point for a
+    job that ended ranked 6th to 56th among law sections for four wordings of the question;
+    without it, 1st or 2nd). Paragraphs that are no points make no chunk here; the chunk of
+    the whole section has them."""
+    found: list[str] = []
+    numbered = False  # the open point is a numbered one: letters under it are its own
+    open_point = False  # the last paragraph belongs to a point: a dash under it is its own
+    for paragraph in (p.strip() for p in text.split("\n\n")):
+        lettered = bool(_LETTERED.match(paragraph))
+        if _NUMBERED.match(paragraph) or (lettered and not numbered):
+            found.append(paragraph)
+            numbered, open_point = not lettered, True
+        elif (lettered and numbered) or (_DASHED.match(paragraph) and open_point):
+            found[-1] += "\n\n" + paragraph
+        else:
+            numbered = open_point = False
+    if len(found) < 2:
+        return []
+    chunks = [f"{heading}\n\n{body}" for body in found if len(body) >= MIN_POINT_CHARS]
+    return [chunk for chunk in chunks if estimate_tokens(chunk) <= max_tokens]
 
 
 def _fixed(text: str, size: int, overlap: int) -> list[str]:

@@ -2640,3 +2640,88 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 - *Before this change:* `--days 3000000` ended in a database traceback, here and in `permitnav spend`. Both now take at most 3650.
 
 **Not done.** A count of visitors turned away at their limit, which would say whether five a day is too few. The report does not have it; the traces do, as the tags `kind:declined` and `traffic:guest`, for as long as Langfuse keeps them.
+
+### Points of a law section: finding 7 kap. 3 § for a question about losing a job (2026-12-05)
+
+**Why.** The prompt change of 4 December stopped the answer model from calling the three months "not in the law", and left the cause where it was: for "Jag har blivit uppsagd. Hur lång tid har jag på mig att hitta ett nytt jobb?" the section that has the rule, 7 kap. 3 § utlänningslagen, is not among the sources. Law retrieval for such questions was parked in phase 2 ("only knowledge of the law finds them") after a reranker, a restated question, section naming by a model, a second search and plain-language descriptions.
+
+**Measured first** (local corpus, deployed search, no answer model). Among law sections, for four wordings of the question (short and long, Swedish and English), 7 kap. 3 § is 17th, 19th, 66th and 77th by meaning and 38th to 93rd by words. The section is one chunk of 1,293 characters that lists unrelated grounds for revoking a permit in one sentence: work without a permit, a job that ended, sabotage and espionage, terrorism, a family tie that ended. Its second point alone, under the section's heading, would be **1st, 1st, 1st and 2nd** by meaning. With the sentence that leads into the points ("Uppehållstillstånd får återkallas … om") it would be 6th to 56th: the lead-in says what all the points share, which is what makes the whole a weak match.
+
+**Two changes, each measured alone and together.**
+
+1. **Points** (`corpus/chunking.points`, `indexing.build_points`, chunk kind `point`, migration 018, `RetrievalConfig.points`). Each numbered point of a law wording that has at least two becomes a chunk of its own under the section's heading, its sub-points (lettered, or set off with a dash) with it, the lead-in left out; 326 of the 1,468 law wordings in the local corpus have points, 1,353 in all. Both of the law's rankings read them beside the whole section, and the best chunk speaks for its section. What is given on is always the section: its unit, its own text (for a long section, the piece that holds the point), never the point. A lookup of sections the question names reads whole sections only. Pages get no points: a page's numbered list is steps to follow.
+2. **A clear lead by meaning is kept** (`RetrievalConfig.meaning_lead`, `keep_clear_lead`). Reciprocal Rank Fusion flattens a lead (found on 27 November): a section first by meaning that the word ranking misses scores 1/61 and loses to any section both rankings place in their first thirty. The question says "uppsagd" and "jobb"; the law says "anställningen upphört" and "anställning"; so even as first by meaning the point did not reach the sources. The rule: when the first law section by meaning leads the second by at least 0.02 (cosine), it is kept within the law's first two after fusion. Law only, hybrid only.
+
+**Hypothesis, written before the comparison.** With points searchable, 7 kap. 3 § comes into the eight sources for the short questions and more expected law sections reach the top eight. What could get worse: sections with many short points crowd out the right ones, as the descriptions did; pages lose a place. Rejected if the dev set falls below CI's minimums, item 104 loses its required source, or the total does not rise.
+
+**Retrieval result** (expected source groups in the top eight; dev, versions, interpretation, situational, kinds, regressions, multi-turn asked alone, and the spent hold-out as private development data; 224 groups, 154 questions; the shipped code on the local corpus):
+
+| | in top 8 (law + other) | gained | lost | short job-loss question |
+|---|---|---|---|---|
+| as deployed | 101 (68 + 33) | | | not found |
+| points | 107 (74 + 33) | 8 | 2 | not found |
+| lead 0.02, no points | 104 (71 + 33) | 3 | 0 | not found |
+| points, lead 0.015 | 111 (78 + 33) | 10 | 0 | 4th source |
+| **points, lead 0.02** | **111 (78 + 33)** | **10** | **0** | **4th source** |
+| points, lead 0.025 | 110 (77 + 33) | 10 | 1 | 4th source |
+
+The table is the code as shipped, after the review below. Before it, a lead of 0.03 was also measured: one group fewer than 0.025, and the short English question lost. On the dev set alone, local corpus: R@5 0.5513 and MRR 0.3663 (deployed 0.5128 and 0.3574); the versions set R@5 0.7222 and MRR 0.3519 (0.6667 and 0.2917).
+
+Tried and dropped on the way (prototype in a copy of the database): points with their lead-in (+1); points and ordinary paragraphs as chunks (102, four lost: short paragraphs of the wrong sections crowd in, the descriptions' fault again); points in the meaning ranking only (103); the lead rule without a condition (112, but it loses item 104 in Swedish, the item CI requires, and it moves a section in most questions: the first by meaning is an expected section in 34 of 116 questions that expect law); a keyword weight of 0.2 with points (109, loses both languages of 104).
+
+The ten gained: 7 kap. 3 § for both languages of 201, for 206 (both) and for 903-en; 6 kap. 4 a § for 202-en; 6 kap. 2 § for 963-sv and 303-en; 6 c kap. 6 § for 974-en; 5 kap. 18 § for 105-en. They are the long central provisions phase 2 named as the systematic miss, not a scatter.
+
+**How often the lead rule acts.** With points on, it changes the eight sources of 15 of the 154 questions. The section it brings in or up is an expected one in 6. Of the other 9, three are out-of-scope questions (still declined, see below; and of the 22 out-of-scope items in these sets, 21 already pass the answerer's relevance floor of 0.55 as deployed and no further one does with points, so a point's higher score sends no new question to the answer model here), and two are 305 in both languages, which gets utlänningsförordningen 3 a kap. 5 § from the EU/EEA chapter: the kind of plausible neighbour that misled answers in the second-search experiment, so it was named as a risk before the paid runs.
+
+**Hypothesis for the answers, written before the paid runs.** Expected: the 201 items and 202 get their section and their answers give the rule as law; right kind, judged correct and faithful do not fall. Could get worse: 305 (the EU chapter's section), 703 (a Blue Card section), out-of-scope questions answered because a point raises the best score over the floor. Rejected if right kind or judged correct fall by more than runs of one configuration differ, an out-of-scope item every baseline run declines gets answered, or 305 is judged worse in two of three runs.
+
+**Answers** (dev set, 64 items, 48 judged, three runs per arm started together; production's answer model and settings; routine judge):
+
+| | as deployed | points, lead 0.02 |
+|---|---|---|
+| right kind | 54, 51, 52 | 55, 55, 53 |
+| judged correct | 43, 40, 40 | 42, 40, 39 |
+| judged incorrect | 2, 5, 2 | 1, 2, 3 |
+| not faithful | 1, 2, 4 | 6, 3, 4 |
+| out of scope | 16, 16, 16 | 16, 16, 16 |
+
+Read per item. **201-en:** 7 kap. 3 § is a source in all three candidate runs and none of the deployed ones, and all three answers now give the three months as the law's rule ("The law also allows a permit to be revoked … unless within three months …"). 201-sv had the section already in both arms (as a linked source), correct in all six. **305:** the same in both arms. **006-sv** (wants "not settled"): answered in all three deployed runs, "not settled" in all three candidate runs. **101-en:** incorrect three times, then partly twice. **202-sv is worse:** correct in two of three deployed runs, "partly" in all three candidate runs. It now has 6 kap. 4 a §, its expected section, and says "a new permit, not an extension", where the reference says the e-service handles a change of employer through the extension route: the law text outweighed the page's practical detail. **Not faithful, 13 flags against 7:** the judge has called one configuration 9 and 1 before, so the count alone says little, and each flag was read. Eight of the 13 are on answers whose sources were the same as in the deployed arm (among them both flags on 005-sv, a sentence on trips attributed to the wrong period), so the change did not cause them. Five are on answers with a source the deployed arm did not have: 204-en twice (the known sentence that a ruling's excerpt shows only the parties' arguments), 501-sv ("where the law and the page differ, the law applies", a sentence from the prompt), 502-en (a remark on which wording a court read) and 201-sv (a sentence about the notice period). None of the five states something about a section the change brought in. The change does reach far: in the first run 25 of the 64 items had a different set of sources in the two arms, counting sources that follow from a found section.
+
+**Probes** (eleven questions outside the golden sets, six runs per arm, production's faithfulness judge; every job-loss answer read):
+
+| question | 7 kap. 3 § a source (cited), deployed | candidate |
+|---|---|---|
+| short, Swedish | 0 of 6 | 6 of 6 (5) |
+| short, English | 0 of 6 | 6 of 6 (6) |
+| the golden wording, English | 0 of 6 | 6 of 6 (6) |
+| "how long can I stay in Sweden to look for a new job" | 0 of 6 | 0 of 6 |
+| "is the three-month period written in the law?" | 0 of 6 | 0 of 6 |
+
+Kinds: 56 answered, 5 questions back, 5 not settled (deployed); 55, 7, 4 (candidate). Not faithful: 9 and 6. The two candidate answers to the short Swedish question that ask back give the three months first and then ask which permit the person has. No answer in either arm says the three months are not in the law.
+
+**Reading.** The search now finds the section for three of five wordings and the answers use it. The totals do not move, as with every retrieval change before this one: the dev set mostly measures other things. One item is worse for having its own expected section (202-sv), which is the old finding again: a found rule still has to be weighed against the page's practice. The threshold was chosen on the same sets it is scored on; 0.015 to 0.025 differ by one group, so it is not a knife's edge, but the ten gained groups are 4% of 224 and a different choice of questions would move that. Hold-out 2 was not touched.
+
+**Decision: on** (the command line's defaults, which production uses: `POINTS`, `MEANING_LEAD = 0.02`; `--no-points`, `--meaning-lead 0` to compare). `RetrievalConfig`'s own defaults stay off, like its others.
+
+**Rollout.** Migration 018 runs when the service starts. Points are made and embedded by `permitnav index`, which the daily refresh runs; until then production has no points and only the lead rule acts (measured alone: three gained, none lost). CI's eval corpus (`eval-corpus-2026-11-23`) has no points either, so CI's gates exercise the lead rule and not the points; with the new defaults on that corpus the gates pass (dev R@5 0.6181, MRR 0.4115, both languages of 104 found; versions R@5 0.6667, MRR 0.3160). A corpus snapshot with points is not published yet.
+
+**Code review (2026-12-05), eight findings, all fixed with tests.**
+1. *A point of a long section could be handed on as the wrong piece.* The piece was looked up by the whole point under the unit's current heading; a point whose sub-points run into the next piece, or a unit renamed after indexing, matched nothing and fell back to the first piece. Now: the point's first paragraph, cut at the chunk's own heading line.
+2. *With `--translated-vector` the lead was measured on the wrong scale* (a hit's score is against the question's own vector, the ranking was by the translated one). The rule stays out of a ranking ordered by another vector.
+3. *A numbered point lost sub-items set off with a dash* (5 kap. 3 § point 3 ended mid-sentence). They stay with their point: 1,353 points, where the first build had 1,355.
+4. *A point's score runs higher than its section's, and the relevance floor was set on sections.* Measured, see above: no new out-of-scope item passes the floor. Not changed; the 22 items are the evidence there is.
+5. *The lead rule also acted in the second-search tool's searches.* It is asked for by the first search only.
+6. *A negative `--meaning-lead` gave a traceback after the model had loaded.* Refused with the other options.
+7. *A trace could not say what the two options did.* The retrieve span now has `permitnav.meaning_lead`, `permitnav.point_hits` (how many sources were found through a point) and `permitnav.lead_kept`; counts and flags, no text.
+8. *The splitter's docstring and this record gave different figures.* 6th to 56th is what was measured.
+
+The paid runs above were made before these fixes. Afterwards the search was measured again (the table above; the lead rule still changes 15 of 154 questions, an expected section in 6), and for every dev item the eight sources were compared with the paid candidate run's: none holds a unit that run did not have. The answers were not run again.
+
+**Not done.**
+- The two wordings still missed. "Is the three-month period written in the law?" is the question this whole thread is about, asked outright, and the section is not found for it.
+- Points for ordinary paragraphs (stycken): measured, worse.
+- A new eval corpus with points, so that CI holds what production runs.
+- The situational, kinds, versions and multi-turn sets were scored for retrieval only; their answers were not run.
+
+**Cost.** $2.62: $1.74 for the six dev runs and $0.88 for the probes. The retrieval comparisons cost nothing (two translations, $0.0001).
+
