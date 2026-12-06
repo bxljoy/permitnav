@@ -140,8 +140,12 @@ requests from forks:
   description of a section, which the export leaves out). Public source text only:
   statutes (Källa: Sveriges riksdag), Migrationsverket's text (Källa: Migrationsverket) and
   MIG rulings (Sveriges Domstolar, CC0), and since `eval-corpus-2026-11-23` the statute history
-  rebuilt from the official SFS acts (phase 4; also no copyright). Never the change log. CI
-  checks its sha256.
+  rebuilt from the official SFS acts (phase 4; also no copyright). Never the change log, and
+  never Migrationsverket's legal position papers: the export keeps only the kinds of source
+  named in `snapshot.SOURCE_TYPES`, so a database that holds the papers (production's does)
+  can be exported as it is. CI checks its sha256. `eval-corpus-2026-12-06` is what
+  production's sources showed on 6 December 2026; the two before it were the reading of
+  23 November.
 - **The questions** are replayed from `queries.dev.json`: each dev question's bge-m3 vector,
   its Swedish translation and the translation's vector, recorded from a local run. The
   version-dependent slice (`golden.versions.jsonl`) has its own, `queries.versions.json`, and
@@ -167,6 +171,14 @@ then update `EVAL_CORPUS_TAG`, `EVAL_CORPUS_SHA256` and, if the numbers moved fo
 reason, `--min-r5` / `--min-mrr`. Check locally first, in an empty database:
 `permitnav migrate && permitnav import-eval-corpus eval-corpus.txt.gz && permitnav eval
 --queries evals/queries.dev.json`.
+
+**A fresh reading of the sources comes from production**, which reads them every night; a
+working database may be weeks old and hold experiments. The export only reads: on the
+server, `permitnav export-eval-corpus --out /tmp/x.txt.gz` in the `api` container, copy the
+file out and remove it there. Load it into an empty local database and export again from
+there, on the branch that will be merged and with its changes committed (the manifest names
+the commit the file was made at; the squash-merge gives main another hash, so it is found
+through the pull request), and publish that second file.
 
 ## The LLM smoke slice
 

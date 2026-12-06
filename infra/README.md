@@ -44,7 +44,7 @@ Then:
    ```
    cd /opt/permitnav
    C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
-   sudo curl -fsSLO https://github.com/bxljoy/permitnav/releases/download/eval-corpus-2026-12-05/eval-corpus.txt.gz
+   sudo curl -fsSLO https://github.com/bxljoy/permitnav/releases/download/eval-corpus-2026-12-06/eval-corpus.txt.gz
    sudo $C cp eval-corpus.txt.gz api:/tmp/
    sudo $C exec api permitnav import-eval-corpus /tmp/eval-corpus.txt.gz
    ```
