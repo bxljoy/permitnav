@@ -983,6 +983,37 @@ def guests_line(guests: list, days: int, questions: int) -> str:
     return line + f"  about {asked / questions:.0%} of the {questions} above, {on}"
 
 
+AT_LIMIT = "at_limit"  # the measure: addresses, where every other one counts questions
+
+
+def at_limit_lines(met: dict[str, int], most_in_a_day: dict[str, int]) -> list[str]:
+    """How many internet addresses without an account met a limit (permitnav.quota.Guests),
+    each once a day: those whose last question of a day was let through and how many
+    asked again after it, and those refused because the visitors' questions for the day
+    were used up. Addresses, not people (an office shares one) and not tries; no share
+    of anything, because how many addresses asked on a day is not kept.
+    `most_in_a_day`: each kind's largest number on one day. At the number of addresses
+    the service remembers as counted, it stopped counting that day: "at least"."""
+    from permitnav import quota
+
+    kinds = (quota.ASKED_LAST, quota.TURNED_AWAY, quota.DAY_FULL)
+    last, again, full = (met.get(kind, 0) for kind in kinds)
+    whose = "addresses without an account"
+    lines = [
+        f"  {'at their limit':<18} {last:>5}  {whose} that asked the last question they may"
+        f" in a day; {again} asked again and were turned away",
+        f"  {'day total used up':<18} {full:>5}  {whose} turned away because the visitors'"
+        " questions for the day were used up",
+    ]
+    cut = [kind for kind in kinds if most_in_a_day.get(kind, 0) >= quota.MOST_REMEMBERED]
+    if cut:
+        lines.append(
+            f"  ({', '.join(cut)}: at least; no more than {quota.MOST_REMEMBERED} addresses"
+            " are counted in a day)"
+        )
+    return lines
+
+
 def stats_report(counts: list, days: int, guests: list | None = None) -> list[str]:
     """The lines `permitnav stats` prints: per measure, each value's count and share.
     `guests`: the questions asked without an account, per day (permitnav.quota
@@ -998,11 +1029,20 @@ def stats_report(counts: list, days: int, guests: list | None = None) -> list[st
     # The same beside counts of something else only (a click, a late verdict).
     guests_first = [guests_line(guests, days, 0)] if guests and not summed.get("kind") else []
     span = sorted({c.day for c in counts})
-    lines = [f"last {days} days ({span[0]} to {span[-1]}, {len(span)} with questions)"]
+    # A day on which only addresses at a limit were counted is not a day with questions.
+    asked_on = {c.day for c in counts if c.measure != AT_LIMIT}
+    lines = [f"last {days} days ({span[0]} to {span[-1]}, {len(asked_on)} with questions)"]
     lines += guests_first
     for measure, values in stats.MEASURES.items():
         of_measure = summed.get(measure)
         if not of_measure:
+            continue
+        if measure == AT_LIMIT:  # numbers of addresses, not of questions: lines of their own
+            most: dict[str, int] = {}
+            for count in counts:
+                if count.measure == AT_LIMIT:
+                    most[count.value] = max(most.get(count.value, 0), count.n)
+            lines += at_limit_lines(of_measure, most)
             continue
         # "unread" (a judge that failed, before 2026-11-28) is no verdict: beside the
         # verdicts, never among them.
@@ -1033,7 +1073,8 @@ def stats_report(counts: list, days: int, guests: list | None = None) -> list[st
 
 def cmd_stats(args: argparse.Namespace) -> int:
     """What happened to the questions asked on the site, summed over the last days: answer
-    kinds, how many were asked without an account, second model calls, the live judge's
+    kinds, how many were asked without an account and how many addresses met a limit
+    there, second model calls, the live judge's
     verdicts, ratings (permitnav.stats). Counts only; `--by-day` lists each day."""
     from permitnav import quota, stats
 

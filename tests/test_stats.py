@@ -204,3 +204,45 @@ def test_a_version_is_a_short_hex_name_and_nothing_else(conn: psycopg.Connection
     for text in ("Can I change employer?", "0ab9798; DROP TABLE", "0AB9798C1D2E", "abc", ""):
         with pytest.raises(ValueError, match="not a known count"):
             stats.add(conn, {"release": text})
+
+
+def test_the_report_says_how_many_addresses_met_a_limit_on_lines_of_their_own() -> None:
+    from datetime import date
+
+    from permitnav.cli import stats_report
+
+    day, next_day = date(2026, 12, 6), date(2026, 12, 7)
+    counts = [
+        stats.Count(day, "kind", "answered", 8),
+        stats.Count(day, "at_limit", "asked_last", 3),
+        stats.Count(day, "at_limit", "turned_away", 1),
+        stats.Count(next_day, "at_limit", "asked_last", 9),
+        stats.Count(next_day, "at_limit", "day_full", 40),
+        stats.Count(day, "language", "en", 8),
+    ]
+    whose = "addresses without an account"
+    assert stats_report(counts, 30, [(day, 5)]) == [
+        # The second day has only addresses at a limit: not a day with questions.
+        "last 30 days (2026-12-06 to 2026-12-07, 1 with questions)",
+        "  kind                   8  answered 8 (100%)",
+        "  without an account     5  about 62% of the 8 above, on 1 day",
+        f"  at their limit        12  {whose} that asked the last question they may in a day;"
+        " 1 asked again and were turned away",
+        f"  day total used up     40  {whose} turned away because the visitors' questions for"
+        " the day were used up",
+        "  language               8  en 8 (100%)",
+    ]
+    # Nothing counted of one kind: a plain 0 beside the others, and no share of anything.
+    assert stats_report(counts[:2], 30)[2:] == [
+        f"  at their limit         3  {whose} that asked the last question they may in a day;"
+        " 0 asked again and were turned away",
+        f"  day total used up      0  {whose} turned away because the visitors' questions for"
+        " the day were used up",
+    ]
+    # A day on which as many were counted as the service remembers: counting stopped there.
+    flood = [*counts, stats.Count(day, "at_limit", "day_full", 50_000)]
+    assert stats_report(flood, 30)[4] == (
+        "  (day_full: at least; no more than 50000 addresses are counted in a day)"
+    )
+    assert all(stats.known("at_limit", v) for v in ("asked_last", "turned_away", "day_full"))
+    assert not stats.known("at_limit", "203.0.113.7")

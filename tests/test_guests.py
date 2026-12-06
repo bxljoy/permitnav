@@ -60,7 +60,9 @@ def test_all_without_an_account_share_a_number_and_a_refusal_there_costs_the_add
 ) -> None:
     url = fresh_database_url
     limit = guests(url, daily=2, total=3)
-    assert [limit.take(HOME), limit.take(HOME)][1][1] == 0
+    today = limit.take(HOME)[0]  # the Stockholm day, which is not always the machine's
+    assert isinstance(today, date)
+    assert limit.take(HOME)[1] == 0
     assert limit.take(OFFICE)[1] == 1  # the third of all
     assert limit.take(OFFICE) == "full" and limit.take("192.0.2.1") == "full"
     assert limit.take(HOME) == "day"  # its own limit is what an address at it is told
@@ -69,8 +71,180 @@ def test_all_without_an_account_share_a_number_and_a_refusal_there_costs_the_add
     key = guest_key(SECRET, OFFICE)
     assert rows(url, "SELECT questions FROM usage_day WHERE subject_key = %s", key) == [(1,)]
     assert count(url, "usage_day") == 3  # two addresses and the row all share: no third address
-    limit.give_back(HOME, date.today())
+    limit.give_back(HOME, today)
     assert limit.take(OFFICE)[1] == 0  # room again
+
+
+def at_limit(url: str) -> dict[str, int]:
+    """The day's numbers of addresses that met a limit, by how."""
+    return dict(rows(url, "SELECT value, n FROM daily_count WHERE measure = 'at_limit'"))
+
+
+def test_an_address_at_a_limit_is_counted_once_a_day_and_not_its_tries(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit = guests(url, daily=2, total=3)
+    today = limit.take(HOME)[0]
+    assert isinstance(today, date)
+    assert at_limit(url) == {}  # one question left: no limit met
+    assert limit.take(HOME) == (today, 0) and at_limit(url) == {"asked_last": 1}
+    assert [limit.take(HOME), limit.take(HOME)] == ["day", "day"]
+    assert at_limit(url) == {"asked_last": 1, "turned_away": 1}  # the address, not its two tries
+    assert limit.take(OFFICE)[1] == 1  # the third of all: the day's total is used up
+    assert [limit.take(OFFICE), limit.take(OFFICE), limit.take("192.0.2.1")] == ["full"] * 3
+    assert at_limit(url) == {"asked_last": 1, "turned_away": 1, "day_full": 2}  # two addresses
+    # Refused for the total, the address's own count is rolled back, and this number is not.
+    assert count(url, "usage_day") == 3  # two addresses and the row all share
+    limit.give_back(HOME, today)  # room for one again
+    assert limit.take(OFFICE) == (today, 0) and limit.take(OFFICE) == "day"
+    # Refused once already today: under the reason it met first. Its last question is new.
+    assert at_limit(url) == {"asked_last": 2, "turned_away": 1, "day_full": 2}
+    # HOME, with a question given back, is now refused for the total: an address already
+    # counted as refused today is not counted again under another reason.
+    assert limit.take(HOME) == "full" and at_limit(url)["day_full"] == 2
+    # A number per day and kind, and nothing else: no address, no key of one.
+    assert rows(url, "SELECT DISTINCT measure FROM daily_count") == [("at_limit",)]
+    assert limit.asked() == 3  # no refusal is a question
+
+
+def test_a_question_given_back_and_asked_again_is_one_last_question(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit = guests(url, daily=1)
+    today = limit.take(HOME)[0]
+    assert isinstance(today, date)
+    limit.give_back(HOME, today)  # the service failed it
+    assert limit.take(HOME) == (today, 0) and at_limit(url) == {"asked_last": 1}
+
+
+def test_twelve_refusals_at_once_are_one_address_turned_away(fresh_database_url: str) -> None:
+    url = fresh_database_url
+    limit = guests(url, daily=1)
+    limit.take(HOME)
+    got: list[object] = []
+    lock = threading.Lock()
+
+    def ask() -> None:
+        taken = limit.take(HOME)
+        with lock:
+            got.append(taken)
+
+    threads = [threading.Thread(target=ask) for _ in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == ["day"] * 12 and at_limit(url) == {"asked_last": 1, "turned_away": 1}
+
+
+def test_which_addresses_were_counted_is_remembered_for_the_day_by_the_process_only(
+    fresh_database_url: str, monkeypatch
+) -> None:
+    from datetime import datetime
+
+    url = fresh_database_url
+    limit = guests(url, daily=1)
+    assert [limit.take(HOME), limit.take(HOME)][1] == "day"
+    assert at_limit(url) == {"asked_last": 1, "turned_away": 1}
+    key = guest_key(SECRET, HOME)
+    # Keys, and no address.
+    assert limit._counted == {"asked_last": {key}, "turned_away": {key}, "day_full": set()}
+    # The next day the address is counted again, and yesterday's keys are dropped: with
+    # the first address at a limit, or by the service's round every ten minutes.
+    today = limit._counted_on
+    limit._counted_on = date(2026, 12, 1)
+    limit.forget()
+    assert not any(limit._counted.values()) and limit._counted_on == today
+    assert limit.take(HOME) == "day" and at_limit(url)["turned_away"] == 2
+    limit.forget()  # the same day: nothing is forgotten
+    assert limit.take(HOME) == "day" and at_limit(url)["turned_away"] == 2
+
+    # A thread that read the clock before midnight cannot undo what was remembered after it.
+    class Earlier(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return datetime(2026, 12, 1, 23, 59, tzinfo=tz)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(quotas, "datetime", Earlier)
+        assert limit.take(HOME) == "day" and at_limit(url)["turned_away"] == 2
+    # A restart forgets: the same address refused again is counted again. Said in DESIGN.md.
+    assert guests(url, daily=1).take(HOME) == "day" and at_limit(url)["turned_away"] == 3
+
+
+def test_each_kind_remembers_so_many_addresses_and_a_flood_of_one_does_not_silence_another(
+    fresh_database_url: str, monkeypatch
+) -> None:
+    url = fresh_database_url
+    monkeypatch.setattr(quotas, "MOST_REMEMBERED", 2)
+    limit = guests(url, daily=1, total=2)
+    limit.take(HOME)
+    limit.take(OFFICE)  # the day's total is used up
+    flood = [f"192.0.2.{n}" for n in range(1, 6)]
+    assert [limit.take(address) for address in flood] == ["full"] * 5
+    # No more are remembered than so many: past that none is added, and none counted.
+    assert at_limit(url) == {"asked_last": 2, "day_full": 2}
+    # An address refused at its own limit is still counted: that kind has its own room.
+    assert limit.take(HOME) == "day" and limit.take(OFFICE) == "day"
+    assert at_limit(url) == {"asked_last": 2, "day_full": 2, "turned_away": 2}
+    assert limit.take(flood[0]) == "full" and at_limit(url)["day_full"] == 2  # once, as before
+
+
+def test_a_count_that_fails_changes_nothing_for_the_asker_and_is_tried_again(
+    fresh_database_url: str, monkeypatch, caplog
+) -> None:
+    from permitnav import stats
+
+    url = fresh_database_url
+    limit = guests(url, daily=1, total=2)
+    kept = stats.add
+
+    def broken(conn: psycopg.Connection, facts: dict[str, str]) -> None:
+        conn.execute("SELECT 1 FROM no_such_table")  # fails inside the transaction
+
+    monkeypatch.setattr(stats, "add", broken)
+    today = limit.take(HOME)[0]
+    assert isinstance(today, date)
+    assert limit.take(HOME) == "day"  # refused in the same words
+    assert limit.take(OFFICE) == (today, 0)  # counted and answered; the total is now used up
+    assert limit.take("192.0.2.1") == "full"
+    assert at_limit(url) == {} and limit.asked() == 2  # and the questions' counts stand
+    # Said once, not with each of the four: a count that keeps failing must not fill the log.
+    assert caplog.text.count("addresses at a limit are not being counted: UndefinedTable") == 1
+    assert "203.0.113.7" not in caplog.text and guest_key(SECRET, HOME) not in caplog.text
+    monkeypatch.setattr(stats, "add", kept)
+    assert limit.take(HOME) == "day" and limit.take("192.0.2.1") == "full"
+    assert at_limit(url) == {"turned_away": 1, "day_full": 1}  # not remembered as counted
+
+
+def test_a_count_whose_own_transaction_cannot_start_or_end_still_refuses_in_the_same_words(
+    fresh_database_url: str, monkeypatch, caplog
+) -> None:
+    """The count is written after the question's own transaction, in one of its own. A
+    connection lost there (a database restarting during a deploy) must not turn "the
+    day's questions are used up" into "try again in a moment"."""
+    url = fresh_database_url
+    limit = guests(url, daily=1, total=1)
+    limit.take(HOME)
+    kept = psycopg.Connection.transaction
+    begun = 0
+
+    def second_fails(self, *args, **kwargs):  # the question's begins; the count's cannot
+        nonlocal begun
+        begun += 1
+        if begun % 2 == 0:
+            raise psycopg.OperationalError("the connection is gone")
+        return kept(self, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, "transaction", second_fails)
+    assert limit.take(OFFICE) == "full" and limit.take(HOME) == "day"
+    monkeypatch.setattr(psycopg.Connection, "transaction", kept)
+    assert at_limit(url) == {"asked_last": 1}  # HOME's last question, before the fault
+    assert caplog.text.count("addresses at a limit are not being counted: OperationalError") == 1
+    assert limit.take(OFFICE) == "full" and limit.take(HOME) == "day"  # counted this time
+    assert at_limit(url) == {"asked_last": 1, "day_full": 1, "turned_away": 1}
 
 
 def test_an_ipv6_network_is_one_asker_and_what_is_no_address_is_one_too() -> None:
@@ -297,6 +471,9 @@ def test_a_visitor_at_the_limit_is_told_to_sign_in_before_anything_is_asked(
         "kind:declined",
     ]
     assert not hasattr(site.service, "failures")  # a visitor at the limit is no outage
+    # Two addresses asked their last question and asked again (one of them twice, one a
+    # /64): addresses are what is counted, not their tries. OFFICE has one left.
+    assert at_limit(corpus) == {"asked_last": 2, "turned_away": 2}
     tops = [s for s in spans.get_finished_spans() if s.parent is None]
     levels = [(t.attributes or {}).get("langfuse.observation.level") for t in tops[:4]]
     assert levels == [None, None, "WARNING", "WARNING"]
