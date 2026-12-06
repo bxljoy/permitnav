@@ -2749,3 +2749,62 @@ The paid runs above were made before these fixes. Afterwards the search was meas
 
 **Not done.** A fresh snapshot of today's sources. The corpus is twelve days old; that is fine for a gate that asks whether the code changed the result, and it means a golden item written against a newer wording cannot be tested in CI.
 
+### From the pages found to the law: measured, not adopted (2026-12-06)
+
+**Why.** After the points, two wordings of the job-loss question still did not get 7 kap. 3 § utlänningslagen: "How long can I stay in Sweden to look for a new job?" and "Is the three-month period written in the law, or is it only Migrationsverket's practice?". The second is the question this thread started from.
+
+**Measured first** (deployed search, local corpus, no answer model). For the first wording the section is 66th by meaning even through its point, for the second 8th with no clear lead, and the word ranking misses both: the questions say "stay" and "written in the law", the section says "anställningen upphört … inom tre månader". But the Migrationsverket page that states the three months is the first source for every wording. Ranking the law by nearness to that page section's stored vector puts 7 kap. 3 § **first for all of them**. The page says the rule in the words people ask in; it can stand between the question and the law.
+
+**The rule tried** (a prototype in the retriever, never merged; the patch is kept outside the repository). After the groups are ranked, each of the first pages found is used as a second query into the law, by its stored vector, no model call. When the first two pages have the same nearest law section, that section is kept within the law's first three. Not for a question that names its sections.
+
+**As a general rule it is noisy** (154 questions, 224 expected source groups):
+
+| | acts on | section it adds is an expected one | expected groups in top 8 | gained / lost |
+|---|---|---|---|---|
+| as deployed | | | 111 | |
+| the first page alone | 98 questions | 9 | 115 | +8 / −4 (loses item 104 in Swedish) |
+| **the first two pages agree** | **16** | **3** | **114** | **+3 / −0** |
+| the first three agree | | | 112 | +1 / −0 |
+
+With two pages agreeing, 7 kap. 3 § becomes the sixth source for three of the four missed wordings (not for "written in the law" in Swedish, where the second page is another one). Of the 16 additions I read about 8 as useful, 4 as neither and 4 as wrong before any answer was run. No score separated them: a floor of 0.61 on the first page's match with the question would have removed the four I read as wrong, by a margin of 0.013 over the nearest useful one, read off the same 19 cases; not adopted.
+
+**Hypothesis, written before the paid runs.** Expected: the three wordings get the section and give the three months as the law's rule; "written in the law" is answered; dev totals do not move. Could get worse: the seven dev items whose sources change; 801-sv (a family-maintenance section for a permanent-residence question); 951-sv (a seasonal-work section for a family-housing question); out-of-scope 608 and 609 answered. Rejected if dev right kind or judged correct fall by more than runs of one configuration differ, an out-of-scope item gets answered, 801-sv or 951-sv is judged worse in two of three runs, or the probe answers do not use the section.
+
+**Answers** (three runs per arm, started together; production's answer model; routine judge for the sets, production's judge for the probes):
+
+| | as deployed | two pages agree |
+|---|---|---|
+| dev, right kind (of 64) | 52, 54, 56 | 54, 55, 55 |
+| dev, judged correct (of 48) | 37, 41, 41 | 41, 41, 41 |
+| dev, judged incorrect | 4, 3, 4 | 5, 3, 1 |
+| dev, not faithful | 4, 5, 1 | 1, 2, 4 |
+| dev, out of scope | 16, 16, 16 | 16, 16, 16 |
+| interpretation, right kind (of 8) | 4, 4, 4 | 3, 4, 3 |
+| interpretation, judged correct (of 8) | 5, 5, 4 | 5, 5, 4 |
+| situational, right kind (of 8) | 6, 6, 6 | 6, 4, 6 |
+| situational, judged correct (of 8) | 7, 7, 7 | 7, 7, 6 |
+| situational, judged incorrect | 0, 0, 0 | 1, 1, 1 |
+
+Probes, six runs per arm:
+
+| question | 7 kap. 3 § a source (cited), deployed | two pages agree | kinds |
+|---|---|---|---|
+| "how long can I stay …" (en) | 0 of 6 | 6 of 6 (5) | unchanged |
+| the same in Swedish | 0 of 6 | 6 of 6 (5) | 3 answered → 5 |
+| "written in the law?" (en) | 0 of 6 | 6 of 6 (6) | 3 answered, 3 not settled → 6 answered |
+| the same in Swedish | 0 of 6 | 0 of 6 | not settled |
+
+What it was built for works: the deployed answers to "written in the law?" say "the sources I have do not show the three-month period written in the text of a law"; with the rule all six open with "The three-month period is in the law" and give the section's point.
+
+The interpretation set's lower right-kind count is 802 in English, whose sources are the same in both arms. 801-sv, named as a risk, is correct in all six runs.
+
+**What rejects it: 951 in English.** "I rent a one-room flat. Is that a problem?" for the family of a work-permit holder. Deployed: correct in three of three ("Not by itself"). With the rule: incorrect in three of three ("Probably yes: … a home of sufficient size and standard"). The two pages agreed on utlänningsförordningen 4 kap. 4 d §, the maintenance requirement for permits on family ties; the sources that follow from it brought 5 kap. 3 j § utlänningslagen, the housing requirement, which does not apply to a work-permit holder's family. The right section, 4 kap. 4 a §, is 30th from those pages: it is one sentence, and the neighbour that spells out a requirement is the better match. I had read this addition as useful beforehand, and named its Swedish twin as the risk (which was fine in all three runs). The condition as written names 951-sv, not 951-en; the harm is the one the condition was written for, and it counts.
+
+**Reading.** A page finds the law when the law has a provision that says what the page says. When the provision that applies is terse and a neighbour is explicit, the page finds the neighbour, and a neighbour with a requirement in it turns a right answer into a confident wrong one. That costs more than "it is also in the law" gains. Sixteen changed questions gave one clear harm and one clear gain (204 in English) in the sets, besides the job-loss wordings.
+
+**Looked at afterwards, not tested: only through a point.** If the pages' nearest law chunk must be a numbered point, the rule acts on five of the 159 questions: the three job-loss wordings, and 204 and 205 in English (6 kap. 2 §; in the runs above 204 was better and 205 the same or slightly worse in kind). It leaves 951 alone. But the condition was chosen after seeing which cases went well, on five cases, and it acts on 2 of 154 golden questions, so these sets cannot say how often it would bring a wrong section for questions people really ask. It needs questions written before looking. Not adopted.
+
+**Not done.** The two wordings stay missed. A set of new questions for the narrower rule. Hold-out 2 was not touched.
+
+**Cost.** $2.72 of model credit (the balance was $24.14 before the runs and $21.42 after). Everything before the hypothesis cost nothing.
+
