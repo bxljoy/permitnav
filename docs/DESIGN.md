@@ -2808,7 +2808,7 @@ The interpretation set's lower right-kind count is 802 in English, whose sources
 
 **Cost.** $2.72 of model credit (the balance was $24.14 before the runs and $21.42 after). Everything before the hypothesis cost nothing.
 
-### New permit or extension (item 202): two prompt wordings tried, neither adopted (2026-12-06)
+### New permit or extension (item 202): two prompt wordings not adopted, the reference revised (2026-12-06)
 
 **Why.** `work-new-or-extension-202` (dev set, from a real case) asks whether a person with a work permit tied to an old employer applies for a new work permit or for an extension when they change jobs. The record of the points change said its Swedish answer had become worse. That is corrected here first, and then the answer itself is looked at.
 
@@ -2838,9 +2838,19 @@ Wording 2 replaced the last sentence with one about claims: a source that says X
 
 **Decision: nothing changed.** The prompt is as it was. Rule 3 is already the longest rule, a half-effective addition would act on every answer, and it was not tested beyond this item.
 
-**Left open, for the maintainer.**
-- *The item's reference asks for something no source has.* An answer cannot know the e-service's route, so the judge marks down answers that are as good as the sources allow, and counts "new permit, not an extension" as correct on other runs. The reference could be split into what the sources support (scored) and the practice note (kept in the notes).
-- *The fact itself.* If the e-service's extension route is to be in answers, it has to come from a source. None was found on migrationsverket.se; a page or a legal position that says it would be added to the corpus like any other.
-- *A wording as a partial fix.* Wording 2 halves the denial and both cut the advice to ask, but both missed the bar set for them, and wording 2 produced the "placeholder" answer. Adopting either would need the dev set and the slices first (about $2).
+**The reference, revised (2026-12-06, the maintainer's decision).** The four items with this reference (`work-new-or-extension-202` and `multi-new-employer-905`, both languages) no longer ask for the e-service's route, which no source states; it stays in their notes as practice (D23). In its place the reference says what the sources do support and what the answers get wrong: the page's "new application" and the law's extension are two names for the same application, so "a new permit, not an extension" is not correct. Nothing else in the items changed.
 
-**Cost.** $0.19 (balance $21.37 before, $21.18 after). Files: `private/new-or-extension-2026-12-06/` (hypothesis, both wordings, the 18 run files, the reading script).
+Checked on the 53 saved answers to item 202, each labelled by reading (does it deny the extension?) and judged again for correctness against the new reference, twice:
+
+| | judged correct, old reference | new reference, pass 1 | pass 2 |
+|---|---|---|---|
+| denies the extension (40 answers) | 18 | 5 | 6 |
+| does not (13 answers) | 11 | 10 | 10 |
+
+The judge now tells the two apart; before, it called nearly half of the denying answers correct. The three that do not deny and are still "partly" send the person to Migrationsverket to choose between the two, or lose themselves in the two-year rule. The denying answers still judged correct say "not an extension" in the first line and then explain that the law's extension covers a new employment. The two passes gave the same verdict for 42 of the 53, which is this judge's usual wobble. The judge's calibration sample holds one answer to 202-en, labelled incorrect by hand for saying "a new work permit, not an extension"; its stored reference is updated with the item's, the label stands for the same reason, and the judge gave "incorrect" three times of three against the new reference. This changes how the item is scored, not how it is answered: with the prompt as it is, its correct rate will read lower than before (0 and 1 of the 12 answers of the deployed prompt in the two passes, against 6 of 12), and that lower figure is the true one.
+
+**Left open.**
+- *The fact itself.* If the e-service's extension route is to be in answers, it has to come from a source. None was found on migrationsverket.se; a page or a legal position that says it would be added to the corpus like any other.
+- *The answer.* It still denies the extension in most runs. The item now measures that, so a later change to the prompt or the model has something to be tested against.
+
+**Cost.** $0.22 (balance $21.37 before, $21.15 after). Files: `private/new-or-extension-2026-12-06/` (hypothesis, both wordings, the 18 run files, the reading script, the revised reference and the two judging passes).
