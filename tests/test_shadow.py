@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import psycopg
@@ -343,6 +344,22 @@ def test_the_context_hash_follows_what_the_judges_were_given() -> None:
 
     assert shadow.context_hash(item("one")) == shadow.context_hash(item("one"))
     assert shadow.context_hash(item("one")) != shadow.context_hash(item("two"))
+    # The date the judges are told is part of what they were given.
+    dated = replace(item("one"), as_of="2026-12-06")
+    assert shadow.context_hash(dated) != shadow.context_hash(item("one"))
+    assert shadow.context_hash(dated) != shadow.context_hash(replace(dated, as_of="2026-12-07"))
+
+
+def test_the_sources_are_found_in_a_text_that_names_the_date() -> None:
+    dated = MATERIAL.replace(
+        "# The assistant's answer", "# The date the question is asked about\n2026-12-06\n\n"
+        "# The assistant's answer", 1,
+    )  # fmt: skip
+    assert dated != MATERIAL
+    found, plain = shadow_report.texts(judged_trace(dated)), shadow_report.texts(judged_trace())
+    assert found.sources == plain.sources and len(found.sources) == 2
+    assert found.context_hash != plain.context_hash
+    assert shadow_report.headers_in(dated) == shadow_report.headers_in(MATERIAL)
 
 
 def test_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:

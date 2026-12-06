@@ -56,7 +56,7 @@ import psycopg
 from permitnav import db, shadow, spend, stats, tracing
 from permitnav.agent.intake import MAX_HISTORY
 from permitnav.answering.answerer import MARKER, Answer
-from permitnav.evals.judge import CalibrationItem, Judge, Verdict
+from permitnav.evals.judge import CalibrationItem, Judge, Verdict, asked_about
 from permitnav.llm.port import LLM
 from permitnav.retrieval.translate import language_of
 from permitnav.scores import Scores
@@ -201,6 +201,7 @@ def judge_item(
         reference_answer="",
         kind=answer.kind,
         answer=answer.text,
+        as_of=asked_about(answer.as_of),
         sources=[
             {
                 "marker": s.marker,

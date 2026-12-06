@@ -15,6 +15,8 @@ from permitnav.evals.judge import CalibrationItem, Judge
 from permitnav.llm.fake import ScriptedLLM
 
 DEPLOYED, MEDIUM, STRONGER = "flash-lite-low", "flash-lite-medium", "flash-3.8-low"
+# The same cases judged with the date they were made for (the judge is told it since 2026-12-06).
+DATED = ("flash-3.8-low-dated", "flash-lite-low-dated")
 
 
 def result(name: str) -> faithfulness.Result:
@@ -42,7 +44,7 @@ def test_the_stored_set_is_40_answers_with_a_label_each() -> None:
 
 
 def test_every_configuration_has_three_runs_of_every_case() -> None:
-    assert faithfulness.configurations() == sorted([DEPLOYED, MEDIUM, STRONGER])
+    assert faithfulness.configurations() == sorted([DEPLOYED, MEDIUM, STRONGER, *DATED])
     for name in faithfulness.configurations():
         predictions = faithfulness.load_predictions(name)
         assert len(predictions) == 120
@@ -55,7 +57,9 @@ def test_every_stored_run_is_tied_to_the_prompt_it_was_made_with() -> None:
     configurations are compared or run again."""
     used = faithfulness.prompt_hashes()
     assert sorted(used) == faithfulness.configurations()
-    assert set(used.values()) == {"3aab38c98ac7"}
+    # The runs of 2026-11-28, and the two made when the judge was first told the date.
+    assert {used[name] for name in (DEPLOYED, MEDIUM, STRONGER)} == {"3aab38c98ac7"}
+    assert {used[name] for name in DATED} == {"7df0ec220d9f"}
     assert faithfulness.shared_settings()["max_tokens"] == 8000
 
 

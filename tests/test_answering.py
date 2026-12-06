@@ -244,6 +244,7 @@ def test_answerer_sends_sources_and_the_date_and_returns_cited_answers(
     answerer = Answerer(conn, stored, llm, AnswerConfig(model="test-model", k=3))
     answer = answerer.answer("lönen medianlönen procent lönekravet", as_of=date(2026, 11, 20))
     (request,) = llm.requests
+    assert answer.as_of == date(2026, 11, 20)  # the date its model was told: a judge's too
     assert request.model == "test-model"
     assert "as of 2026-11-20" in request.system
     assert "[S1] 6 kap. Arbetstillstånd, 2 §" in request.system

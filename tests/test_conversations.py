@@ -177,10 +177,11 @@ def test_the_stored_evidence_is_exactly_what_a_judge_was_given(corpus: str) -> N
     thread = store.thread(anna, first.id)
     answer = answered(corpus, "Samma krav gäller [S1].")
     kept = store.save(thread, FOLLOW_ON, answer, DAY, OTHER_TRACE)
-    given = judge_item(answer, FOLLOW_ON, thread.history, "sv", OTHER_TRACE)
+    # The live judge's item: the service's answer carries the date it was made for.
+    given = judge_item(replace(answer, as_of=DAY), FOLLOW_ON, thread.history, "sv", OTHER_TRACE)
 
-    ((position, text, stored_hash),) = rows(
-        corpus, "SELECT position, text, context_hash FROM message WHERE id = %s", kept
+    ((position, text, stored_hash, stored_day),) = rows(
+        corpus, "SELECT position, text, context_hash, as_of FROM message WHERE id = %s", kept
     )
     earlier = rows(
         corpus,
@@ -199,6 +200,7 @@ def test_the_stored_evidence_is_exactly_what_a_judge_was_given(corpus: str) -> N
         given,
         question=earlier[-1][0],
         answer=text,
+        as_of=stored_day.isoformat(),  # the date the judge was told is a stored column
         turns=[row[0] for row in earlier[:-1]],
         sources=[
             {
@@ -212,6 +214,9 @@ def test_the_stored_evidence_is_exactly_what_a_judge_was_given(corpus: str) -> N
         ],
     )
     assert _faithfulness_material(rebuilt) == _faithfulness_material(given)
+    assert f"# The date the question is asked about\n{DAY.isoformat()}\n" in (
+        _faithfulness_material(rebuilt)
+    )
     assert stored_hash == shadow.context_hash(given) == shadow.context_hash(rebuilt)
 
 
@@ -566,7 +571,9 @@ def test_what_is_never_stored(corpus: str) -> None:
         "Svar [S1].",
     ]
     # ... and the hash is of the texts as stored, so the stored rows still reproduce it.
-    as_stored = judge_item(replace(odd, text="Svar [S1]."), "Lönekrav?\n  Och mer?", [], "", None)
+    as_stored = judge_item(
+        replace(odd, text="Svar [S1].", as_of=DAY), "Lönekrav?\n  Och mer?", [], "", None
+    )
     assert rows(corpus, "SELECT context_hash FROM message WHERE role = 'assistant'") == [
         (shadow.context_hash(as_stored),)
     ]

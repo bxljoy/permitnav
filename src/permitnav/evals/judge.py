@@ -20,6 +20,7 @@ import dataclasses
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from permitnav import tracing
@@ -30,6 +31,7 @@ from permitnav.prompting import load_prompt
 
 CORRECTNESS = ("correct", "partly", "incorrect")
 THRESHOLD = 0.85  # D19
+DATE_HEADING = "# The date the question is asked about"
 REASK = "That was not the JSON object asked for. Reply again with only that JSON object."
 
 
@@ -47,6 +49,10 @@ class CalibrationItem:
     answer: str
     sources: list[dict]
     turns: list[str] = field(default_factory=list)  # earlier questions in the conversation
+    # The date the question was asked about (ISO), as the answer's model was told it; ""
+    # when it is not known. The faithfulness judge is told it: without it "that date has
+    # passed" is a claim no source supports.
+    as_of: str = ""
 
 
 @dataclass(frozen=True)
@@ -203,9 +209,19 @@ def _correctness_material(item: CalibrationItem) -> str:
     )
 
 
+def asked_about(as_of: date | None) -> str:
+    """An answer's date as a judge's item carries it."""
+    return as_of.isoformat() if as_of else ""
+
+
 def _faithfulness_material(item: CalibrationItem) -> str:
+    """What the faithfulness judge reads. The date is a part of its own, before the answer
+    (the sources are found from the answer's heading on, permitnav.shadow_report), and only
+    when it is known: without one the text is what it was before the judge was told dates,
+    so the hash of an answer stored then (shadow.context_hash) is still its hash."""
+    asked = f"{DATE_HEADING}\n{item.as_of}\n\n" if item.as_of else ""
     return (
-        f"{_conversation(item)}# Question\n{item.question}\n\n"
+        f"{_conversation(item)}# Question\n{item.question}\n\n{asked}"
         f"# The assistant's answer\n{item.answer}\n\n"
         f"# Sources the assistant was shown\n{_sources(item) or '(none)'}"
     )
@@ -303,7 +319,7 @@ def load_known_cases(path: Path) -> tuple[list[CalibrationItem], dict[str, Label
     reported on their own and do not count toward the agreement bar."""
     items, labels = [], {}
     fields = {f.name for f in dataclasses.fields(CalibrationItem)}
-    required = fields - {"turns"}
+    required = fields - {"turns", "as_of"}
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue

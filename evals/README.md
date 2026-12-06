@@ -212,6 +212,7 @@ Averages hide single questions, so two things are checked by name.
   given, or the eval fails like a gate (exit 3; exit 2 when a named item is not scored). An expected group lists every source that carries
   the rule, statute sections as well as pages, so the check does not depend on one page or
   one chunk staying as it is.
+- **Every answer a judge is given says its date** (`as_of`: the date the question was asked about, as the answer's model was told it). The faithfulness judge is told it, so that "that date has passed" can be checked and not merely doubted. The benchmark files carry the day their answers were made; an answer added to them needs its own.
 - **`evals/judge/known_cases.jsonl`**: whole answers kept because the judge once got them
   wrong, each with its counterpart the judge must keep getting right, their labels and a note
   saying what happened. `judge-calibrate` reports them one by one ("known case ok / MISS",

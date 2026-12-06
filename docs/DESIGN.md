@@ -2618,7 +2618,7 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 - **No hold-out run:** this is one case, not a milestone.
 - **The multi-turn, situational, kinds, versions and regression slices were not run.** The change is one sentence in rule 3 and the dev set did not move; the smoke slices run on merge.
 
-**Open: the faithfulness judge is not told the date.** It flags the true sentence "that date has passed" whenever an answer applies a transitional date, and 1 December 2026 has just passed: 18 of the 31 flags on the probes, and the flag on the first reproduction of this evening's test question. On the site this inflates the not-faithful rate for salary and extension questions until the judge is given the question's date; a change to the judge's input needs the judge benchmarks run again and is not made here.
+**Open: the faithfulness judge is not told the date.** It flags the true sentence "that date has passed" whenever an answer applies a transitional date, and 1 December 2026 has just passed: 18 of the 31 flags on the probes, and the flag on the first reproduction of this evening's test question. On the site this inflates the not-faithful rate for salary and extension questions until the judge is given the question's date; a change to the judge's input needs the judge benchmarks run again and is not made here. (Measured and proposed on 2026-12-06: "The faithfulness judge is told the date".)
 
 **Cost:** $5.91 of model credit (about 370 probe answers, nine dev runs, four interpretation runs, all judged).
 
@@ -2969,3 +2969,60 @@ The totals are the same to four places, and that is not the same corpus measured
 **How often.** No schedule is set. The snapshot matters when the sources change under a golden item; the drift report says when that happens, and a new snapshot is then a ten-minute job (`evals/README.md`).
 
 **Code review (2026-12-06), seven findings.** Two were the order of the work and not the code: the workflow still named the old snapshot, and the server instructions named a release that did not exist yet (the file was published and the workflow pointed at it before the pull request was opened). *Older:* the test "closed wordings are exported too" looked for a word in a filter that does not choose the wordings; the round trip now exports a closed wording and compares every wording's id on both sides. *Smaller:* the procedure said the manifest names the merged commit (it names the branch commit the file was made at); the counts above did not add up to the manifests' difference (the repeated rows and the 23rd wording were missing); the round trip compared by prefix, which held only while the paper had the last place (it now compares what was found beside the paper, in order, and asserts the paper was there); the module's first lines still said "every stored wording".
+
+### The faithfulness judge is told the date (2026-12-06)
+
+**The fault.** The judge read the question, the answer and the sources, and not the date the question is asked about. An answer that applies a transitional date ("registered by 1 December 2026 ... that date has passed, so the new wording applies") says something true that no source says, and the judge listed it as unsupported: 18 of 31 flags on the probes of 4 December.
+
+**The change.**
+- *What the judge reads.* A part of its own, "The date the question is asked about", between the question and the answer, when the date is known. It is the date the answer's model was told: `Answer.as_of`, set by `Answerer.answer`, carried by `CalibrationItem.as_of`. Without a date the text is what it was, to the character.
+- *What the judge is told to do with it.* One rule in `judge_faithfulness.md`: "When the date the question is asked about is given, the answer may use it without a source: saying that a date a source gives has passed, or is still to come, is supported when the comparison with that date is right, and unsupported when it is wrong. Use the date for nothing else, and judge every other claim as you would without it."
+- *Not changed.* The judge model and its settings; the correctness judge (it has the reference answer, and no date fault was seen there); the answer prompt.
+- *The judge's version changes* (it is the faithfulness prompt's hash): verdicts before and after are told apart in `permitnav stats` by `judge_version`.
+
+**Stored answers.** The hash kept with a stored answer (`message.context_hash`) is of the judge's text, so from this change it includes the date, which is the stored column `message.as_of`: the stored rows still rebuild the text (the test that holds this reads the date from the row). Answers stored before have a hash made without the date, and rebuild without it. Nothing tells the two apart but the time they were stored; no code rebuilds them today.
+
+**The benchmark answers carry the day they were made:** `as_of` on every row of `evals/judge/answers.jsonl` (2026-11-22), `known_cases.jsonl` (2026-11-26) and `faithfulness/cases.jsonl` (2026-11-28), so the judge is measured as it runs. Nothing else in those files changed. None of the 40 benchmark answers speaks about today, so the benchmarks can only show harm.
+
+**Hypothesis, written before the code and any paid run** (kept privately with the answers and verdicts): flags on true date comparisons fall to a quarter or less; wrong comparisons are flagged at least as often; other flags do not move beyond what two passes of one arm differ by; the faithfulness benchmark stays within one case-run of its stored run and calibration at or above 0.85.
+
+**The paired test.** Sixty new answers (production's answer settings, local corpus, as of 6 December): 18 each to the two probe questions the flags had been on, 6 each to four others. I read all sixty before any judging: 11 state something that follows from comparing today with a date in a source, all rightly. Eight copies were made that say the opposite ("has not passed yet", and the rule that would follow). Production's judge (Gemini 3.8 Flash, low) judged all 68 twice as it is and twice with the change.
+
+| Production's judge, judgings | as it is | wording 1 | wording 2 (proposed) |
+|---|---|---|---|
+| a true date comparison flagged | 12 of 22 | 0 of 22 | 0 of 22 |
+| a wrong date comparison flagged | 5 of 16 | 16 of 16 | 16 of 16 |
+| the 60 answers flagged for anything else | 8 of 120 | 7 of 120 | 5 of 120 |
+
+Two things are in the first two rows. The judge as it is flags a true "that date has passed" more often than not. And it passes a wrong "that date has not passed yet" eleven times of sixteen, which was not known: without the date it cannot tell the two apart, so the flag it gives is no information either way.
+
+**The benchmarks, and what they found.** Wording 1 was longer ("... that date needs no source, and neither does what follows from comparing it with a date a source gives: that a date has passed or is still to come, that a rule is in force or not yet, how much time is left. The comparison has to be right ...").
+
+| Faithfulness benchmark, production's judge, three runs | stored (2026-11-28) | wording 1 | wording 2 |
+|---|---|---|---|
+| planted errors (22 cases), majority | 22 | 22 | 22 |
+| all 40, majority | 38 | 37 | 38 |
+| faithful answers flagged, case-runs of 57 | 1 | 3 | 1 |
+
+Wording 1 flagged case 07, a faithful answer, in two runs of three. That was one case-run past what the hypothesis allowed, so I judged the 19 faithful benchmark answers six more times in each arm (a check I had not planned):
+
+| The 19 faithful benchmark answers, six judgings each (114) | as it is | wording 1 | wording 2 |
+|---|---|---|---|
+| flagged | 2 | 6 | 6 |
+| which | case 07 once, case 24 once | case 07 six times of six | case 07 twice, case 24 once, case 37 three times |
+
+Not noise: with wording 1 the judge calls "From 1 June 2026, Migrationsverket also expects a comprehensive health insurance that covers the whole stay" an over-generalisation every time, where it did so once in six before. The page says it in those words and the label is faithful; the maintainer's first reading of that case had the same doubt. My reading: a rule that speaks of dates at length makes the judge read every dated sentence harder. **Wording 1 is rejected** by the hypothesis's own terms.
+
+**One revised wording**, with its bar written before it was measured: shorter, and it says what the date is not for. It meets three of its four conditions: true comparisons 0 of 22 (at most 3), wrong ones 16 of 16 (at least 15), case 07 twice of six (at most 2) and the benchmark as stored. **It misses the fourth:** 6 false flags of 114 on the faithful benchmark answers, where the bar was 4 and the judge as it is gives 2. The three more are on case 37, "because you will stay one year, you must have, or have applied for, a comprehensive health insurance" (the law says "at most one year"): flagged three times of six here, and not in the three benchmark runs, nor in twelve judgings without the change or with wording 1. No third wording was tried: the rule was one revision.
+
+**Calibration and the routine judge** (wording 2). `judge-calibrate`, 42 labelled answers: faithfulness agreement 90% with production's judge and 86% with the routine judge (Gemini 3.5 Flash-Lite; 90 to 93% on 26 November, 93% with wording 1 today), both at or above the 0.85 bar, both known cases right. The correctness figures (76%) are the known leniency and not this change's. The routine judge on the faithfulness benchmark: 33 of 40 by majority (32 stored), planted errors 18 of 22 (16 stored), and case 07 flagged by majority, which it was not before.
+
+**What it comes to.** For the fault it was made for the change is large and clean: on answers of the kind the site gives now, 12 wrong flags of 22 become none, and wrong date statements, mostly passed before, are all caught. The price is a judge that is a little harder on dated sentences in borderline answers: about three more false flags in a hundred judgings of the benchmark's faithful answers, on cases a person hesitated over too. On the sixty new answers flags for other things did not rise.
+
+**Decision: the maintainer's.** Proposed: merge with wording 2. It missed one of four conditions I set, by two judgings, and I am proposing it all the same, which is why the pull request is left open: the alternative is no change, and then the live not-faithful rate goes on counting true sentences (6 of the last 22 live verdicts were "not faithful"; how many of those are date sentences is not known, since the site keeps no text of others' questions). Not tried, and the next thing if neither is wanted: the date in the judge's text with no rule in the prompt.
+
+**To watch after a deploy.** `faithful` by `judge_version` in `permitnav stats`: the share of "no" under the new version against the old. It is a weak reading (a handful of questions a day), and a fall would not by itself say the judge is right.
+
+**Not done.** The live effect is not measured. The multi-turn items were not part of the test (the date part comes after the question, and the earlier questions are unchanged). A record of which stored answers have a hash with the date.
+
+**Cost.** $4.84 of model credit (balance $20.88 before the first paid call, $16.04 after the last): the sixty answers, 750 judgings of them and of the benchmark's faithful answers, three benchmark runs and four calibration runs. I had estimated $2; the second wording and the added check are the difference.

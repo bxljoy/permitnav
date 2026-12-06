@@ -255,7 +255,9 @@ class Conversations:
         if answer.kind == "failed":
             raise ValueError("a failed answer is not stored")
         question = _clean(question)
-        answer = replace(answer, text=_clean(answer.text))
+        # The date as it is stored with the answer: what its judge is told (the service
+        # answers and stores with one date, so it is also the date the answer was made for).
+        answer = replace(answer, text=_clean(answer.text), as_of=as_of)
         # What a judge is given for this answer, hashed: the same function the judges use,
         # on the texts as they are stored.
         context = shadow.context_hash(judge_item(answer, question, thread.history, "", trace_id))

@@ -136,6 +136,7 @@ def load_cases(directory: Path = DIRECTORY) -> dict[str, Case]:
                 kind=row["kind"],
                 answer=row["answer"],
                 sources=row["sources"],
+                as_of=row.get("as_of", ""),
             ),
         )
     return cases
