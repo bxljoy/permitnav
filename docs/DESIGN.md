@@ -2804,7 +2804,19 @@ The interpretation set's lower right-kind count is 802 in English, whose sources
 
 **Looked at afterwards, not tested: only through a point.** If the pages' nearest law chunk must be a numbered point, the rule acts on five of the 159 questions: the three job-loss wordings, and 204 and 205 in English (6 kap. 2 §; in the runs above 204 was better and 205 the same or slightly worse in kind). It leaves 951 alone. But the condition was chosen after seeing which cases went well, on five cases, and it acts on 2 of 154 golden questions, so these sets cannot say how often it would bring a wrong section for questions people really ask. It needs questions written before looking. Not adopted.
 
-**Not done.** The two wordings stay missed. A set of new questions for the narrower rule. Hold-out 2 was not touched.
+**The narrower rule on new questions (2026-12-06, later the same day): it never acted.** Forty questions were written for it before any search was run on them: one each, in English and Swedish, about 14 law sections with numbered points, taken by a fixed rule from the 81 such sections in the chapters the service covers (those about protection, studies, EU citizens' own right of residence, self-employment and powers to make regulations left out, then every fourth in the law's order), and six scenarios where the provision that applies is short and a neighbour spells out something similar for another group, which is the shape of the harm in 951. The hypothesis, written first, expected the rule to act on 2 to 8 of the 40, and said that fewer than three would mean the questions say nothing either way.
+
+| On the 40 questions, local corpus, no model | |
+|---|---|
+| The narrower rule changes the sources | 0 |
+| The first two pages agree on a law section at all (the rule as rejected above) | 2: a section that is not the expected one both times (6 kap. 2 a § for a question about a passport that expires; 2 kap. 5 § for the income needed for long-term resident status), and in neither case through a point |
+| The expected section among the eight sources, search as deployed | 29 of 40 (19 of the 28 about a section with points, 10 of the 12 others) |
+
+*Reading.* The condition "the first two pages agree, and on a point" is met by the job-loss wordings and two golden items and by none of forty questions it was not fitted to. A rule that acts on nothing new cannot be shown to help or to harm; it is a description of the cases it was found on. It is not taken further, and no answer runs were paid for.
+
+*What the questions showed besides.* Eleven of the forty do not get their section among the eight sources with the search as deployed: among them both wordings about a permit to look for work after a degree (5 kap. 9 §), both about an ICT permit taken back when the holder stops working at the unit (6 b kap. 16 §), and both control questions about a work-permit holder's family and the level of support (utlänningsförordningen 4 kap. 4 a §, the short provision of 951). The sample is heavy on EU Blue Cards, ICT permits and seasonal work, because those chapters have many sections with points, and I knew how the rule works when I wrote the questions; they are not golden items and have no reference answers. They are kept privately with the result.
+
+**Not done.** The two wordings stay missed. Hold-out 2 was not touched.
 
 **Cost.** $2.72 of model credit (the balance was $24.14 before the runs and $21.42 after). Everything before the hypothesis cost nothing.
 
