@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 import psycopg
 
 from permitnav import tracing
-from permitnav.answering.context import Context, Source, build_context
+from permitnav.answering.context import Context, Source, build_context, today
 from permitnav.llm.port import LLM, Completion, CompletionRequest, LLMError
 from permitnav.negation import rules_out
 from permitnav.parsing import ruling_parts
@@ -211,6 +211,9 @@ class Answer:
     # The reply was not valid JSON and its fields were read by name (_recovered_object): an
     # ordinary answer, counted in logs and eval output so the recovery can be watched.
     recovered: bool = False
+    # The date the question was asked about, as the model was told it (`Answerer.answer`
+    # sets it; None on an answer made any other way). A judge of the answer is told it too.
+    as_of: date | None = None
 
 
 # Only the efforts that were measured (DESIGN.md, 2026-11-25). "medium" and "high" would also
@@ -307,7 +310,7 @@ class Answerer:
         alone. With intake, a question that rules something out ("not an EU Blue Card") is
         searched without it, with or without history. `progress` hears each stage as it
         starts (STAGES), for a client to show."""
-        as_of = as_of or date.today()
+        as_of = as_of or today()
         heard: list[str] = []
 
         def report(stage: str) -> None:  # each stage once, in the order first reached
@@ -349,6 +352,7 @@ class Answerer:
                 error.intake = prepared  # type: ignore[attr-defined]  # paid for: evals count it
                 raise
             answer.intake = prepared
+            answer.as_of = as_of
             calls = [
                 prepared.completion if prepared else None,
                 answer.search.completion if answer.search else None,

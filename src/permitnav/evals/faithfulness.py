@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from permitnav.evals.judge import CalibrationItem, Judge
+from permitnav.evals.judge import CalibrationItem, Judge, is_a_date
 
 DIRECTORY = Path("evals/judge/faithfulness")
 RUNS = (1, 2, 3)
@@ -121,6 +121,8 @@ class Result:
 def load_cases(directory: Path = DIRECTORY) -> dict[str, Case]:
     cases = {}
     for row in _rows(directory / "cases.jsonl"):
+        if not is_a_date(row.get("as_of")):  # the judge is measured as it runs: with a date
+            raise ValueError(f"{row.get('case')}: as_of {row.get('as_of')!r} is not a date")
         planted = row.get("planted") or {}
         cases[row["case"]] = Case(
             case=row["case"],
@@ -136,6 +138,7 @@ def load_cases(directory: Path = DIRECTORY) -> dict[str, Case]:
                 kind=row["kind"],
                 answer=row["answer"],
                 sources=row["sources"],
+                as_of=row["as_of"],
             ),
         )
     return cases

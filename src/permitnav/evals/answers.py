@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from permitnav.answering.answerer import KINDS, Answer, Answerer
 from permitnav.evals.golden import GoldenItem
-from permitnav.evals.judge import CalibrationItem, Verdict
+from permitnav.evals.judge import CalibrationItem, Verdict, asked_about
 from permitnav.llm.port import LLMError
 from permitnav.retrieval.translate import language_of
 
@@ -104,6 +104,7 @@ def judgeable(result: AnswerResult) -> CalibrationItem | None:
         turns=list(result.item.turns),
         kind=result.kind,
         answer=result.answer.text,
+        as_of=asked_about(result.answer.as_of),
         sources=[
             {
                 "marker": s.marker,

@@ -20,6 +20,7 @@ import dataclasses
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from permitnav import tracing
@@ -30,6 +31,7 @@ from permitnav.prompting import load_prompt
 
 CORRECTNESS = ("correct", "partly", "incorrect")
 THRESHOLD = 0.85  # D19
+DATE_HEADING = "# The date the question is asked about"
 REASK = "That was not the JSON object asked for. Reply again with only that JSON object."
 
 
@@ -47,6 +49,10 @@ class CalibrationItem:
     answer: str
     sources: list[dict]
     turns: list[str] = field(default_factory=list)  # earlier questions in the conversation
+    # The date the question was asked about (ISO), as the answer's model was told it; ""
+    # when it is not known. The faithfulness judge is told it: without it "that date has
+    # passed" is a claim no source supports.
+    as_of: str = ""
 
 
 @dataclass(frozen=True)
@@ -68,8 +74,8 @@ class Verdict:
 
 class Judge:
     """Two separate calls, so neither verdict can leak into the other: correctness sees the
-    question, the reference and the answer; faithfulness sees the question, the answer and
-    the sources, never the reference."""
+    question, the reference and the answer; faithfulness sees the question, the date it is
+    asked about (when known), the answer and the sources, never the reference."""
 
     def __init__(
         self, llm: LLM, model: str, max_tokens: int = 2000, reasoning_effort: str | None = None
@@ -203,9 +209,27 @@ def _correctness_material(item: CalibrationItem) -> str:
     )
 
 
+def asked_about(as_of: date | None) -> str:
+    """An answer's date as a judge's item carries it."""
+    return as_of.isoformat() if as_of else ""
+
+
+def is_a_date(value: object) -> bool:
+    """Whether a benchmark row's `as_of` is a date as the judge is to read it (ISO)."""
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 def _faithfulness_material(item: CalibrationItem) -> str:
+    """What the faithfulness judge reads. The date is a part of its own, before the answer
+    (the sources are found from the answer's heading on, permitnav.shadow_report), and only
+    when it is known: without one the text is what it was before the judge was told dates,
+    so the hash of an answer stored then (shadow.context_hash) is still its hash."""
+    asked = f"{DATE_HEADING}\n{item.as_of}\n\n" if item.as_of else ""
     return (
-        f"{_conversation(item)}# Question\n{item.question}\n\n"
+        f"{_conversation(item)}# Question\n{item.question}\n\n{asked}"
         f"# The assistant's answer\n{item.answer}\n\n"
         f"# Sources the assistant was shown\n{_sources(item) or '(none)'}"
     )
@@ -317,6 +341,8 @@ def load_known_cases(path: Path) -> tuple[list[CalibrationItem], dict[str, Label
             raise ValueError(f"{path} line {n}: missing {', '.join(absent)}")
         if raw["id"] in labels:
             raise ValueError(f"{path} line {n}: {raw['id']!r} appears twice")
+        if not is_a_date(raw["as_of"]):
+            raise ValueError(f"{path} line {n}: as_of {raw['as_of']!r} is not a date")
         items.append(CalibrationItem(**{k: v for k, v in raw.items() if k in fields}))
         labels[raw["id"]] = Label(raw["id"], raw["correctness"], raw["faithful"], raw["note"])
     return items, labels

@@ -39,6 +39,30 @@
       "input_tokens": 761886,
       "output_tokens": 9277,
       "cost_usd": 0.4842
+    },
+    "flash-3.8-low-dated": {
+      "model": "google/gemini-3.8-flash",
+      "reasoning_effort": "low",
+      "prompt_hash": "7df0ec220d9f",
+      "max_tokens": 8000,
+      "date": "2026-12-06",
+      "runs": 3,
+      "input_tokens": 773166,
+      "output_tokens": 9642,
+      "cost_usd": 0.4473,
+      "note": "made with the prompt that tells the judge what the date is for, and judged as of 2026-11-28, the day the set was made. The answers' own date, which the cases carry, is 2026-11-20 (what their model was told): the first stamp was wrong. No answer or source in the set names a date from 21 to 28 November 2026, so no comparison could come out differently; the runs were not made again"
+    },
+    "flash-lite-low-dated": {
+      "model": "google/gemini-3.5-flash-lite",
+      "reasoning_effort": "low",
+      "prompt_hash": "7df0ec220d9f",
+      "max_tokens": 8000,
+      "date": "2026-12-06",
+      "runs": 3,
+      "input_tokens": 773166,
+      "output_tokens": 56175,
+      "cost_usd": 0.2789,
+      "note": "made with the prompt that tells the judge what the date is for, and judged as of 2026-11-28, the day the set was made. The answers' own date, which the cases carry, is 2026-11-20 (what their model was told): the first stamp was wrong. No answer or source in the set names a date from 21 to 28 November 2026, so no comparison could come out differently; the runs were not made again"
     }
   }
 }

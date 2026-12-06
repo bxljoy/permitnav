@@ -10,7 +10,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -169,18 +169,31 @@ def test_a_question_and_its_answer_are_kept_with_what_the_page_and_the_model_wer
     assert "editorial note" not in str(rows(corpus, "SELECT * FROM source_shown"))
 
 
+def test_an_answer_made_for_another_date_than_the_one_stored_is_refused(corpus: str) -> None:
+    """The judge is told the answer's date and the row keeps the stored one: were they two
+    dates, the row could not rebuild what the judge read."""
+    store, anna = Conversations(corpus), person(corpus)
+    thread = store.thread(anna, None)
+    other_day = replace(answered(corpus), as_of=DAY - timedelta(days=1))
+    with pytest.raises(ValueError, match="another date"):
+        store.save(thread, QUESTION, other_day, DAY, TRACE)
+    assert rows(corpus, "SELECT count(*) FROM message") == [(0,)]
+
+
 def test_the_stored_evidence_is_exactly_what_a_judge_was_given(corpus: str) -> None:
     """The point of keeping it: an answer can be judged again, later, on the same material."""
     store, anna = Conversations(corpus), person(corpus)
     first = store.thread(anna, None)
     store.save(first, QUESTION, answered(corpus), DAY, TRACE)
     thread = store.thread(anna, first.id)
-    answer = answered(corpus, "Samma krav gäller [S1].")
+    # As the service makes it: the answer carries the date it was made for. One answer goes
+    # to the store and to the judge.
+    answer = replace(answered(corpus, "Samma krav gäller [S1]."), as_of=DAY)
     kept = store.save(thread, FOLLOW_ON, answer, DAY, OTHER_TRACE)
     given = judge_item(answer, FOLLOW_ON, thread.history, "sv", OTHER_TRACE)
 
-    ((position, text, stored_hash),) = rows(
-        corpus, "SELECT position, text, context_hash FROM message WHERE id = %s", kept
+    ((position, text, stored_hash, stored_day),) = rows(
+        corpus, "SELECT position, text, context_hash, as_of FROM message WHERE id = %s", kept
     )
     earlier = rows(
         corpus,
@@ -199,6 +212,7 @@ def test_the_stored_evidence_is_exactly_what_a_judge_was_given(corpus: str) -> N
         given,
         question=earlier[-1][0],
         answer=text,
+        as_of=stored_day.isoformat(),  # the date the judge was told is a stored column
         turns=[row[0] for row in earlier[:-1]],
         sources=[
             {
@@ -212,6 +226,9 @@ def test_the_stored_evidence_is_exactly_what_a_judge_was_given(corpus: str) -> N
         ],
     )
     assert _faithfulness_material(rebuilt) == _faithfulness_material(given)
+    assert f"# The date the question is asked about\n{DAY.isoformat()}\n" in (
+        _faithfulness_material(rebuilt)
+    )
     assert stored_hash == shadow.context_hash(given) == shadow.context_hash(rebuilt)
 
 

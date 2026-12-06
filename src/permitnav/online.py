@@ -56,7 +56,7 @@ import psycopg
 from permitnav import db, shadow, spend, stats, tracing
 from permitnav.agent.intake import MAX_HISTORY
 from permitnav.answering.answerer import MARKER, Answer
-from permitnav.evals.judge import CalibrationItem, Judge, Verdict
+from permitnav.evals.judge import CalibrationItem, Judge, Verdict, asked_about
 from permitnav.llm.port import LLM
 from permitnav.retrieval.translate import language_of
 from permitnav.scores import Scores
@@ -189,10 +189,11 @@ def shadow_judge(llm: LLM, release: str | None = None) -> shadow.Shadow | None:
 def judge_item(
     answer: Answer, question: str, history: list[str], language: str, trace_id: str | None
 ) -> CalibrationItem:
-    """An answer as a faithfulness judge is given it: the question, the answer, every
-    source its model was shown (the source's own words, without editorial notes) and the
-    earlier questions it was built from. Also what a stored answer's evidence must
-    reproduce (permitnav.conversations)."""
+    """An answer as a faithfulness judge is given it: the question, the date it was asked
+    about (the answer's own, as its model was told it), the answer, every source its model
+    was shown (the source's own words, without editorial notes) and the earlier questions
+    it was built from. Also what a stored answer's evidence must reproduce
+    (permitnav.conversations)."""
     return CalibrationItem(
         id=trace_id or "",
         question=question,
@@ -201,6 +202,7 @@ def judge_item(
         reference_answer="",
         kind=answer.kind,
         answer=answer.text,
+        as_of=asked_about(answer.as_of),
         sources=[
             {
                 "marker": s.marker,

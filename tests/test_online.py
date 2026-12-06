@@ -204,6 +204,7 @@ def test_the_live_judge_reads_the_answer_and_its_sources(fresh_database_url: str
     (request,) = llm.requests  # faithfulness only: there is no reference answer to compare with
     material = request.messages[0]["content"]
     assert QUESTION in material and "SVARSTEXT" in material and "LAGTEXT" in material
+    assert "date the question is asked about" not in material  # this answer carries none
     assert "Jag har arbetstillstånd." in material  # a follow-on is judged with what came before
     assert "Reference answer" not in material
     assert (trace_id, "faithful", False) in sent.scores
@@ -222,6 +223,16 @@ def test_the_live_judge_reads_the_answer_and_its_sources(fresh_database_url: str
     for span in spans.get_finished_spans():  # metadata only: not the claim, nor any text
         assert "two years" not in str(dict(span.attributes or {}))
         assert "SVARSTEXT" not in str(dict(span.attributes or {}))
+
+
+def test_the_live_judge_is_told_the_date_the_answer_was_made_for() -> None:
+    from datetime import date
+
+    from permitnav.online import judge_item
+
+    given = judge_item(answer(as_of=date(2026, 12, 6)), QUESTION, [], "sv", None)
+    assert given.as_of == "2026-12-06"
+    assert judge_item(answer(), QUESTION, [], "sv", None).as_of == ""
 
 
 @pytest.mark.db

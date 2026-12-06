@@ -255,6 +255,10 @@ class Conversations:
         if answer.kind == "failed":
             raise ValueError("a failed answer is not stored")
         question = _clean(question)
+        if answer.as_of is not None and answer.as_of != as_of:
+            # The judge is told the answer's own date, and the row is to rebuild what the
+            # judge read: one date for both, as the service asks and stores with one.
+            raise ValueError("the answer was made for another date than the one stored with it")
         answer = replace(answer, text=_clean(answer.text))
         # What a judge is given for this answer, hashed: the same function the judges use,
         # on the texts as they are stored.

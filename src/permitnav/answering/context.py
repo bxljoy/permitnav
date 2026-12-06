@@ -197,6 +197,14 @@ def _stockholm_date(moment: datetime) -> date:
     return moment.astimezone(STOCKHOLM).date()
 
 
+def today(now: datetime | None = None) -> date:
+    """The day it is in Sweden: the date a question is asked about when none is given. The
+    server's own day is UTC's, which is yesterday for the first hour or two after midnight
+    in Stockholm; the rules' dates ("registered by 1 December") are Swedish days, and a
+    judge of the answer is told this date as the day to compare them with."""
+    return (now or datetime.now(STOCKHOLM)).astimezone(STOCKHOLM).date()
+
+
 def _act_order(document: str) -> tuple[int, int]:
     """Newer amending acts first."""
     match = re.search(r"(\d{4}):(\d+)", document)

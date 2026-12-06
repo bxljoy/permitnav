@@ -2730,7 +2730,7 @@ def cmd_judge_sample(args: argparse.Namespace) -> int:
     with the current configuration, saved with the sources the answer model was shown."""
     from permitnav.answering.answerer import BGE_M3_FLOOR, AnswerConfig, Answerer
     from permitnav.evals.golden import load_golden
-    from permitnav.evals.judge import CalibrationItem, calibration_ids, save_items
+    from permitnav.evals.judge import CalibrationItem, asked_about, calibration_ids, save_items
     from permitnav.llm.openrouter import LLMError, OpenRouterLLM
     from permitnav.retrieval.retriever import Retriever
 
@@ -2788,6 +2788,7 @@ def cmd_judge_sample(args: argparse.Namespace) -> int:
                     turns=list(item.turns),
                     kind=answer.kind,
                     answer=answer.text,
+                    as_of=asked_about(answer.as_of),
                     sources=[
                         {
                             "marker": src.marker,

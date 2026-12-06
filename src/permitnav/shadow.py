@@ -137,8 +137,10 @@ def reading(
 
 def context_hash(item: CalibrationItem) -> str:
     """A hash of exactly what a faithfulness judge is given for this answer (the question,
-    earlier questions, answer and sources as one text): two rows with the same hash were
-    judged on the same material."""
+    earlier questions, the date the question is asked about when the answer has one, the
+    answer and sources as one text): two rows with the same hash were judged on the same
+    material. A hash made before judges were told the date (2026-12-06) is of the text
+    without it."""
     return hashlib.sha256(_faithfulness_material(item).encode("utf-8")).hexdigest()
 
 

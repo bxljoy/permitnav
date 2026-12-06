@@ -53,6 +53,7 @@ from permitnav import quota as quotas
 from permitnav.account import Account, Unfinished, Unsure
 from permitnav.agent.intake import MAX_HISTORY_ACCEPTED, MAX_QUESTION_CHARS
 from permitnav.answering.answerer import Answer
+from permitnav.answering.context import today
 from permitnav.auth.identity import IdentityError
 from permitnav.auth.routes import SESSION, Auth, Limiter, _client, add_routes, clear_cookie
 from permitnav.auth.routes import from_environment as auth_from_environment
@@ -1225,7 +1226,7 @@ def create_app(
         signed-in person asking, if any: with a store, their conversation is kept. `guest`:
         the address a question without an account came from: counted by it, and it goes
         no further than that count (not to a trace, a log or the answer)."""
-        as_of = request.as_of or date.today()
+        as_of = request.as_of or today()
         asked_at = datetime.now(UTC)
         # Where the question is kept. A refusal (not the person's conversation, a full one,
         # the database away) is raised further down, inside the trace, so that it is

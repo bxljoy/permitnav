@@ -73,6 +73,61 @@ def test_correctness_and_faithfulness_are_judged_in_separate_calls() -> None:
     assert {(r.reasoning_effort, r.max_tokens) for r in reasoning.requests} == {("low", 8000)}
 
 
+def test_the_faithfulness_judge_is_told_the_date_the_question_is_asked_about() -> None:
+    """Without it, "that date has passed" is a claim no source supports."""
+    from permitnav.evals.judge import DATE_HEADING, _correctness_material, _faithfulness_material
+    from permitnav.prompting import load_prompt
+
+    dated = item(as_of="2026-12-06", turns=["I have a work permit."])
+    material = _faithfulness_material(dated)
+    # A part of its own, after the question and before the answer.
+    assert (
+        "# Question\nWhat salary do I need?\n\n"
+        "# The date the question is asked about\n2026-12-06\n\n"
+        "# The assistant's answer\n"
+    ) in material
+    assert DATE_HEADING not in _correctness_material(dated)  # the reference decides there
+    # An answer whose date is not known is given as before, to the character: a hash made of
+    # this text before judges were told dates (shadow.context_hash) is still the text's hash.
+    assert _faithfulness_material(item()) == (
+        "# Question\nWhat salary do I need?\n\n"
+        "# The assistant's answer\nAt least 90 percent of the median salary [S1].\n\n"
+        "# Sources the assistant was shown\n"
+        + material.split("# Sources the assistant was shown\n")[1]
+    )
+    llm = by_task({"correctness": "correct"}, {"faithful": True})
+    Judge(llm, model="m").faithfulness(dated)
+    assert (
+        "# The date the question is asked about\n2026-12-06"
+        in llm.requests[0].messages[0]["content"]
+    )
+    # ... and the judge is told what the date is for (a wrong comparison is a claim) and
+    # that it is for nothing else: a longer rule made it read every dated sentence harder.
+    prompt = load_prompt("judge_faithfulness.md")
+    assert "the date the question is asked about" in prompt
+    assert "unsupported when it is wrong" in prompt and "Use the date for nothing else" in prompt
+
+
+def test_the_benchmark_answers_say_the_date_they_were_made_for() -> None:
+    """The judge is measured as it runs: with a date. Every benchmark answer carries the
+    date its model was told, and a row without one is refused."""
+    from pathlib import Path
+
+    from permitnav.evals import faithfulness
+    from permitnav.evals.judge import load_items, load_known_cases
+
+    sample = load_items(Path("evals/judge/answers.jsonl"))
+    known, _ = load_known_cases(Path("evals/judge/known_cases.jsonl"))
+    cases = [case.item for case in faithfulness.load_cases().values()]
+    from permitnav.evals.judge import is_a_date
+
+    assert len(sample) == 30 and len(known) == 2 and len(cases) == 40
+    # Each its own: the date its answer's model was told, not one date for a file.
+    assert all(is_a_date(i.as_of) for i in [*sample, *known, *cases])
+    assert not is_a_date("6 Dec") and not is_a_date("") and not is_a_date(None)
+    assert not is_a_date("2026-12-6") and is_a_date("2026-12-06")
+
+
 def test_an_unfaithful_verdict_lists_the_unsupported_claims() -> None:
     llm = by_task(
         {"correctness": "partly", "reason": "Misses a condition."},
@@ -304,7 +359,7 @@ def test_a_follow_on_question_is_judged_with_the_earlier_questions() -> None:
 def test_known_cases_are_whole_answers_with_labels_and_a_reason_to_keep_them(tmp_path) -> None:
     from permitnav.evals.judge import load_known_cases
 
-    base = item()
+    base = item(as_of="2026-11-26")
     case = {**base.__dict__, "id": "known-1", "correctness": "incorrect", "faithful": True}
     path = tmp_path / "known.jsonl"
     path.write_text(json.dumps({**case, "note": "the judge passed it once"}) + "\n", "utf-8")
@@ -318,6 +373,8 @@ def test_known_cases_are_whole_answers_with_labels_and_a_reason_to_keep_them(tmp
         ({**case, "note": " "}, "note"),
         ({**whole, "correctness": "wrong"}, "labels"),
         (without_sources, "missing sources"),
+        ({k: v for k, v in whole.items() if k != "as_of"}, "missing as_of"),
+        ({**whole, "as_of": "26 November"}, "not a date"),
     ):
         path.write_text(json.dumps(broken) + "\n", "utf-8")
         with pytest.raises(ValueError, match=why):
