@@ -82,8 +82,8 @@ jobs:
       DATABASE_URL: postgresql://permitnav:permitnav@localhost:5432/permitnav
       # The eval corpus (public source text with embeddings; evals/README.md). A new
       # snapshot means a new release, a new checksum and, if the numbers move, new minimums.
-      EVAL_CORPUS_TAG: eval-corpus-2026-12-05
-      EVAL_CORPUS_SHA256: 44f52206f637cf2224f70e64eab347a5bb06974c11728a6ebb251f1d83c9065c
+      EVAL_CORPUS_TAG: eval-corpus-2026-12-06
+      EVAL_CORPUS_SHA256: 70d3d3729dedec744512d9d634108a0e444fae5da1da038029f2a1d2d03a439c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -188,8 +188,8 @@ jobs:
           --health-retries 15
     env:
       DATABASE_URL: postgresql://permitnav:permitnav@localhost:5432/permitnav
-      EVAL_CORPUS_TAG: eval-corpus-2026-12-05
-      EVAL_CORPUS_SHA256: 44f52206f637cf2224f70e64eab347a5bb06974c11728a6ebb251f1d83c9065c
+      EVAL_CORPUS_TAG: eval-corpus-2026-12-06
+      EVAL_CORPUS_SHA256: 70d3d3729dedec744512d9d634108a0e444fae5da1da038029f2a1d2d03a439c
       ANSWER_MODEL: anthropic/claude-haiku-5.5
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:
