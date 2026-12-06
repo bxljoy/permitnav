@@ -121,6 +121,12 @@ Check each copy's expected units and reference answer against today's sources, s
 it tests its own date, and with its copy (`<id>-YYYYMMDD`) beside it, it is no longer followed
 for drift. `--today YYYY-MM-DD` shows what would drift on a later date.
 
+One kind is settled differently. `corrected` means the same wording was read again (a parser
+correction); the old reading is withdrawn, so the item already runs against the corrected text
+and a copy would be a duplicate. After checking the item against the corrected reading, set its
+`as_of` to the day of the review and say so in its notes; no copy, and no new recording, since
+the question is the same (docs/DESIGN.md, "Drift from a corrected reading").
+
 ## The retrieval eval in CI
 
 Every push and pull request runs the retrieval eval on the dev set **without any model or

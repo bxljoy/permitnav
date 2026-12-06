@@ -233,7 +233,7 @@ Example item (`evals/golden.dev.jsonl`, one line):
 - Items written as "today" get the date they were written.
 - Version-dependent items get the past or future date they test. Past dates must be on or after 1 January 2023 (D10).
 - Evals always run each item with its own `as_of`, so items don't go wrong when the rules change.
-- **Drift check:** a separate job re-asks every item as of today and lists those whose expected units have a newer version since the item's `as_of`. Those items get a fresh copy dated today, after review. The old copy stays as a historical test.
+- **Drift check:** a separate job re-asks every item as of today and lists those whose expected units have a newer version since the item's `as_of`. Those items get a fresh copy dated today, after review. The old copy stays as a historical test. (2026-12-06: an item whose source was only *read again*, the kind `corrected`, is re-dated in place after review and gets no copy; see "Drift from a corrected reading".)
 
 ### D18. Out-of-scope items
 
@@ -2853,7 +2853,7 @@ The judge now tells the two apart; before, it called nearly half of the denying 
 - *The fact itself.* If the e-service's extension route is to be in answers, it has to come from a source. None was found on migrationsverket.se; a page or a legal position that says it would be added to the corpus like any other.
 - *The answer.* It still denies the extension in most runs. The item now measures that, so a later change to the prompt or the model has something to be tested against.
 
-**Cost.** $0.22 (balance $21.37 before, $21.15 after). Files: `private/new-or-extension-2026-12-06/` (hypothesis, both wordings, the 18 run files, the reading script, the revised reference and the two judging passes).
+**Cost.** About $0.39 at most (balance $21.37 before, $20.98 an hour after the last call). Corrected 2026-12-06: this said $0.22, from a balance of $21.15 read straight after the runs, which had not yet counted the two judging passes; the smoke runs of that day's three merges are in the $0.39 too and cannot be told apart. Files: `private/new-or-extension-2026-12-06/` (hypothesis, both wordings, the 18 run files, the reading script, the revised reference and the two judging passes).
 
 ### Visitors at a limit (2026-12-06)
 
@@ -2894,3 +2894,21 @@ An address is counted once a day for its last question and once for being refuse
 **Second review pass (2026-12-06), on the reworked version: seven findings.** Changed: the two kinds of refusal shared one 50,000, so a flood under `day_full` could have stopped `turned_away` from being counted for the rest of a day with nothing to show it (now a room per kind, and the report's "at least" line); a count that kept failing logged an error with every refused request (now once a minute); a test undid every patch of its fixture to undo one; a duplicated line. Kept and written down under accuracy above: `asked_last` counted for a question the service then failed, the booking to the next day at midnight, and the count lost between two simultaneous refusals.
 
 **Not done.** The same counts for accounts at their thirty a day.
+
+### Drift from a corrected reading: reviewed items are re-dated, not copied (2026-12-06)
+
+**Why.** The nightly refresh has said "2 items need review" every night since 29 November. The two are `work-job-loss-three-months-201` in both languages, and they were reviewed that day: the page section they expect was read again after the parser correction (its two-column table written row by row), the words are the same, and the reference stands; the items' notes say so. The report stayed, because the drift check knows one way for a reviewed item to stop being followed, a fresh copy beside it (D17). A standing "2 items need review" also hides the night a third one joins.
+
+**A copy would be a duplicate here.** D17's copy exists because the old item goes on testing the old wording on its own date. A corrected reading is different: the old reading is withdrawn and the new one has its period, so the item dated 20 November is already answered from the corrected text. A copy dated today would ask the same question of the same text; the dev set would count the job-loss question four times instead of twice, and every paid run would pay for it.
+
+**What is done instead.** After review, an item whose only drift is `corrected` gets the date of the review as its `as_of`, in place, and a sentence in its notes. Nothing else in it changes. The check then finds nothing, because the withdrawn reading ended before the item's date. D17's copy remains the rule for the other kinds (a newer wording, a changed page, a source gone), where the old date tests something the new one does not.
+
+**Checked before re-dating** (2026-12-06, no model call):
+- The current readings of both page sections and of 7 kap. 3 § on production (fetched that night) have the same text hashes as the ones read here; each claim of the reference answer was read against them again.
+- The same drift was found in `golden.multiturn.jsonl`, which the nightly check does not read: `multi-job-ends-903` in both languages, same sources, same review note of 29 November. Re-dated too (from 2026-11-24). The other golden files have none.
+- What the date changes in the search, local corpus: for 201 in English, one of the eight sources is another (a page section first seen after 20 November takes the fifth place); the expected sources keep their ranks (6th and 1st). 201 in Swedish and both 903 items return the same lists. For 201, dating to 29 November and to 6 December give the same lists.
+- The recorded queries replay unchanged (the questions are the same), and `golden-drift` reports no item needing review in any golden file.
+
+**What it costs.** These four items are no longer comparable to the day with their earlier runs: 201 in English has one source that it did not have. The date also goes to the answer model as the question's date, sixteen and twelve days later than before.
+
+**Not done.** The nightly check still reads the dev set only; the multi-turn file's drift was found by running the check by hand.
