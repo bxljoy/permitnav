@@ -2179,7 +2179,7 @@ The maintainer's account has the ordinary role. The maintainer's role (text trac
 | After a deletion, what stays is that it was deleted (an id and the time) and the public passages shown | `deletion_record`, `source_shown` |
 | Logs: address, path, time, what the browser says about itself; never content; not the sign-in links | `deploy/Caddyfile` (its JSON log carries the request's headers; cookies and tokens are left out by Caddy) |
 | The number of questions asked each day, under a key apart from the account, removed after 35 days | `quota.py`, `usage_day` |
-| Without an account: nothing typed is kept; the questions from an internet address are counted for the day under a keyed hash of the address (of its /64 for IPv6), removed shortly after the day ends and held by that night's backup; the day's number for everybody is kept 35 days | `quota.Guests`, `quota.sweep`, `tests/test_guests.py`, and the section "Questions without an account" |
+| Without an account: nothing typed is kept; the questions from an internet address are counted for the day under a keyed hash of the address (of its /64 for IPv6), removed shortly after the day ends and held by that night's backup; the day's number for everybody is kept 35 days; how many addresses met a limit is a number per day, with no address or key | `quota.Guests`, `quota.sweep`, `tests/test_guests.py`, and the sections "Questions without an account" and "Visitors at a limit" |
 | In the browser: the token, the conversation and its id, a marker derived from the address, saved-for-review notes and their codes, the sidebar's state | `web/src/conversation.ts`, `feedback.ts` |
 
 **Training, retention and storage (the maintainer's instructions, 2026-11-30).** Three things the notice keeps apart, because people take them for one:
@@ -2639,7 +2639,7 @@ The maintainer's brief: keep the look and the two columns, say better what Permi
 - *The new test could fail across Stockholm midnight.* It now takes the distance between the two days from what it reads.
 - *Before this change:* `--days 3000000` ended in a database traceback, here and in `permitnav spend`. Both now take at most 3650.
 
-**Not done.** A count of visitors turned away at their limit, which would say whether five a day is too few. The report does not have it; the traces do, as the tags `kind:declined` and `traffic:guest`, for as long as Langfuse keeps them.
+**Not done.** A count of visitors turned away at their limit, which would say whether five a day is too few. The report does not have it; the traces do, as the tags `kind:declined` and `traffic:guest`, for as long as Langfuse keeps them. (Done 2026-12-06: "Visitors at a limit" below.)
 
 ### Points of a law section: finding 7 kap. 3 § for a question about losing a job (2026-12-05)
 
@@ -2854,3 +2854,43 @@ The judge now tells the two apart; before, it called nearly half of the denying 
 - *The answer.* It still denies the extension in most runs. The item now measures that, so a later change to the prompt or the model has something to be tested against.
 
 **Cost.** $0.22 (balance $21.37 before, $21.15 after). Files: `private/new-or-extension-2026-12-06/` (hypothesis, both wordings, the 18 run files, the reading script, the revised reference and the two judging passes).
+
+### Visitors at a limit (2026-12-06)
+
+**Why.** Before the site is posted to larger groups, the question is whether five questions a day per address, and a hundred a day for all visitors, are too few. Nothing said how many visitors met either limit: the report had the questions let through, and the refusals were only tags on traces that Langfuse keeps for 30 days.
+
+**What is counted.** Internet addresses without an account that met a limit, per Stockholm day (`daily_count`, measure `at_limit`), in three kinds:
+- `asked_last`: the last question one address may ask that day was let through.
+- `turned_away`: it asked again after that and was refused.
+- `day_full`: it was refused because as many had been asked without an account that day as may be.
+
+An address is counted once a day for its last question and once for being refused, however often it asks again, and as refused under the reason it met first. Asking too fast is not counted: it says nothing about whether the limits are too low.
+
+**Why the last question is counted and not only the refusal.** The first version counted refusals only. The page tells a visitor "That was today's last question without an account" with the answer to it, so most people who use their five never send a sixth, and a count of refusals would read "the limit is rarely met" on a day when fifty addresses met it (found in review). The addresses that asked their last question are how many met the limit; those that asked again are the part that certainly wanted more.
+
+**Addresses, not tries and not people.** A page that is refused may ask again, and a script may ask twenty times a minute; a count of refusals would mostly measure that. An address is still not a person (an office or a mobile network shares one), which the report's lines say.
+
+**How "once a day" is known, and what is not stored for it.** The running service remembers the keys of the addresses it has counted today (the same keyed hash the day's count is kept under), in memory, at most 50,000 of each kind. They are dropped when the day has changed: with the next address at a limit, and by the service's round every ten minutes, so also when nobody asks. Nothing is added to an address's row and no new row is written for one: the database gets a number per day and kind. The other way considered was a mark on the address's row in `usage_day`. It would survive a restart, and it would be one more fact stored about an address, to be explained in the privacy notice; a rough number does not need it.
+
+**What that costs in accuracy.**
+- A restart forgets, so an address refused before and after a deploy on one day is counted twice: the refusals can read a little high on a day with deploys. (A last question is asked once, restart or not, unless the service failed it and gave it back.)
+- Past 50,000 addresses of a kind in a day none is added. Each kind has its own 50,000, so a flood of one cannot silence another, and the report adds a line saying "at least" for a kind whose day reached it.
+- `asked_last` is counted when the question is let through, before any model is called. If the service then fails it (an outage, the day's spend cap), the question is given back and the address stays counted, though it has a question left: on a day the site failed people the number reads a little high. It is not counted a second time when that question is asked again.
+- A limit met in the last moments before Stockholm midnight can be booked to the next day: the count is written after the question's, under the day it is then.
+- Two refusals of one address at the same moment, the first of which fails to be counted, can leave the address uncounted if it does not ask again.
+- The service runs as one process; with several, each would count an address once.
+- `day_full` can be made large by one sender: once the day's total is used up, every new address is counted with its first request, and a script that changes its address (every /64 of an IPv6 /48 is another one) is as many addresses as it likes, up to the 50,000. A sudden large number there, beside few questions, is to be read as that and not as visitors.
+
+**Counting never changes what the asker is told.** The count is written after the question's own database transaction is settled (committed, or rolled back when the day's total is used up), in a transaction of its own on the same connection. If that fails at any point, its start and its commit included, the failure is logged by its type (no address, no key; once a minute at most, so that a count that keeps failing does not fill the log), the asker gets the same answer or the same refusal, and the address is counted the next time it meets the limit. The first version wrote the refusal's count inside the question's transaction and the total's count in a second one that could raise: a visitor refused for the total could then be told "try again in a moment" (found in review, tested).
+
+**What the report prints.** Under the visitors' line, two lines: `at their limit  N  addresses without an account that asked the last question they may in a day; M asked again and were turned away`, and `day total used up  K  addresses without an account turned away because the visitors' questions for the day were used up`. No share: how many addresses asked on a day is not kept (an address's row goes when its day is over). `--by-day` lists the three kinds among the day's counts. A day on which only these were counted is not counted as a day "with questions" in the header.
+
+**How to read it.** `at their limit` beside the questions asked without an account says how many addresses used all they may: many, and five a day is what stops people; the ones that asked again are those who tried anyway, a lower bound on who wanted more. `day total used up` says visitors arrived after the hundred were asked: that is the number to raise for a large post (`GUEST_DAILY_TOTAL`), within the spend cap, with the caution above about one sender.
+
+**The privacy notice is unchanged.** It says what is kept for an address (the day's count, under a key) and that a number for everybody is kept; this adds numbers for everybody and nothing for an address.
+
+**Code review (2026-12-06), nine findings, all changed.** The two above (a 503 in place of the refusal; refusals alone undercount). An address could be remembered as counted when the commit of its count failed: the key is now kept only once the count's own transaction has committed. A repeat refusal for the total opened an empty transaction: whether the address is already counted is looked at first. A thread that read the clock before midnight could clear what was remembered after it: the date is read under the lock and only a later day clears. The keys were dropped only with the next refusal: the ten-minute round drops them too. The header counted a day with only refusals as a day with questions. Two tests used the machine's date where the Stockholm day is meant (one of them older than this change). And the caution about `day_full` and one sender, which is in the reading above.
+
+**Second review pass (2026-12-06), on the reworked version: seven findings.** Changed: the two kinds of refusal shared one 50,000, so a flood under `day_full` could have stopped `turned_away` from being counted for the rest of a day with nothing to show it (now a room per kind, and the report's "at least" line); a count that kept failing logged an error with every refused request (now once a minute); a test undid every patch of its fixture to undo one; a duplicated line. Kept and written down under accuracy above: `asked_last` counted for a question the service then failed, the booking to the next day at midnight, and the count lost between two simultaneous refusals.
+
+**Not done.** The same counts for accounts at their thirty a day.

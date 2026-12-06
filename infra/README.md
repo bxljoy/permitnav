@@ -229,7 +229,8 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   until its error is logged). The cap does not cover a leaked OpenRouter key:
   that is what the credit limit on the server's key at OpenRouter is for.
 - **Online evals:** every question is counted per day (`sudo $C exec api permitnav stats`:
-  answer kinds, second model calls, the live judge's verdicts, ratings; counts only) and its
+  answer kinds, questions without an account and addresses that met a limit there, second
+  model calls, the live judge's verdicts, ratings; counts only) and its
   trace in Langfuse gets quality scores (`output_valid`, `citation_id_valid`, `language_match`,
   `second_call`, `judge_status`, `faithful`, `helpful`), the tag `kind:<answer kind>`, and the
   release (commit) and answer-configuration version it ran on. `faithful` means only that

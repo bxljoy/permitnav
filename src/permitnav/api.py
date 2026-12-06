@@ -725,6 +725,8 @@ def create_app(
         except Exception as error:
             log.error("old notes of records not removed: %s", type(error).__name__)
         try:
+            if guests is not None:
+                guests.forget()  # which addresses were counted at a limit on an earlier day
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
             Review(auth.accounts.connect).sweep()  # records of readings: a year

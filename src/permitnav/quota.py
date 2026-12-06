@@ -25,6 +25,9 @@ Somebody without an account (`Guests`, only where GUEST_DAILY_QUESTIONS is set) 
 by the internet address they ask from, and all of them together against a number of their
 own, so that people nobody knows cannot use up what the accounts share. See docs/DESIGN.md,
 "Questions without an account".
+
+How many addresses met one of those two limits is counted per day (`permitnav.stats`,
+measure `at_limit`): a number, and no address. See docs/DESIGN.md, "Visitors at a limit".
 """
 
 from __future__ import annotations
@@ -33,12 +36,15 @@ import contextlib
 import hashlib
 import hmac
 import ipaddress
+import logging
 import os
 import threading
+import time
 import uuid
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 import psycopg
 
@@ -58,6 +64,15 @@ GUEST_DAILY_TOTAL = 100  # all questions without an account in a day, unless the
 GUEST_PREFIX = "guest:"  # what the key of an address's count begins with (an account's never does)
 GUESTS = "guests"  # the key all questions without an account are counted under, per day
 GUEST_TRIES = (20, 60.0)  # tries from one address in so many seconds, answered or refused
+# How an address without an account met a limit (the values of the `at_limit` count).
+ASKED_LAST = "asked_last"  # its last question of the day was let through (answered or not)
+TURNED_AWAY = "turned_away"  # it had asked as many as it may, asked again and was refused
+DAY_FULL = "day_full"  # refused: as many had been asked without an account that day as may be
+MOST_REMEMBERED = 50_000  # addresses remembered as counted today, per kind; past that, none added
+FAILED_COUNT_SAID_EVERY_S = 60.0  # a count that keeps failing is logged this often, not per try
+STOCKHOLM = ZoneInfo("Europe/Stockholm")
+
+log = logging.getLogger(__name__)
 
 DAY = "(now() AT TIME ZONE 'Europe/Stockholm')::date"
 
@@ -275,6 +290,16 @@ class Guests:
         )
         self._burst = burst or Limiter(*BURST)
         self._tries = Limiter(*GUEST_TRIES)
+        # The keys of the addresses already counted today, per kind. In memory only, and
+        # of one Stockholm day.
+        self._counted: dict[str, set[str]] = {
+            ASKED_LAST: set(),
+            TURNED_AWAY: set(),
+            DAY_FULL: set(),
+        }
+        self._counted_on: date | None = None
+        self._failed_said = float("-inf")  # when a failed count was last logged (monotonic)
+        self._lock = threading.Lock()
 
     def take(self, address: str) -> tuple[date, int] | str:
         """Count one question for the address if it may be asked. Returns the Stockholm day
@@ -297,20 +322,79 @@ class Guests:
             " WHERE u.questions < %s RETURNING u.day, u.questions"
         )
         refused = None
-        with self._connect() as conn, conn.transaction():
-            # The address first, always, then the row all share: one order, so two
-            # questions at once wait for each other and never for each other's row.
-            mine = conn.execute(count, (key, self.daily)).fetchone()
-            if mine is None:
-                return "day"
-            if conn.execute(count, (GUESTS, self.total)).fetchone() is None:
-                refused = "full"
-                raise psycopg.Rollback  # the address's count is not kept either
-        if refused is not None:
-            return refused
+        with self._connect() as conn:
+            with conn.transaction():
+                # The address first, always, then the row all share: one order, so two
+                # questions at once wait for each other and never for each other's row.
+                mine = conn.execute(count, (key, self.daily)).fetchone()
+                if mine is None:
+                    refused = "day"
+                elif conn.execute(count, (GUESTS, self.total)).fetchone() is None:
+                    refused = "full"
+                    raise psycopg.Rollback  # the address's count is not kept either
+            # What happened at a limit is counted once the question's own counting is
+            # settled (committed, or rolled back), and never changes what is returned.
+            if refused is not None or mine is None:  # (no row counted is "day", above)
+                self._count_at_limit(conn, key, DAY_FULL if refused == "full" else TURNED_AWAY)
+                return refused or "day"
+            left = self.daily - mine[1]
+            if left == 0:
+                self._count_at_limit(conn, key, ASKED_LAST)
         self._burst.allow(who)
         day: date = mine[0]
-        return day, self.daily - mine[1]
+        return day, left
+
+    def _count_at_limit(self, conn: psycopg.Connection, key: str, what: str) -> None:
+        """Add one to the day's number of addresses that met a limit in this way
+        (permitnav.stats): once per address and day for its last question, and once for
+        being refused, however often it asks again and under the reason it met first.
+        Which addresses were counted is remembered by this process only, as their keys:
+        nothing about an address is stored for it, and a restart forgets, so an address
+        refused before and after one is counted twice. In a transaction of its own, after
+        the question's: counting never changes what the asker is told. A failure is logged
+        (once a minute at most), and the address is counted the next time it meets the
+        limit. A rough number by design: see docs/DESIGN.md for what it can miss."""
+        from permitnav import stats
+
+        with self._lock:
+            self._forget_earlier_days()
+            mine = self._counted[what]
+            if what == ASKED_LAST:
+                counted = key in mine
+            else:  # refused: once, whichever the reason
+                counted = key in self._counted[TURNED_AWAY] or key in self._counted[DAY_FULL]
+            # Each kind has its own room: a flood of one cannot silence another.
+            if counted or len(mine) >= MOST_REMEMBERED:
+                return
+            mine.add(key)
+        try:
+            with conn.transaction():
+                stats.add(conn, {"at_limit": what})
+        except Exception as error:  # also a failed commit: the number was not kept
+            with self._lock:
+                mine.discard(key)
+                now = time.monotonic()
+                say = now - self._failed_said >= FAILED_COUNT_SAID_EVERY_S
+                if say:
+                    self._failed_said = now
+            if say:
+                log.error("addresses at a limit are not being counted: %s", type(error).__name__)
+
+    def _forget_earlier_days(self) -> None:
+        """Holding the lock: drop what was remembered on an earlier day. The day is read
+        here, under the lock, and only a later one clears, so a thread that read the
+        date before midnight cannot undo what one after it remembered."""
+        today = datetime.now(STOCKHOLM).date()
+        if self._counted_on is None or today > self._counted_on:
+            for keys in self._counted.values():
+                keys.clear()
+            self._counted_on = today
+
+    def forget(self) -> None:
+        """Drop the keys remembered on an earlier day. Run every ten minutes by the
+        service, so that they are gone soon after midnight also when nobody asks."""
+        with self._lock:
+            self._forget_earlier_days()
 
     def give_back(self, address: str, day: date) -> None:
         """A question counted on `day` got no answer through no doing of the asker's:

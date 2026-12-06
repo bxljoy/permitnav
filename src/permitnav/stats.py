@@ -27,6 +27,12 @@ YES_NO = ("yes", "no")
 MEASURES: dict[str, tuple[str, ...]] = {
     # what the person got; "failed": no usable reply even when asked again
     "kind": ("answered", "follow_up", "not_settled", "out_of_scope", "failed"),
+    # Internet addresses without an account that met a limit (permitnav.quota.Guests), each
+    # once a day per kind. "asked_last": the last question one address may ask in a day
+    # was let through. "turned_away": it asked again after that and was refused. "day_full": it was
+    # refused because as many had been asked without an account that day as may be.
+    # Addresses, not people and not tries; asking too fast is not in it.
+    "at_limit": ("asked_last", "turned_away", "day_full"),
     "language": ("sv", "en", "unknown"),  # of the question
     "follow_on": YES_NO,  # asked with earlier questions in the conversation
     "second_call": YES_NO,  # the answer model was asked more than once
