@@ -33,6 +33,11 @@ MEASURES: dict[str, tuple[str, ...]] = {
     # refused because as many had been asked without an account that day as may be.
     # Addresses, not people and not tries; asking too fast is not in it.
     "at_limit": ("asked_last", "turned_away", "day_full"),
+    # The same for accounts and their own daily limit (permitnav.quota.Quota), each account
+    # once a day per kind. Accounts, not questions; the maintainer's own is not limited
+    # and so never in it; an account made for testing is, as its questions are in the
+    # other counts.
+    "account_at_limit": ("asked_last", "turned_away"),
     "language": ("sv", "en", "unknown"),  # of the question
     "follow_on": YES_NO,  # asked with earlier questions in the conversation
     "second_call": YES_NO,  # the answer model was asked more than once
