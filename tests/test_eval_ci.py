@@ -65,6 +65,7 @@ def test_an_unknown_replay_format_is_rejected(tmp_path: Path) -> None:
 
 
 DESCRIPTION = "En beskrivning som en modell har skrivit, inte en källa."
+PAPER = "Ställningstagandets egna ord: en tolkning som inte har publicerats här."
 
 
 def _through_points(conn: psycopg.Connection, question: str) -> list[tuple[str, bool]]:
@@ -75,13 +76,45 @@ def _through_points(conn: psycopg.Connection, question: str) -> list[tuple[str, 
     return [(h.unit_id, h.via_point) for h in searcher.search(question, date(2026, 11, 20), k=8)]
 
 
+def _a_position_paper(conn: psycopg.Connection) -> None:
+    """One section of a legal position paper, as the nightly refresh stores them."""
+    from datetime import UTC, datetime
+
+    from permitnav.corpus.store import ingest_position_paper
+    from permitnav.parsing.types import ParsedUnit
+    from permitnav.sources.raw import RawFetch
+
+    paper = ParsedUnit(
+        unit_id="rs:RS/900/2026/1",
+        source_type="position_paper",
+        authority="position_paper",
+        language="sv",
+        document="rs:RS/900/2026",
+        heading="RS/900/2026 1",
+        url="https://lifos.example/paper",
+        text=PAPER,
+        valid_from=date(2026, 1, 1),
+    )
+    raw = RawFetch(
+        "lifos", "https://lifos.example/paper.pdf", datetime(2026, 11, 20, tzinfo=UTC), b"%PDF",
+        "paper-hash", 200,
+    )  # fmt: skip
+    ingest_position_paper(conn, raw, [paper], "rs:RS/900/2026")
+
+
 def _indexed_corpus(url: str) -> int:
-    """A corpus with every kind of chunk. Returns the number of point chunks."""
+    """A corpus with every kind of chunk and of source. Returns the number of point chunks."""
     from permitnav.corpus.indexing import build_chunks, build_points, embed_chunks
     from tests.test_ingest import FIXTURE, ingest
 
     with psycopg.connect(url) as conn:
         ingest(conn, FIXTURE, 20)
+        _a_position_paper(conn)
+        # A wording the sources no longer show: exported like any other.
+        conn.execute(
+            "UPDATE unit_version SET observed_to = now() WHERE id ="
+            " (SELECT max(id) FROM unit_version WHERE unit_id LIKE 'sfs:%')"
+        )
         build_chunks(conn, "structure")
         build_chunks(conn, "fixed500")
         points = build_points(conn)
@@ -147,17 +180,52 @@ def test_the_snapshot_round_trips_and_searches_the_same(tmp_path: Path, database
         # A source's own text only: the points of law sections, never a model's description.
         assert DESCRIPTION not in written and "description" not in manifest["kinds"]
         assert points >= 2
+        # Only the kinds of source decided on for publication: a position paper the service
+        # holds and searches is not in the file, by its text, its id or its download.
+        with psycopg.connect(urls[0]) as conn:
+            held = conn.execute(
+                "SELECT count(*) FROM chunk c JOIN unit_version v ON v.id = c.version_id"
+                " WHERE v.unit_id LIKE 'rs:%' AND c.strategy = 'structure'"
+            ).fetchone()
+        assert held is not None and held[0] >= 1  # it was there to be left out
+        assert "position_paper" not in manifest["source_types"]
+        for trace in ("Ställningstagandets egna ord", "rs:RS/900/2026", "lifos", "paper-hash"):
+            assert trace not in written
+        # ... and the paper was among the sources here, so the search below has a place to fill.
+        assert any(unit.startswith("rs:") for unit, _ in through) or any(
+            unit.startswith("rs:") for unit in before
+        )
+        with psycopg.connect(urls[0]) as conn:
+            wordings = conn.execute(
+                "SELECT v.id, v.observed_to IS NOT NULL FROM unit_version v"
+                " WHERE v.unit_id NOT LIKE 'rs:%' ORDER BY v.id"
+            ).fetchall()
+        assert any(closed for _, closed in wordings)
 
         with psycopg.connect(urls[1]) as conn:
             assert import_snapshot(conn, path)["counts"] == manifest["counts"]
             assert reread.page_reading(conn) == manifest["page_reading"] == 2
+            # Every stored wording of the published kinds, the closed ones too: the export's
+            # choice of wordings is by kind of source and by nothing else.
+            assert (
+                wordings
+                == conn.execute(
+                    "SELECT id, observed_to IS NOT NULL FROM unit_version ORDER BY id"
+                ).fetchall()
+            )
+            sources = {r[0] for r in conn.execute("SELECT source_type FROM unit").fetchall()}
+            assert sources and sources <= set(manifest["source_types"])
+            assert not conn.execute("SELECT 1 FROM download WHERE source = 'lifos'").fetchall()
             kinds = dict(conn.execute("SELECT kind, count(*) FROM chunk GROUP BY 1").fetchall())
             assert set(kinds) == {"text", "point"} and kinds["point"] == points
             after = [
                 h.unit_id for h in Retriever(conn, FAKE).search(query, date(2026, 11, 20), k=8)
             ]
             # The points search the same too: their vectors and their sections' text came over.
-            assert _through_points(conn, point) == through
+            # (Where the paper took a place among the sources, another section has it now:
+            # what was found beside the paper is found here, in the same order.)
+            kept = [hit for hit in through if not hit[0].startswith("rs:")]
+            assert kept and [h for h in _through_points(conn, point) if h in kept] == kept
             # New rows after an import get fresh ids (the sequences were moved on).
             conn.execute(
                 "INSERT INTO download (source, url, fetched_at, content_hash, storage_path,"
@@ -165,7 +233,8 @@ def test_the_snapshot_round_trips_and_searches_the_same(tmp_path: Path, database
             )
             with pytest.raises(ValueError, match="already holds"):
                 import_snapshot(conn, path)
-        assert after == before
+        published = [unit for unit in before if not unit.startswith("rs:")]
+        assert published and [unit for unit in after if unit in published] == published
     finally:
         with psycopg.connect(database_url, autocommit=True) as admin:
             for name in names:
@@ -195,15 +264,6 @@ def test_a_file_that_is_not_a_snapshot_is_refused(tmp_path: Path) -> None:
         f.write("something else\n")
     with pytest.raises(ValueError, match="not an eval corpus"):
         read_manifest(path)
-
-
-@pytest.mark.db
-def test_closed_wordings_are_exported_too(tmp_path: Path, conn: psycopg.Connection) -> None:
-    from permitnav.corpus.snapshot import TABLES
-
-    # The export's version filter keeps every stored wording, not only those observed now.
-    where = dict(TABLES)["unit_version"]
-    assert "observed_to" not in where
 
 
 @pytest.mark.db

@@ -1,18 +1,23 @@
 """The eval corpus: a snapshot of what the retrieval eval searches, for CI (phase 3).
 
-Contents: every stored wording, their units, downloads (metadata only, never page
+Contents: every stored wording of the kinds of source that are published (`SOURCE_TYPES`,
+below), their units, downloads (metadata only, never page
 content), citation and transitional links, page translations, and `structure` chunks with
 their bge-m3 embeddings: a wording's text and, since `eval-corpus-2026-12-05`, the numbered
 points of law sections (cut from the same text). Never a chunk of another kind: a
 plain-language description of a section (phase 5) is written by a model, not by a source.
-All of the wordings, so the eval in CI sees what a local run sees (a golden
-item may expect a section a page no longer shows, or a date before the current wording).
+All of those wordings, closed ones too, so the eval in CI sees of them what a local run
+sees (a golden item may expect a section a page no longer shows, or a date before the
+current wording).
 This includes the statute history rebuilt from the amending acts (phase 4), so the CI eval can
 test questions whose answer depends on which wording applies. It is published as a public
 GitHub release asset, so it holds public source text only: statutes and the wordings rebuilt
 from the official SFS acts (no copyright, 9 § upphovsrättslagen), Migrationsverket's text
 (free reuse with attribution) and rulings (CC0). Never the change log (the service's own
-record of what changed when): it is not exported.
+record of what changed when): it is not exported. Only the kinds of source named in
+`SOURCE_TYPES`: Migrationsverket's legal position papers, which the service reads from
+Lifos, have not been decided on for publication and are left out, with everything of theirs
+(wordings, downloads, chunks), and so is any kind of source added later until it is named.
 
 Publishing the rebuilt history was decided on 2026-11-23, reversing an earlier note that kept it
 private: it is derived only from free official sources, and the code that rebuilds it is
@@ -41,6 +46,9 @@ END = "\\."
 STRATEGY = "structure"
 # The chunk kinds that are a source's own text. A description is a model's.
 KINDS = ("text", "point")
+# The kinds of source (`unit.source_type`) whose text is published. A list of what is in,
+# not of what is out: a new kind of source stays unpublished until somebody adds it here.
+SOURCE_TYPES = ("statute", "transitional", "ruling", "web_page")
 _CHUNKS = (
     f"strategy = '{STRATEGY}' AND kind IN ({', '.join(repr(k) for k in KINDS)})"
     " AND version_id IN (SELECT id FROM kept_versions)"
@@ -92,7 +100,9 @@ def export_snapshot(conn: psycopg.Connection, path: Path, commit: str) -> dict:
         # One snapshot of the data for the counts and the rows (an index run may commit).
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         conn.execute(
-            "CREATE TEMP TABLE kept_versions ON COMMIT DROP AS SELECT id FROM unit_version"
+            "CREATE TEMP TABLE kept_versions ON COMMIT DROP AS SELECT v.id FROM unit_version v"
+            " JOIN unit u ON u.id = v.unit_id WHERE u.source_type = ANY(%s)",
+            (list(SOURCE_TYPES),),
         )
         counts = {}
         for table, where in TABLES:
@@ -106,6 +116,7 @@ def export_snapshot(conn: psycopg.Connection, path: Path, commit: str) -> dict:
             "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "strategy": STRATEGY,
             "kinds": list(KINDS),
+            "source_types": list(SOURCE_TYPES),
             "counts": counts,
             # How its page sections were read (corpus.reread), so that a database loaded
             # from it knows, and does not ask for them to be read again.

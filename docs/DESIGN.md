@@ -2942,3 +2942,30 @@ An address is counted once a day for its last question and once for being refuse
 - *"No new fact about anybody" was wrong for `turned_away`.* Above.
 - *Two comments still spoke of addresses only.* Changed.
 - *No test held the account's path to "a count whose own transaction cannot start still refuses in the same words".* Added, with the last question let through under the same fault.
+
+### CI's corpus from the sources of 6 December (2026-12-06)
+
+**Why.** `eval-corpus-2026-12-05` was the reading of 23 November with points added. CI's gates and the smoke slice searched text two weeks older than what the site answers from.
+
+**What it is.** `eval-corpus-2026-12-06` is production's corpus after the refresh of 6 December 02:34 UTC: exported on the server (the export only reads; the file was copied out and removed there), loaded into an empty local database, and exported again from there with this change's code. Against the snapshot before it, 5,297 rows of wordings became 5,500, and every row of the difference is accounted for: 174 wordings it did not have (160 page sections, 14 law wordings; 7 law sections are new units); 23 law wordings of the old snapshot that are not in it (22 that the local history rebuild had withdrawn and production never held, and 14 kap. 10 § as it read before 1 August 2025, where the local history went one wording further back); and 52 more rows that repeat a text their unit already has (59 against 7: a page section that showed one text, then another, then the first again, kept as a closed row and a current one). 222 wordings that were current then are closed now (217 page sections, 5 law). 204 more text chunks and 7 more points.
+
+**Position papers are left out, now by the export itself.** Production holds 228 sections of 15 of Migrationsverket's legal position papers (slice 5). No published snapshot has held them: the first ones were made before the papers were read, and the last from one of those. An export of production as the code stood would have published them for the first time, as "public source text" that nobody had decided to publish. The export now keeps only the kinds of source named in `snapshot.SOURCE_TYPES` (statute, transitional provision, ruling, web page), with a test: a position paper in the database is not in the file by text, id or download, and every wording of the other kinds is, the closed ones too. It is a list of what is in, so a kind of source added later stays out until it is named. The manifest names the kinds.
+
+*What that costs.* CI's corpus is not what production searches in one respect: the "other" place among the sources goes to a ruling where production may give it to a paper. The dev set and the version slice expect no paper (the slice that does, `golden.interpretation.jsonl`, is not run in CI), and each group is ranked with its own statistics, so the law's and the pages' rankings are the same with and without the papers (slice 5).
+
+*Open, the maintainer's to decide:* whether the papers may be published. They are an authority's own statements, read from public PDFs; if yes, it is one word in `SOURCE_TYPES` and a new snapshot.
+
+**Measured** (recorded queries, no model; both snapshots loaded into empty databases):
+
+| | dev R@5 | dev MRR | versions R@5 | versions MRR | must-find |
+|---|---|---|---|---|---|
+| `eval-corpus-2026-12-05` | 0.6181 | 0.4162 | 0.7500 | 0.3889 | 4 of 4 |
+| `eval-corpus-2026-12-06` | 0.6181 | 0.4162 | 0.7500 | 0.3889 | 4 of 4 |
+
+The totals are the same to four places, and that is not the same corpus measured twice: 8 of the 48 dev questions with sources have another list (5 in order only; in 3 a source among the eight was exchanged, none of them an expected one) and 1 of the 12 version questions (order only). The minimums stay as they are (0.61 / 0.41 and 0.74 / 0.38). `ruling-parts --check` passes on it. The numbers equal production's nightly gate of the same day (R@5 0.6181).
+
+**What it does not do.** The recorded queries are unchanged (the golden sets did not change). The golden items' expected sources were not re-read against the new wordings here; `permitnav golden-drift` does that every night against production and reported nothing to review on 6 December.
+
+**How often.** No schedule is set. The snapshot matters when the sources change under a golden item; the drift report says when that happens, and a new snapshot is then a ten-minute job (`evals/README.md`).
+
+**Code review (2026-12-06), seven findings.** Two were the order of the work and not the code: the workflow still named the old snapshot, and the server instructions named a release that did not exist yet (the file was published and the workflow pointed at it before the pull request was opened). *Older:* the test "closed wordings are exported too" looked for a word in a filter that does not choose the wordings; the round trip now exports a closed wording and compares every wording's id on both sides. *Smaller:* the procedure said the manifest names the merged commit (it names the branch commit the file was made at); the counts above did not add up to the manifests' difference (the repeated rows and the 23rd wording were missing); the round trip compared by prefix, which held only while the paper had the last place (it now compares what was found beside the paper, in order, and asserts the paper was there); the module's first lines still said "every stored wording".
