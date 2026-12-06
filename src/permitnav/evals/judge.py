@@ -74,8 +74,8 @@ class Verdict:
 
 class Judge:
     """Two separate calls, so neither verdict can leak into the other: correctness sees the
-    question, the reference and the answer; faithfulness sees the question, the answer and
-    the sources, never the reference."""
+    question, the reference and the answer; faithfulness sees the question, the date it is
+    asked about (when known), the answer and the sources, never the reference."""
 
     def __init__(
         self, llm: LLM, model: str, max_tokens: int = 2000, reasoning_effort: str | None = None
@@ -214,6 +214,14 @@ def asked_about(as_of: date | None) -> str:
     return as_of.isoformat() if as_of else ""
 
 
+def is_a_date(value: object) -> bool:
+    """Whether a benchmark row's `as_of` is a date as the judge is to read it (ISO)."""
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 def _faithfulness_material(item: CalibrationItem) -> str:
     """What the faithfulness judge reads. The date is a part of its own, before the answer
     (the sources are found from the answer's heading on, permitnav.shadow_report), and only
@@ -319,7 +327,7 @@ def load_known_cases(path: Path) -> tuple[list[CalibrationItem], dict[str, Label
     reported on their own and do not count toward the agreement bar."""
     items, labels = [], {}
     fields = {f.name for f in dataclasses.fields(CalibrationItem)}
-    required = fields - {"turns", "as_of"}
+    required = fields - {"turns"}
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
@@ -333,6 +341,8 @@ def load_known_cases(path: Path) -> tuple[list[CalibrationItem], dict[str, Label
             raise ValueError(f"{path} line {n}: missing {', '.join(absent)}")
         if raw["id"] in labels:
             raise ValueError(f"{path} line {n}: {raw['id']!r} appears twice")
+        if not is_a_date(raw["as_of"]):
+            raise ValueError(f"{path} line {n}: as_of {raw['as_of']!r} is not a date")
         items.append(CalibrationItem(**{k: v for k, v in raw.items() if k in fields}))
         labels[raw["id"]] = Label(raw["id"], raw["correctness"], raw["faithful"], raw["note"])
     return items, labels

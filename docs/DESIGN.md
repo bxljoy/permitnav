@@ -2980,9 +2980,11 @@ The totals are the same to four places, and that is not the same corpus measured
 - *Not changed.* The judge model and its settings; the correctness judge (it has the reference answer, and no date fault was seen there); the answer prompt.
 - *The judge's version changes* (it is the faithfulness prompt's hash): verdicts before and after are told apart in `permitnav stats` by `judge_version`.
 
-**Stored answers.** The hash kept with a stored answer (`message.context_hash`) is of the judge's text, so from this change it includes the date, which is the stored column `message.as_of`: the stored rows still rebuild the text (the test that holds this reads the date from the row). Answers stored before have a hash made without the date, and rebuild without it. Nothing tells the two apart but the time they were stored; no code rebuilds them today.
+**Stored answers.** The hash kept with a stored answer (`message.context_hash`) is of the judge's text, so from this change it includes the date. The date is the answer's own, the one its judge is told, and it is also the stored column `message.as_of`: storing refuses an answer made for another date than the one stored with it, so the stored rows still rebuild the text (the test passes one answer to the store and to the judge, and reads the date from the row). Answers stored before this change have a hash made without the date, although their row has a date too. What tells the two apart is the `release` stored with each answer (the commit that served it): a rebuild leaves the date out for releases before this one. No code rebuilds these hashes today; the one that will has to know this.
 
-**The benchmark answers carry the day they were made:** `as_of` on every row of `evals/judge/answers.jsonl` (2026-11-22), `known_cases.jsonl` (2026-11-26) and `faithfulness/cases.jsonl` (2026-11-28), so the judge is measured as it runs. Nothing else in those files changed. None of the 40 benchmark answers speaks about today, so the benchmarks can only show harm.
+**The benchmark answers carry the date their model was told:** `as_of` on every row of `evals/judge/answers.jsonl`, `known_cases.jsonl` and `faithfulness/cases.jsonl`, so the judge is measured as it runs. It is 2026-11-20 for all of them: the golden items' date when the answers were made (checked against the golden files of those commits). The loaders refuse a row without a date or with one that is not a date. Nothing else in those files changed. None of the 40 benchmark answers speaks about today, so the benchmarks can only show harm.
+
+*A mistake of mine in the runs, found by the review.* I first stamped the rows with the day each file was made (22, 26 and 28 November), and the benchmark and calibration figures below were judged with those dates. The answers' own date is eight days or less earlier. No answer or source in the three files names a date from 21 to 28 November 2026 (searched), so no comparison could have come out differently, and the runs were not paid for again; the stored runs say so in their note.
 
 **Hypothesis, written before the code and any paid run** (kept privately with the answers and verdicts): flags on true date comparisons fall to a quarter or less; wrong comparisons are flagged at least as often; other flags do not move beyond what two passes of one arm differ by; the faithfulness benchmark stays within one case-run of its stored run and calibration at or above 0.85.
 
@@ -3023,6 +3025,17 @@ Not noise: with wording 1 the judge calls "From 1 June 2026, Migrationsverket al
 
 **To watch after a deploy.** `faithful` by `judge_version` in `permitnav stats`: the share of "no" under the new version against the old. It is a weak reading (a handful of questions a day), and a fall would not by itself say the judge is right.
 
-**Not done.** The live effect is not measured. The multi-turn items were not part of the test (the date part comes after the question, and the earlier questions are unchanged). A record of which stored answers have a hash with the date.
+**Today is Sweden's day (an older fault, fixed here).** A question without a date was asked "as of" the server's day, which is UTC's: for the first hour or two after midnight in Stockholm, yesterday. The rules' dates are Swedish days, and the judge is now told this date as the one to compare them with, so an answer at half past midnight on 1 December would have said "1 December has not passed" and the judge would have agreed. `context.today()` is the day in Stockholm; the API and `Answerer.answer` use it. This changes what the answer model is told in those hours, and nothing else.
+
+**Not done.** The live effect is not measured. The multi-turn items were not part of the test (the date part comes after the question, and the earlier questions are unchanged). The benchmark runs with the corrected date.
 
 **Cost.** $4.84 of model credit (balance $20.88 before the first paid call, $16.04 after the last): the sixty answers, 750 judgings of them and of the benchmark's faithful answers, three benchmark runs and four calibration runs. I had estimated $2; the second wording and the added check are the difference.
+
+**Code review (2026-12-06), seven findings, all changed.**
+- *The benchmark rows had the wrong date* (important): the day the file was made, not the date the answers' model was told. Corrected to 2026-11-20; above.
+- *Today was the server's day* (older). Above.
+- *The stored hash could be of a date the judge was not told:* storing overwrote the answer's date with its own argument. It now hashes the answer as it is and refuses an answer whose date differs from the one stored.
+- *A test held one date per benchmark file,* against the rule that a row has its own. It now checks that every row has a real date.
+- *A benchmark row without a date loaded silently.* The loaders of the known cases and the faithfulness cases refuse it.
+- *Two formats of the stored hash and nothing to tell them apart.* The `release` does; said above.
+- *Three descriptions of the judge's input did not name the date.* They do.

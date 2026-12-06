@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from permitnav.answering.answerer import Answer, Citation
+from permitnav.answering.context import today
 from permitnav.api import MAX_QUESTION_CHARS, NOTICE, create_app
 from permitnav.llm.port import LLMError
 
@@ -130,7 +131,15 @@ def test_as_of_defaults_to_today() -> None:
     service = FakeService()
     with client(service) as c:
         c.post("/ask", json={"question": "Lönekrav?"}, headers=AUTH)
-    assert service.asked[0][1] == date.today()
+    assert service.asked[0][1] == today()  # Sweden's day, not the server's
+
+
+def test_today_is_the_day_in_sweden() -> None:
+    """The server's clock is UTC: half past midnight in Stockholm is still yesterday there,
+    and a date in a rule ("by 1 December") is a Swedish day."""
+    assert today(datetime(2026, 11, 30, 23, 30, tzinfo=UTC)) == date(2026, 12, 1)
+    assert today(datetime(2026, 11, 30, 22, 30, tzinfo=UTC)) == date(2026, 11, 30)
+    assert today(datetime(2026, 6, 30, 22, 30, tzinfo=UTC)) == date(2026, 7, 1)  # summer time
 
 
 @pytest.mark.parametrize(

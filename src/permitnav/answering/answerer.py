@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 import psycopg
 
 from permitnav import tracing
-from permitnav.answering.context import Context, Source, build_context
+from permitnav.answering.context import Context, Source, build_context, today
 from permitnav.llm.port import LLM, Completion, CompletionRequest, LLMError
 from permitnav.negation import rules_out
 from permitnav.parsing import ruling_parts
@@ -310,7 +310,7 @@ class Answerer:
         alone. With intake, a question that rules something out ("not an EU Blue Card") is
         searched without it, with or without history. `progress` hears each stage as it
         starts (STAGES), for a client to show."""
-        as_of = as_of or date.today()
+        as_of = as_of or today()
         heard: list[str] = []
 
         def report(stage: str) -> None:  # each stage once, in the order first reached

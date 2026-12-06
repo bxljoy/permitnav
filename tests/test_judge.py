@@ -109,7 +109,8 @@ def test_the_faithfulness_judge_is_told_the_date_the_question_is_asked_about() -
 
 
 def test_the_benchmark_answers_say_the_date_they_were_made_for() -> None:
-    """The judge is measured as it runs: with a date. Each set carries the day it was made."""
+    """The judge is measured as it runs: with a date. Every benchmark answer carries the
+    date its model was told, and a row without one is refused."""
     from pathlib import Path
 
     from permitnav.evals import faithfulness
@@ -118,9 +119,13 @@ def test_the_benchmark_answers_say_the_date_they_were_made_for() -> None:
     sample = load_items(Path("evals/judge/answers.jsonl"))
     known, _ = load_known_cases(Path("evals/judge/known_cases.jsonl"))
     cases = [case.item for case in faithfulness.load_cases().values()]
-    assert {i.as_of for i in sample} == {"2026-11-22"}
-    assert {i.as_of for i in known} == {"2026-11-26"}
-    assert {i.as_of for i in cases} == {"2026-11-28"} and len(cases) == 40
+    from permitnav.evals.judge import is_a_date
+
+    assert len(sample) == 30 and len(known) == 2 and len(cases) == 40
+    # Each its own: the date its answer's model was told, not one date for a file.
+    assert all(is_a_date(i.as_of) for i in [*sample, *known, *cases])
+    assert not is_a_date("6 Dec") and not is_a_date("") and not is_a_date(None)
+    assert not is_a_date("2026-12-6") and is_a_date("2026-12-06")
 
 
 def test_an_unfaithful_verdict_lists_the_unsupported_claims() -> None:
@@ -354,7 +359,7 @@ def test_a_follow_on_question_is_judged_with_the_earlier_questions() -> None:
 def test_known_cases_are_whole_answers_with_labels_and_a_reason_to_keep_them(tmp_path) -> None:
     from permitnav.evals.judge import load_known_cases
 
-    base = item()
+    base = item(as_of="2026-11-26")
     case = {**base.__dict__, "id": "known-1", "correctness": "incorrect", "faithful": True}
     path = tmp_path / "known.jsonl"
     path.write_text(json.dumps({**case, "note": "the judge passed it once"}) + "\n", "utf-8")
@@ -368,6 +373,8 @@ def test_known_cases_are_whole_answers_with_labels_and_a_reason_to_keep_them(tmp
         ({**case, "note": " "}, "note"),
         ({**whole, "correctness": "wrong"}, "labels"),
         (without_sources, "missing sources"),
+        ({k: v for k, v in whole.items() if k != "as_of"}, "missing as_of"),
+        ({**whole, "as_of": "26 November"}, "not a date"),
     ):
         path.write_text(json.dumps(broken) + "\n", "utf-8")
         with pytest.raises(ValueError, match=why):
