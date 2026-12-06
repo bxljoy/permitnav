@@ -2179,7 +2179,7 @@ The maintainer's account has the ordinary role. The maintainer's role (text trac
 | After a deletion, what stays is that it was deleted (an id and the time) and the public passages shown | `deletion_record`, `source_shown` |
 | Logs: address, path, time, what the browser says about itself; never content; not the sign-in links | `deploy/Caddyfile` (its JSON log carries the request's headers; cookies and tokens are left out by Caddy) |
 | The number of questions asked each day, under a key apart from the account, removed after 35 days | `quota.py`, `usage_day` |
-| Without an account: nothing typed is kept; the questions from an internet address are counted for the day under a keyed hash of the address (of its /64 for IPv6), removed shortly after the day ends and held by that night's backup; the day's number for everybody is kept 35 days; how many addresses met a limit is a number per day, with no address or key | `quota.Guests`, `quota.sweep`, `tests/test_guests.py`, and the sections "Questions without an account" and "Visitors at a limit" |
+| Without an account: nothing typed is kept; the questions from an internet address are counted for the day under a keyed hash of the address (of its /64 for IPv6), removed shortly after the day ends and held by that night's backup; the day's number for everybody is kept 35 days | `quota.Guests`, `quota.sweep`, `tests/test_guests.py`, and the section "Questions without an account" |
 | In the browser: the token, the conversation and its id, a marker derived from the address, saved-for-review notes and their codes, the sidebar's state | `web/src/conversation.ts`, `feedback.ts` |
 
 **Training, retention and storage (the maintainer's instructions, 2026-11-30).** Three things the notice keeps apart, because people take them for one:
@@ -2893,7 +2893,7 @@ An address is counted once a day for its last question and once for being refuse
 
 **Second review pass (2026-12-06), on the reworked version: seven findings.** Changed: the two kinds of refusal shared one 50,000, so a flood under `day_full` could have stopped `turned_away` from being counted for the rest of a day with nothing to show it (now a room per kind, and the report's "at least" line); a count that kept failing logged an error with every refused request (now once a minute); a test undid every patch of its fixture to undo one; a duplicated line. Kept and written down under accuracy above: `asked_last` counted for a question the service then failed, the booking to the next day at midnight, and the count lost between two simultaneous refusals.
 
-**Not done.** The same counts for accounts at their thirty a day.
+**Not done.** The same counts for accounts at their thirty a day. (Done 2026-12-06: "Accounts at their limit" below.)
 
 ### Drift from a corrected reading: reviewed items are re-dated, not copied (2026-12-06)
 
@@ -2912,3 +2912,33 @@ An address is counted once a day for its last question and once for being refuse
 **What it costs.** These four items are no longer comparable to the day with their earlier runs: 201 in English has one source that it did not have. The date also goes to the answer model as the question's date, sixteen and twelve days later than before.
 
 **Not done.** The nightly check still reads the dev set only; the multi-turn file's drift was found by running the check by hand.
+
+### Accounts at their limit (2026-12-06)
+
+**Why.** `permitnav stats` says how many addresses without an account met a limit, and nothing about accounts. Thirty a day was set without a single account having come near it; whether it is ever met, and whether people then ask again, is the same question as for visitors.
+
+**What is counted.** The measure `account_at_limit`, per Stockholm day, each account once per kind: `asked_last` (its last question of the day was let through) and `turned_away` (it asked again and was refused). There is no `day_full`: an account is refused for its own limit only. The maintainer's own account has no limit and is never in it; neither is the shared access token. An account made for testing is counted like any other, as its questions are in every other count of `permitnav stats`: a limit tried out with a test account shows in this number. Asking too fast is not a limit of the day and is not counted.
+
+**How.** The same as for visitors, and now the same code: `quota.MetALimit` holds what "Visitors at a limit" describes (which keys were counted today, per kind, in memory only; the count in a transaction of its own after the question's, so that it never changes what the person is told; a failing count logged once a minute and tried again; the keys dropped after midnight by the ten-minute round). `Guests` and `Quota` each have one. The key remembered for an account is the one its day is already counted under (a keyed hash of the account's email address), which the process also holds for the day's count; nothing new is stored, and `daily_count` gets a number per day and kind.
+
+**Considered: reading it from the day's counts.** `usage_day` already has a row per account and day, so "accounts with thirty on a day" could be a query, exact and with nothing to remember. Not done, for three reasons: the refusals are in no table, and they are half of what is asked; the rows are read against the limit of the day the report is run, so a changed limit would rewrite the past; and one way of counting for both kinds of asker is easier to read than two. What the query would do better is in the limits below.
+
+**The same limits as the visitors' number.** A restart forgets, so an account refused before and after a deploy is counted twice that day. A last question the service then failed stays counted, though the question is given back. Two refusals at the very same moment can lose a count that failed. Fifty thousand keys per kind and day, and "at least" in the report past that.
+
+**With few accounts the number is nearly a person.** One account at its limit on a day is one person, and the maintainer knows who has an account. For `asked_last` that is less than the table beside it holds: `usage_day` has that person's number of questions for each of the last 35 days under a key the maintainer can make from the address. `turned_away` is new: that the person asked again after their last question was in no table before, only in the trace of the refused request (the tag `kind:declined`, without text, for as long as traces are kept). Both numbers are kept as long as the other daily counts, which have no end date, and so longer than the 35 days of `usage_day`.
+
+**The privacy notice is unchanged, and that is a decision to confirm.** The notice says of an account: "the number of questions you ask each day ... removed after 35 days". It does not mention this number, nor the addresses' one of the same day. Both are counts of how many, with no account, address or key, like the counts of answer kinds, which the notice does not list either. The table "The notice says" had gained a clause about the addresses' number on 2026-12-06 and, in a first version of this change, one about the accounts'; the notice says neither, so both clauses are out of the table again. Whether the notice should name them while there are few accounts is the maintainer's to say.
+
+**The report.** One line after the addresses': `accounts at limit  N  times an account asked the last question it may in a day; M times one asked again and was turned away`, and an "at least" line past fifty thousand. The number summed over days is days of accounts: one account at its limit on ten days is ten, and with three accounts "ten accounts" would be wrong, so the line says "times". A day on which only this was counted is not a day with questions.
+
+**Not exercised live.** No account has asked thirty questions in a day; the tests cover it.
+
+**Code review (2026-12-06), eight findings: two older weaknesses and six smaller points, all changed.**
+- *An account's key was remembered by the process for as long as it ran* (older). Signing in rewrites the account's address, and the export makes the key from the address of the moment; the remembered key went on counting under the old address until a restart. The key is now made each time (one read of the account, in the question's own transaction). What stays, by design: a changed address is a new key, so that day starts again and such an account can be in this number twice.
+- *An account at its limit that kept asking got a database connection for every try* (older), and with this change a second transaction when the count could not be written. Every try now takes a place among twenty a minute, in memory, as an address's does; past that the answer is "too fast" and the database is not asked.
+- *The report called days of accounts "accounts".* It says "times".
+- *Test accounts are counted.* Said, above and at the measure.
+- *The privacy table had the notice saying what it does not say.* Above.
+- *"No new fact about anybody" was wrong for `turned_away`.* Above.
+- *Two comments still spoke of addresses only.* Changed.
+- *No test held the account's path to "a count whose own transaction cannot start still refuses in the same words".* Added, with the last question let through under the same fault.

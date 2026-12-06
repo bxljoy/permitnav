@@ -228,6 +228,175 @@ def test_the_limit_is_thirty_unless_said_and_a_mistyped_one_stops_the_start(
 # --- through the API ------------------------------------------------------------------
 
 
+def at_limit(url: str) -> dict[str, int]:
+    """The day's numbers of accounts that met their limit, by how."""
+    return dict(rows(url, "SELECT value, n FROM daily_count WHERE measure = 'account_at_limit'"))
+
+
+def test_an_account_at_its_limit_is_counted_once_a_day_and_not_its_tries(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit = quota(url, daily=2)
+    anna, berit = person(url), person(url, "uid-berit", BERIT)
+    today = limit.take(anna)
+    assert isinstance(today, date)
+    assert at_limit(url) == {}  # one question left: no limit met
+    assert limit.take(anna) == today and at_limit(url) == {"asked_last": 1}
+    assert [limit.take(anna), limit.take(anna)] == ["day", "day"]
+    assert at_limit(url) == {"asked_last": 1, "turned_away": 1}  # the account, not its two tries
+    assert limit.take(berit) == today and at_limit(url) == {"asked_last": 1, "turned_away": 1}
+    assert limit.take(berit) == today and at_limit(url)["asked_last"] == 2  # her own last one
+    # A question the service failed is given back; asked again, it is one last question.
+    limit.give_back(berit, today)
+    assert limit.take(berit) == today and at_limit(url) == {"asked_last": 2, "turned_away": 1}
+    # An account that is gone has nothing to ask with, and is nobody to count.
+    assert limit.take(uuid.uuid4()) == "day" and at_limit(url)["turned_away"] == 1
+    # A number per day and kind, and nothing else: no account, no key of one.
+    assert rows(url, "SELECT DISTINCT measure FROM daily_count") == [("account_at_limit",)]
+    assert limit.used(anna) == 2  # no refusal is a question
+
+
+def test_which_accounts_were_counted_is_remembered_for_the_day_by_the_process_only(
+    fresh_database_url: str,
+) -> None:
+    url = fresh_database_url
+    limit = quota(url, daily=1)
+    anna = person(url)
+    assert [limit.take(anna), limit.take(anna)][1] == "day"
+    assert at_limit(url) == {"asked_last": 1, "turned_away": 1}
+    key = quotas.subject_key(SECRET, ANNA)
+    met = limit._met
+    assert met._counted == {"asked_last": {key}, "turned_away": {key}}  # keys, as the day's row
+    # The next day the account is counted again, and yesterday's keys are dropped: with
+    # the first account at its limit, or by the service's round every ten minutes.
+    today = met._counted_on
+    met._counted_on = date(2026, 12, 1)
+    limit.forget()
+    assert not any(met._counted.values()) and met._counted_on == today
+    assert limit.take(anna) == "day" and at_limit(url)["turned_away"] == 2
+    # A restart forgets: the same account refused again is counted again.
+    assert quota(url, daily=1).take(anna) == "day" and at_limit(url)["turned_away"] == 3
+
+
+def test_a_count_that_fails_changes_nothing_for_the_person_and_is_tried_again(
+    fresh_database_url: str, monkeypatch, caplog
+) -> None:
+    from permitnav import stats
+
+    url = fresh_database_url
+    limit = quota(url, daily=1)
+    anna = person(url)
+    kept = stats.add
+
+    def broken(conn: psycopg.Connection, facts: dict[str, str]) -> None:
+        conn.execute("SELECT 1 FROM no_such_table")  # fails inside the transaction
+
+    monkeypatch.setattr(stats, "add", broken)
+    today = limit.take(anna)
+    assert isinstance(today, date)  # counted and let through
+    assert [limit.take(anna), limit.take(anna)] == ["day", "day"]  # refused in the same words
+    assert at_limit(url) == {} and limit.used(anna) == 1  # and the question's count stands
+    # Said once, not with each of the three: a count that keeps failing must not fill the log.
+    assert caplog.text.count("accounts at a limit are not being counted: UndefinedTable") == 1
+    # Not remembered as counted: the next time the account meets its limit, it is.
+    monkeypatch.setattr(stats, "add", kept)
+    assert limit.take(anna) == "day" and at_limit(url) == {"turned_away": 1}
+
+
+def test_a_count_whose_own_transaction_cannot_start_or_end_still_refuses_in_the_same_words(
+    fresh_database_url: str, monkeypatch, caplog
+) -> None:
+    """The count is written after the question's own transaction, in one of its own. A
+    connection lost there (a database restarting during a deploy) must not turn "today's
+    questions are used up" into "try again in a moment", nor a counted last question
+    into an error."""
+    url = fresh_database_url
+    limit = quota(url, daily=1)
+    anna, berit = person(url), person(url, "uid-berit", BERIT)
+    kept = psycopg.Connection.transaction
+    begun = 0
+
+    def second_fails(self, *args, **kwargs):  # the question's begins; the count's cannot
+        nonlocal begun
+        begun += 1
+        if begun % 2 == 0:
+            raise psycopg.OperationalError("the connection is gone")
+        return kept(self, *args, **kwargs)
+
+    limit._swept = rows(url, f"SELECT {quotas.DAY}")[0][0]  # no sweep among the transactions
+    monkeypatch.setattr(psycopg.Connection, "transaction", second_fails)
+    today = limit.take(anna)  # her last question: counted and let through all the same
+    assert isinstance(today, date)
+    assert limit.take(anna) == "day"  # and refused in the same words
+    monkeypatch.setattr(psycopg.Connection, "transaction", kept)
+    assert at_limit(url) == {} and limit.used(anna) == 1
+    assert caplog.text.count("accounts at a limit are not being counted: OperationalError") == 1
+    assert limit.take(anna) == "day" and limit.take(berit) == today  # counted this time
+    assert at_limit(url) == {"turned_away": 1, "asked_last": 1}
+
+
+def test_an_account_that_keeps_asking_past_its_limit_stops_reaching_the_database(
+    fresh_database_url: str, monkeypatch
+) -> None:
+    """Refusals are counted too, in memory: asking again and again at one's limit must not
+    cost a database connection each time."""
+    monkeypatch.setattr(quotas, "USER_TRIES", (3, 60.0))
+    url = fresh_database_url
+    limit = quota(url, daily=1)
+    anna, berit = person(url), person(url, "uid-berit", BERIT)
+    assert [limit.take(anna) for _ in range(3)][1:] == ["day", "day"]
+    connect = limit._connect
+
+    def away() -> psycopg.Connection:
+        raise AssertionError("asked the database")
+
+    limit._connect = away
+    assert limit.take(anna) == "burst"
+    with pytest.raises(AssertionError):  # another account is still looked up
+        limit.take(berit)
+    limit._connect = connect
+    assert at_limit(url) == {"asked_last": 1, "turned_away": 1} and limit.used(anna) == 1
+
+
+def test_the_days_count_follows_the_address_the_account_has_now(fresh_database_url: str) -> None:
+    """Signing in can change an account's address. The key is made from the address of
+    the moment, as the account's export makes it: not from one this process saw before."""
+    url = fresh_database_url
+    limit = quota(url, daily=2)
+    anna = person(url)
+    assert isinstance(limit.take(anna), date) and limit.used(anna) == 1
+    rows(url, "UPDATE app_user SET email = 'anna@new.example' WHERE id = %s RETURNING id", anna)
+    assert limit.used(anna) == 0  # another address: another key, at once and not at a restart
+    assert isinstance(limit.take(anna), date) and limit.used(anna) == 1
+    keys = {r[0] for r in rows(url, "SELECT subject_key FROM usage_day")}
+    assert keys == {
+        quotas.subject_key(SECRET, ANNA),
+        quotas.subject_key(SECRET, "anna@new.example"),
+    }
+
+
+def test_twelve_refusals_at_once_are_one_account_turned_away(fresh_database_url: str) -> None:
+    url = fresh_database_url
+    limit = quota(url, daily=1)
+    anna = person(url)
+    limit.take(anna)
+    got: list[object] = []
+    lock = threading.Lock()
+
+    def ask() -> None:
+        taken = limit.take(anna)
+        with lock:
+            got.append(taken)
+
+    threads = [threading.Thread(target=ask) for _ in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == ["day"] * 12 and at_limit(url) == {"asked_last": 1, "turned_away": 1}
+
+
 def limited(corpus: str, daily: int = 2, burst: tuple[int, float] = ROOMY) -> Site:
     site = Site(corpus)
     site.quota = quota(corpus, daily, burst)  # type: ignore[attr-defined]
@@ -336,6 +505,8 @@ def test_the_maintainers_own_account_is_not_limited(corpus: str) -> None:
         for _ in range(3):
             assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
     assert rows(corpus, "SELECT questions FROM usage_day") == [(1,)]  # hers are not counted
+    # Counted at her limit while she had one, and not as the maintainer.
+    assert at_limit(corpus) == {"asked_last": 1, "turned_away": 1}
 
 
 def test_a_limit_that_cannot_be_read_stops_the_question_and_is_counted_as_an_outage(

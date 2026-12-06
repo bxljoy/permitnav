@@ -727,6 +727,8 @@ def create_app(
         try:
             if guests is not None:
                 guests.forget()  # which addresses were counted at a limit on an earlier day
+            if quota is not None:
+                quota.forget()  # and which accounts
             with auth.accounts.connect() as conn:
                 quotas.sweep(conn)
             Review(auth.accounts.connect).sweep()  # records of readings: a year

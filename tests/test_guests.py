@@ -150,13 +150,14 @@ def test_which_addresses_were_counted_is_remembered_for_the_day_by_the_process_o
     assert at_limit(url) == {"asked_last": 1, "turned_away": 1}
     key = guest_key(SECRET, HOME)
     # Keys, and no address.
-    assert limit._counted == {"asked_last": {key}, "turned_away": {key}, "day_full": set()}
+    met = limit._met
+    assert met._counted == {"asked_last": {key}, "turned_away": {key}, "day_full": set()}
     # The next day the address is counted again, and yesterday's keys are dropped: with
     # the first address at a limit, or by the service's round every ten minutes.
-    today = limit._counted_on
-    limit._counted_on = date(2026, 12, 1)
+    today = met._counted_on
+    met._counted_on = date(2026, 12, 1)
     limit.forget()
-    assert not any(limit._counted.values()) and limit._counted_on == today
+    assert not any(met._counted.values()) and met._counted_on == today
     assert limit.take(HOME) == "day" and at_limit(url)["turned_away"] == 2
     limit.forget()  # the same day: nothing is forgotten
     assert limit.take(HOME) == "day" and at_limit(url)["turned_away"] == 2

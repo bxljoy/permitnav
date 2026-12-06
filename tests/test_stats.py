@@ -246,3 +246,39 @@ def test_the_report_says_how_many_addresses_met_a_limit_on_lines_of_their_own() 
     )
     assert all(stats.known("at_limit", v) for v in ("asked_last", "turned_away", "day_full"))
     assert not stats.known("at_limit", "203.0.113.7")
+
+
+def test_the_report_says_how_many_accounts_met_their_limit_on_a_line_of_its_own() -> None:
+    from datetime import date
+
+    from permitnav.cli import stats_report
+
+    day, next_day = date(2026, 12, 6), date(2026, 12, 7)
+    counts = [
+        stats.Count(day, "kind", "answered", 40),
+        stats.Count(day, "at_limit", "asked_last", 3),
+        stats.Count(day, "account_at_limit", "asked_last", 1),
+        stats.Count(next_day, "account_at_limit", "asked_last", 2),
+        stats.Count(next_day, "account_at_limit", "turned_away", 1),
+    ]
+    report = stats_report(counts, 30)
+    # The second day has only accounts at their limit: not a day with questions.
+    assert report[0] == "last 30 days (2026-12-06 to 2026-12-07, 1 with questions)"
+    assert report[2].startswith("  at their limit         3  addresses without an account")
+    assert report[4:] == [  # after the addresses' two lines, and with the accounts' own number
+        # One account on three days is three: days of accounts, and the line says "times".
+        "  accounts at limit      3  times an account asked the last question it may in a day;"
+        " 1 times one asked again and was turned away",
+    ]
+    # Only accounts at their limit, and none turned away: one line, a plain 0.
+    assert stats_report([counts[0], counts[2]], 30)[2:] == [
+        "  accounts at limit      1  times an account asked the last question it may in a day;"
+        " 0 times one asked again and was turned away",
+    ]
+    flood = [*counts, stats.Count(day, "account_at_limit", "turned_away", 50_000)]
+    assert stats_report(flood, 30)[5] == (
+        "  (turned_away: at least; no more than 50000 accounts are counted in a day)"
+    )
+    assert all(stats.known("account_at_limit", v) for v in ("asked_last", "turned_away"))
+    # An account is refused for its own limit only: the day's total is the visitors'.
+    assert not stats.known("account_at_limit", "day_full")
