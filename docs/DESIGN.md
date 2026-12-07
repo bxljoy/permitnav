@@ -3041,7 +3041,7 @@ Not noise: with wording 1 the judge calls "From 1 June 2026, Migrationsverket al
 
 **Not done.** The live effect is not measured. The multi-turn items were not part of the test (the date part comes after the question, and the earlier questions are unchanged). The benchmark runs with the corrected date.
 
-**Cost.** $4.84 of model credit (balance $20.88 before the first paid call, $16.04 after the last): the sixty answers, 750 judgings of them and of the benchmark's faithful answers, three benchmark runs and four calibration runs. I had estimated $2; the second wording and the added check are the difference.
+**Cost.** About $4.90 of model credit at most (balance $20.88 before the first paid call, $15.98 that evening and the next morning; the site spent $0.00 that day). Corrected 2026-12-07: this said $4.84, from a balance of $16.04 read a few minutes after the last call, which had not yet counted all of it. It covers the sixty answers, 750 judgings of them and of the benchmark's faithful answers, three benchmark runs and four calibration runs. I had estimated $2; the second wording and the added check are the difference.
 
 **Code review (2026-12-06), seven findings, all changed.**
 - *The benchmark rows had the wrong date* (important): the day the file was made, not the date the answers' model was told. Corrected to 2026-11-20; above.
