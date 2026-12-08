@@ -182,6 +182,21 @@ describe("the privacy notice", () => {
     expect(words).toContain("either both are removed or neither is");
     expect(words).toContain("where it was left half done our server completes it by itself");
     expect(words).toContain("The count of your questions per day: 35 days");
+    // The at-limit counts (docs/DESIGN.md, "Accounts at their limit"): kept without an end
+    // date, so named under "Not removed", and honest that a one can point to a person.
+    // Every measure of `stats.MEASURES` is named, and the count that once was an address's
+    // stays named after the server stops offering it: those rows have no end date.
+    for (const said of [
+      "Daily statistics: numbers only, for each day: how many questions were answered and of which kind",
+      "in which language, whether they followed earlier questions, what the automatic check of answers found",
+      "how many ratings of each kind were given under answers, technical counts of how answering went",
+      "how many times an account or an internet address reached its daily limit, asked again after reaching it, or was turned away because the day's questions without an account had run out",
+      "They hold no text, and no account, address or key",
+      "a count of one on a day can still point to one person, and say for example that someone asked in English that day",
+    ]) {
+      expect(words).toContain(said);
+    }
+    expect(words).not.toContain("say nothing about what was asked");
     expect(words).toContain("The web server's log: at most 30 days");
     expect(words).toContain("A note that something was deleted: an identifier and the time, with no content and no address");
     expect(words).toContain("Public legal text: the passages of law and of Migrationsverket's pages");
@@ -265,6 +280,8 @@ describe("the privacy notice", () => {
     // The questions still go where everybody's go, and that is said in the same section.
     expect(offered).toContain("Your questions are still sent to the AI model providers below to be answered, and a technical record without any text is made of each");
     const closed = text(page(by({ name: "Example AB" }, true, false)));
+    // Not tied to the offer: an address's counts of earlier days are still kept.
+    expect(closed).toContain("how many times an account or an internet address reached its daily limit");
     for (const unsaid of ["ask without an account", "asked from an internet address", "the one kept for an internet address", "a smaller number can be asked"]) {
       expect(closed).not.toContain(unsaid);
     }

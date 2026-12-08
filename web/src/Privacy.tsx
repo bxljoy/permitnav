@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean };
 
-export const UPDATED = "4 December 2026";
+export const UPDATED = "8 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -447,6 +447,16 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
             address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.
+          </li>
+          <li>
+            <strong>Daily statistics:</strong> numbers only, for each day: how many questions were answered and of
+            which kind (answered, outside what the service covers, and so on), in which language, whether they
+            followed earlier questions, what the automatic check of answers found, how many ratings of each kind were
+            given under answers, technical counts of how answering went, and how many times an account or an internet
+            address reached its daily limit, asked again after reaching it, or was turned away because the day's
+            questions without an account had run out. They hold no text, and no account, address or key. While few
+            people use the service, a count of one on a day can still point to one person, and say for example that
+            someone asked in English that day.
           </li>
           <li>
             <strong>Public legal text:</strong> the passages of law and of Migrationsverket's pages that answers were
