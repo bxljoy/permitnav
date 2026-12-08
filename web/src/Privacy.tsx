@@ -449,6 +449,12 @@ export function Privacy({ told }: { told: Told }) {
             address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.
           </li>
           <li>
+            <strong>Daily statistics:</strong> for each day, how many answers of each kind were given, and how many
+            times an account{guests ? " or an internet address" : ""} reached its daily limit or asked again after
+            reaching it. They are numbers only, with no account, address or key, and say nothing about what was asked.
+            While few people use the service, a count of one on a day can still point to one person.
+          </li>
+          <li>
             <strong>Public legal text:</strong> the passages of law and of Migrationsverket's pages that answers were
             shown. They are kept once for everyone's answers, are public, and say nothing about you.
           </li>

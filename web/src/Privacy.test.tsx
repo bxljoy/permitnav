@@ -182,6 +182,12 @@ describe("the privacy notice", () => {
     expect(words).toContain("either both are removed or neither is");
     expect(words).toContain("where it was left half done our server completes it by itself");
     expect(words).toContain("The count of your questions per day: 35 days");
+    // The at-limit counts (docs/DESIGN.md, "Accounts at their limit"): kept without an end
+    // date, so named under "Not removed", and honest that a one can point to a person.
+    expect(words).toContain("Daily statistics: for each day, how many answers of each kind were given");
+    expect(words).toContain("reached its daily limit or asked again after reaching it");
+    expect(words).toContain("with no account, address or key");
+    expect(words).toContain("a count of one on a day can still point to one person");
     expect(words).toContain("The web server's log: at most 30 days");
     expect(words).toContain("A note that something was deleted: an identifier and the time, with no content and no address");
     expect(words).toContain("Public legal text: the passages of law and of Migrationsverket's pages");
@@ -264,8 +270,10 @@ describe("the privacy notice", () => {
     expect(offered).toContain("The count of questions asked from an internet address without an account: until shortly after the day ends");
     // The questions still go where everybody's go, and that is said in the same section.
     expect(offered).toContain("Your questions are still sent to the AI model providers below to be answered, and a technical record without any text is made of each");
+    expect(offered).toContain("how many times an account or an internet address reached its daily limit");
     const closed = text(page(by({ name: "Example AB" }, true, false)));
-    for (const unsaid of ["ask without an account", "asked from an internet address", "the one kept for an internet address", "a smaller number can be asked"]) {
+    expect(closed).toContain("how many times an account reached its daily limit");
+    for (const unsaid of ["ask without an account", "asked from an internet address", "the one kept for an internet address", "a smaller number can be asked", "or an internet address reached"]) {
       expect(closed).not.toContain(unsaid);
     }
     // Not known yet: described as offered, the case that tells a person more.
