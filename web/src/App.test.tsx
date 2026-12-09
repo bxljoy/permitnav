@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, FinishScreen, GuestNote, Sidebar, SignInScreen, SourcePanel, swedishDay, TRY, UNSAVED_NOTE } from "./App";
+import { Answer, FinishScreen, GuestNote, NoticeLinks, Sidebar, SignInScreen, SourcePanel, swedishDay, TRY, UNSAVED_NOTE } from "./App";
 import type { AuthConfig } from "./api";
 
 const LAW: Citation = {
@@ -300,8 +300,12 @@ describe("a conversation kept in an account", () => {
   it("offers a new conversation, says who is signed in, and that signing out keeps them", () => {
     const html = side();
     expect(html).toContain('href="/privacy"'); // the notice is one step away, wherever one is
-    // and so are the common questions, in a tab of their own beside it
-    expect(html).toContain('Privacy and terms</a> · <a class="notice-link" href="/faq" target="_blank" rel="noopener">Common questions</a>');
+    // and so are the common questions, in a tab of their own beside it, here and in the notice
+    // above a conversation (with an account and without), where the dot stays with the first
+    expect(renderToStaticMarkup(<NoticeLinks />)).toBe(
+      '<a class="notice-link" href="/privacy" target="_blank" rel="noopener">Privacy and terms</a>\u00a0· <a class="notice-link" href="/faq" target="_blank" rel="noopener">Common questions</a>',
+    );
+    expect(html).toContain('Privacy and terms</a><br/><a class="notice-link" href="/faq" target="_blank" rel="noopener">Common questions</a>');
     expect(html).toContain("New conversation</button>");
     expect(html).toContain("anna@example.org");
     expect(html).toContain('title="Your conversations stay in your account"');
