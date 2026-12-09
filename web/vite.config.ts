@@ -10,6 +10,8 @@ export default defineConfig({
     proxy: {
       "/ask": api, "/source": api, "/auth-check": api, "/health": api,
       "/auth": api, "/me": api, "/feedback": api, "/rating": api, "/conversations": api,
+      // pages the server makes itself, not the app
+      "/faq": api,
     },
   },
   build: { outDir: "dist", sourcemap: false },

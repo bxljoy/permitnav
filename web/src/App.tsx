@@ -234,6 +234,27 @@ export function PrivacyLink({ children }: { children: string }) {
   );
 }
 
+/** To the FAQ, in a tab of its own, for the same reason as the notice. */
+export function FaqLink() {
+  return (
+    <a className="notice-link" href="/faq" target="_blank" rel="noopener">
+      Common questions
+    </a>
+  );
+}
+
+/** The two links under the notice above a conversation. The dot stays with the first link
+ * when the line breaks. */
+export function NoticeLinks() {
+  return (
+    <>
+      <PrivacyLink>Privacy and terms</PrivacyLink>
+      {"\u00a0· "}
+      <FaqLink />
+    </>
+  );
+}
+
 /** The first page a visitor sees: what PermitNav is, and the way in. Sign in with a link
  * sent by email, or with Google when the server offers it. The page is never given a token:
  * the server keeps the session in a cookie this page cannot read. What is said about the
@@ -976,13 +997,13 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
         {kept && (
           <p className="ai-notice kept">
             Your questions and the answers are saved to your account, so you can come back to them. You can delete a
-            conversation at any time. <PrivacyLink>Privacy and terms</PrivacyLink>
+            conversation at any time. <NoticeLinks />
           </p>
         )}
         {!kept && (
           <p className="ai-notice kept">
             {guest && "You are asking without an account. This conversation is kept in this browser only, and is not moved to an account if you sign in. "}
-            Your questions are sent to AI model providers to be answered. <PrivacyLink>Privacy and terms</PrivacyLink>
+            Your questions are sent to AI model providers to be answered. <NoticeLinks />
           </p>
         )}
         {turns.length === 0 && !pending && !opening && <Empty onPick={send} guest={guest} />}
@@ -1115,6 +1136,8 @@ export function Sidebar({ list, current, answering, opening, deleting, email, ha
       </nav>
       <p className="side-notice">
         <PrivacyLink>Privacy and terms</PrivacyLink>
+        <br />
+        <FaqLink />
       </p>
       <div className="side-foot">
         {email && <span className="side-who" title={email}>{email}</span>}

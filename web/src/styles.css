@@ -382,4 +382,4 @@ a.quiet { text-decoration: none; display: inline-block; }
 @media print {
   html, body, #root, .notice { height: auto; min-height: 0; overflow: visible; }
 }
-.side-notice { margin: 0; padding-inline: 0.55rem; font-size: 0.82rem; }
+.side-notice { margin: 0; padding-inline: 0.55rem; font-size: 0.82rem; line-height: 1.7; }
