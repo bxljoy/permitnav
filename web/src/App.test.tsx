@@ -300,6 +300,8 @@ describe("a conversation kept in an account", () => {
   it("offers a new conversation, says who is signed in, and that signing out keeps them", () => {
     const html = side();
     expect(html).toContain('href="/privacy"'); // the notice is one step away, wherever one is
+    // and so are the common questions, in a tab of their own beside it
+    expect(html).toContain('Privacy and terms</a> · <a class="notice-link" href="/faq" target="_blank" rel="noopener">Common questions</a>');
     expect(html).toContain("New conversation</button>");
     expect(html).toContain("anna@example.org");
     expect(html).toContain('title="Your conversations stay in your account"');
