@@ -842,6 +842,13 @@ def cmd_golden_drift(args: argparse.Namespace) -> int:
                     row = json.loads(line)
                     raw_rows[row["id"]] = row
             drift += golden_drift(conn, file_items, today)
+        if not args.no_faq:
+            # The public FAQ's entries, beside the golden items and reported the same way
+            # (faq:<id>): an answer whose source changed needs a person's review. Never in
+            # the drafts below: an FAQ answer is rewritten by a person, not copied.
+            from permitnav import faq
+
+            drift += golden_drift(conn, faq.drift_items(faq.load()), today)
     for d in drift:
         print(f"  {d.item:<46} {d.kind:<14} {d.unit}  {d.detail}")
     review = sorted({d.item for d in drift if d.kind in NEEDS_REVIEW})
@@ -849,7 +856,7 @@ def cmd_golden_drift(args: argparse.Namespace) -> int:
     # Which items were already reported, per set of golden files: a run on another file must
     # not make the nightly one report its items again.
     state = _raw_dir() / "golden-drift.json"
-    key = ",".join(sorted(args.file))
+    key = ",".join(sorted(args.file)) + (" (no FAQ)" if args.no_faq else "")
     saved = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
     saved = saved if isinstance(saved, dict) else {}
     new = [i for i in review if i not in set(saved.get(key, []))]
@@ -3095,6 +3102,9 @@ def main(argv: list[str] | None = None) -> int:
     gd.add_argument("--file", nargs="+", default=["evals/golden.dev.jsonl"])
     gd.add_argument("--today", help="check as if today were this date (a what-if; not saved)")
     gd.add_argument("--draft", help="write fresh copies dated today (D17) here, for review")
+    gd.add_argument(
+        "--no-faq", action="store_true", help="leave out the public FAQ's entries (permitnav.faq)"
+    )
     gd.add_argument(
         "--save", action="store_true", help="remember these items as reported (after alerting)"
     )

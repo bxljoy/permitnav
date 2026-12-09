@@ -385,6 +385,9 @@ export function SignInScreen({ config, message, sent = null, onGuest }: { config
               ))}
             </ul>
           </div>
+          <p className="faq-link">
+            <a href="/faq">Common questions about work permits, answered with their sources</a>
+          </p>
           <p className="ai-notice">PermitNav is an AI. It is not legal advice; check with Migrationsverket before you act.</p>
         </section>
       </div>

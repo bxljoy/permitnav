@@ -3054,3 +3054,43 @@ Not noise: with wording 1 the judge calls "From 1 June 2026, Migrationsverket al
 - *A benchmark row without a date loaded silently.* The loaders of the known cases and the faithfulness cases refuse it.
 - *Two formats of the stored hash and nothing to tell them apart.* The `release` does; said above.
 - *Three descriptions of the judge's input did not name the date.* They do.
+
+### A public FAQ (2026-12-09; proposed, not published)
+
+**Why.** Search engines see two pages, the front page and the privacy notice, and neither answers a question anyone searches for. The SEO audit of 8 December proposed one informational page; the maintainer asked for five sourced answers to common questions, kept honest by the drift check, and nothing more (no general SEO work).
+
+**What it is** (`/faq`; `src/permitnav/faq.json`, `permitnav.faq`).
+- Five questions: the salary requirement, losing a job, changing employer, family members, permanent residence. Each has a conclusion first, then its conditions, dates, transitional rules and exceptions, then its sources (the law at Riksdagen and Migrationsverket's guidance, linked to the section) and "Last legally reviewed: <date>. Describes the rules in force on that date."
+- Written by hand from the law and Migrationsverket's pages as they read on 9 December, not from the golden set's reference answers. A test holds that no run of twelve words is shared with the reference answer of an item the entry is tied to (shorter runs are shared by two translations of the same statute).
+- No advice for a person's own case and no promise: the page says it is not legal advice and links to PermitNav for one's own situation, which says in turn that it is an AI and can be wrong.
+- Served as HTML without the app's script: readable without JavaScript and without signing in, with its own title, description, canonical address and preview, and in the sitemap. A site without accounts serves it `noindex`, like every other page there. Nothing generated is ever on it: conversations and answers stay private and unlisted.
+
+**Tied to the evals and the drift check.**
+- Each entry names the golden items that ask its question (nine items, all `review: checked`), and a test holds that each item's expected sources are among those the entry links.
+- Each source carries its corpus unit. The nightly `golden-drift` run reads each entry as a golden item dated by its review and reports one whose source changed as `faq:<id>`, through the same alert. It is never drafted: an FAQ answer changes only by a person's edit to `faq.json`, with a new `reviewed` date.
+- The page itself asks the same question (at most every ten minutes) and marks an entry whose source changed: "A source this answer relies on has changed since it was last reviewed … read the sources below before relying on it." One request checks while the others are served the last result without waiting, and the check's queries stop after five seconds; if the database cannot be read, the page is served unmarked.
+- A run with `--no-faq` keeps its own record of what was reported, so it cannot make the nightly run alert on an FAQ entry twice.
+- An unchanged source is not proof that an answer is right. The page says so.
+- All thirty sources exist in production's corpus (checked read-only). Production has no links from English pages to their Swedish originals, so a change Migrationsverket makes first on its Swedish page is seen only when the English page follows.
+
+**The legal review.** A separate review checked every statement against the statute texts and Migrationsverket's pages, English and Swedish, on 9 December. No factual errors; 21 findings of gaps, wording and sources, all taken, with the statute text checked myself where the change rests on it. The main ones:
+- *Losing a job:* the three months count from the day the employment ended, usually the last working day; they do not protect someone whose pay fell below the requirement before then (7 kap. 7 e §, "ska återkallas"); four months only when the investigation was about the permit's conditions; "you usually have three months", not a promise.
+- *Changing employer:* after two years in total a permit is tied to the occupation only (6 kap. 2 a §). Working while the application is decided: the Ordinance (5 kap. 3 §) ties this to six months with the permit unless the job has ended, which Migrationsverket's page does not say. The answer gives both and tells someone in their first six months to ask; how the agency applies it is not known.
+- *Family:* since 1 October 2026 conduct is assessed and a child's permit needs the consent of another parent with custody (4 kap. 4 a § with 5 kap. 17 § of the Act); a first application is made from outside Sweden; "before then it did not apply to extensions" rather than "waived".
+- *Permanent residence:* "you may be granted", not an entitlement (5 kap. 5 and 7 §§ say "får"); the asylum rule applies to all decisions from 12 July 2026 whatever the time it concerns (no transitional rule); research and doctoral permits count; apply before the permit expires (5 kap. 3 a § of the Ordinance); a family member's application is decided after the worker's.
+- *Salary:* the 75 percent groups in the Ordinance (5 kap. 6 b §), the 80 percent rule's own transitional provision (SFS 2026:605), and appeals of earlier decisions.
+
+**This review is not a lawyer's.** Before publication the maintainer reads the five answers; the pull request is left open for that, and nothing is deployed.
+
+**Two small fixes with it.**
+- `/privacy/`, `/faq/` and `/account/` go to the page without the slash in one step (308, a relative address), instead of the chain through the bare `http://` address. The route takes nothing from the request; a test tries `?page_path=https://…`, the open redirect a default parameter would have made (the same trap as the icon route on 1 December).
+- The API's documentation (`/docs`, `/redoc`, `/openapi.json`) still opens, for development and for anyone using the API, and answers with `X-Robots-Tag: noindex`. No other route carries the header. `robots.txt` no longer keeps crawlers out of those three addresses: a crawler kept out never reads the header, and could list a linked address bare (the reason the account page was never disallowed).
+
+**Code review (2026-12-09), five findings, four changed.**
+- *The docs' header was never read* (important): `robots.txt` kept crawlers out of them. Above.
+- *A slow database could hold up every request for the page* (important): the check held a lock while it ran. Above.
+- *One link opened another section than the one watched* (important): the permanent-residence requirements are part of the extension page's section "You were granted your current permit after 1 June 2026", which is the unit watched; the link had pointed at the heading "Application for a permanent residence permit". The link now opens the watched section, and a test holds every Migrationsverket link to its unit.
+- *`--no-faq --save` overwrote the nightly run's record* (nit). Above.
+- *"Last legally reviewed" may read as a lawyer's review* (nit): not changed. It is the label the maintainer asked for; whether it stands is part of their review of the page before publication, and this record says what the review was.
+
+**Checked.** Tests, the rendered page at desktop and phone width and in dark mode, and every source link and its anchor (all 30 resolve).
