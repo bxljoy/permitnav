@@ -81,7 +81,7 @@ def test_the_page_says_what_it_is_and_when_each_answer_was_reviewed() -> None:
         assert e.question in page.replace("&#x27;", "'")
         for s in e.sources:
             assert s.url.replace("&", "&amp;") in page
-    assert page.count("Last legally reviewed: 9 December 2026.") == 5
+    assert page.count("Last checked against official sources: 9 December 2026.") == 5
     assert "They are not legal advice" in page and '<a href="/">Ask PermitNav</a>' in page
     assert "An unchanged source does not prove an answer right" in page
     assert "<script" not in page and "faq-due" not in page

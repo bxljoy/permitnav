@@ -179,8 +179,8 @@ def body(entries: list[Entry], marked: dict[str, list[Drift]]) -> str:
                 for s in x.sources
             ),
             "</ul>",
-            f'<p class="muted small">Last legally reviewed: {e(_day(x.reviewed))}. Describes'
-            " the rules in force on that date.</p>",
+            '<p class="muted small">Last checked against official sources:'
+            f" {e(_day(x.reviewed))}. Describes the rules in force on that date.</p>",
             "</section>",
         ]
     out += [

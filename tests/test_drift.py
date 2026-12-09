@@ -4,6 +4,7 @@ date need a person's review; a fresh copy dated today is drafted for it."""
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -152,6 +153,8 @@ def test_the_faq_entries_are_reported_beside_the_golden_items_and_never_drafted(
         "reference_answer": "r", "review": "checked", "authority": "law",
     }) + "\n", encoding="utf-8")  # fmt: skip
     monkeypatch.setenv("RAW_DIR", str(tmp_path))
+    faq_file = Path(faq.__file__).with_name("faq.json")
+    before = faq_file.read_bytes()
     monkeypatch.setattr(faq, "drift_items", lambda entries: [item("law/faq")])
 
     def drifted(conn, items, today):
@@ -181,6 +184,8 @@ def test_the_faq_entries_are_reported_beside_the_golden_items_and_never_drafted(
     capsys.readouterr()
     cmd_golden_drift(argparse.Namespace(**{**vars(args), "draft": None}))
     assert "new:" not in capsys.readouterr().out
+    # Reporting never touches the answers or their dates: only a person's edit moves them.
+    assert faq_file.read_bytes() == before
 
 
 # --- review fixes ------------------------------------------------------------------------

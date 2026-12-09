@@ -145,7 +145,9 @@ def test_the_faq_is_a_page_of_its_own_that_needs_no_script(corpus: str, built: P
         assert '<link rel="stylesheet"' in top or "/src/" not in top
         for e in faq.load():
             assert html.escape(e.question) in text and html.escape(e.answer) in text
-        assert text.count("Last legally reviewed:") == 5 and text.count("faq-due") == 1
+        assert (
+            text.count("Last checked against official sources:") == 5 and text.count("faq-due") == 1
+        )
         assert asked == [5]
 
         # A slash at the end: to the page in one step, by a relative address, whatever the
