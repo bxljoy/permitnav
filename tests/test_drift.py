@@ -3,6 +3,7 @@ date need a person's review; a fresh copy dated today is drafted for it."""
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -101,6 +102,7 @@ def test_the_command_reports_a_drifted_item_as_new_only_once(
     from permitnav.cli import cmd_golden_drift
     from permitnav.corpus import drift as drift_module
 
+    monkeypatch.setattr("permitnav.cli.db.connect", lambda: contextlib.nullcontext())
     golden = tmp_path / "golden.jsonl"
     golden.write_text(json.dumps({
         "id": "q1", "question": "?", "original_language": "en", "translation_of": None,
@@ -146,6 +148,7 @@ def test_the_faq_entries_are_reported_beside_the_golden_items_and_never_drafted(
     from permitnav.cli import cmd_golden_drift
     from permitnav.corpus import drift as drift_module
 
+    monkeypatch.setattr("permitnav.cli.db.connect", lambda: contextlib.nullcontext())
     golden = tmp_path / "golden.jsonl"
     golden.write_text(json.dumps({
         "id": "q1", "question": "?", "original_language": "en", "translation_of": None,
@@ -155,6 +158,7 @@ def test_the_faq_entries_are_reported_beside_the_golden_items_and_never_drafted(
     monkeypatch.setenv("RAW_DIR", str(tmp_path))
     faq_file = Path(faq.__file__).with_name("faq.json")
     before = faq_file.read_bytes()
+    dates = [e.reviewed for e in faq.load()]
     monkeypatch.setattr(faq, "drift_items", lambda entries: [item("law/faq")])
 
     def drifted(conn, items, today):
@@ -186,6 +190,7 @@ def test_the_faq_entries_are_reported_beside_the_golden_items_and_never_drafted(
     assert "new:" not in capsys.readouterr().out
     # Reporting never touches the answers or their dates: only a person's edit moves them.
     assert faq_file.read_bytes() == before
+    assert [e.reviewed for e in faq.load()] == dates
 
 
 # --- review fixes ------------------------------------------------------------------------

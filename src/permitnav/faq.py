@@ -34,7 +34,7 @@ HEADING = "Common questions about Swedish work permits"
 DESCRIPTION = (
     "Five common questions about Swedish work permits: the salary requirement, losing or"
     " changing a job, family members and permanent residence. Each answer links the law and"
-    " Migrationsverket's guidance and says when it was last reviewed. Not legal advice."
+    " Migrationsverket's guidance and says when it was last checked against them. Not legal advice."
 )
 ID_PREFIX = "faq:"  # how an entry is named in the drift report, beside the golden items
 
@@ -165,7 +165,7 @@ def body(entries: list[Entry], marked: dict[str, list[Drift]]) -> str:
         if x.id in marked:
             out.append(
                 '<p class="notice-gap faq-due">A source this answer relies on has changed since'
-                f" it was last reviewed on {e(_day(x.reviewed))}. Until it is reviewed again,"
+                f" it was last checked on {e(_day(x.reviewed))}. Until it is checked again,"
                 " read the sources below before relying on it.</p>"
             )
         out += [

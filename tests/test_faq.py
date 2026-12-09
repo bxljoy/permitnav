@@ -91,7 +91,7 @@ def test_the_page_says_what_it_is_and_when_each_answer_was_reviewed() -> None:
     )
     assert marked.count("faq-due") == 1
     section = marked.split('id="losing-a-job"', 1)[1].split("</section>", 1)[0]
-    assert "has changed since it was last reviewed on 9 December 2026" in section
+    assert "has changed since it was last checked on 9 December 2026" in section
 
 
 STOP = (
