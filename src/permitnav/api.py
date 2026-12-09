@@ -34,7 +34,7 @@ from typing import Annotated, Any, Literal, Protocol
 import anyio
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Span
@@ -47,7 +47,7 @@ from pydantic import (
     field_validator,
 )
 
-from permitnav import conversations, tracing
+from permitnav import conversations, faq, tracing
 from permitnav import ledger as ledgers
 from permitnav import quota as quotas
 from permitnav.account import Account, Unfinished, Unsure
@@ -59,6 +59,7 @@ from permitnav.auth.routes import SESSION, Auth, Limiter, _client, add_routes, c
 from permitnav.auth.routes import from_environment as auth_from_environment
 from permitnav.auth.sessions import User
 from permitnav.conversations import Conversations, Stored, Thread
+from permitnav.corpus.drift import Drift
 from permitnav.feedback import (
     MAX_CITED,
     MAX_COMMENT_CHARS,
@@ -462,6 +463,31 @@ class _RequestSpan:
         await self.app(scope, receive, send)
 
 
+# The API's own documentation: for people working on it, not for search results. robots.txt
+# keeps crawlers out, which does not stop an address someone links to from being listed;
+# this header does. The pages still work for anyone who opens them.
+API_DOCS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
+class _DocsNoindex:
+    """Adds `X-Robots-Tag: noindex` to the API documentation's responses."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("path") not in API_DOCS:
+            await self.app(scope, receive, send)
+            return
+
+        async def marked(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [*message.get("headers", []), (b"x-robots-tag", b"noindex")]
+            await send(message)
+
+        await self.app(scope, receive, marked)
+
+
 def _request_span(http: Request) -> Span | None:
     return getattr(http.state, "request_span", None)
 
@@ -498,6 +524,7 @@ def create_app(
     account: Account | None = None,
     ledger: ledgers.Ledger | None = None,
     keeper: Retention | None = None,
+    faq_review: Callable[[list[faq.Entry]], dict[str, list[Drift]]] | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -514,7 +541,10 @@ def create_app(
     the list of deletions kept outside the database (permitnav.ledger); with accounts from
     the environment it is from the environment too (DELETION_LEDGER). `keeper`: removes
     Langfuse's records of what was deleted here (permitnav.retention); likewise from the
-    environment (the Langfuse keys) when accounts are, and on the production site only."""
+    environment (the Langfuse keys) when accounts are, and on the production site only.
+    `faq_review`: which FAQ entries are due for review because a source changed
+    (permitnav.faq.Review); from the accounts' database on the production site, and none
+    (no marks) otherwise."""
     # An empty token is no token, as in the environment: never one that an empty header matches.
     state: dict[str, Any] = {
         "service": service,
@@ -543,6 +573,8 @@ def create_app(
         ledger = ledgers.from_environment(auth.accounts.connect)
     if ours and auth is not None and keeper is None:
         keeper = retention_for_service(auth.accounts.connect)
+    if ours and auth is not None and faq_review is None:
+        faq_review = faq.Review(auth.accounts.connect, today)
     if auth is not None and ledger is not None:
         # Closed until the list has been applied, from the first moment: an app whose
         # start-up never ran (mounted inside another, or under a server that skips it)
@@ -835,6 +867,7 @@ def create_app(
     if auth is not None and account is not None:
         app.state.housekeeping = housekeeping  # what runs every ten minutes, for tests to run
     app.add_middleware(_RequestSpan)
+    app.add_middleware(_DocsNoindex)
     quiet_access_log()
 
     def authorised(http: Request, authorization: Annotated[str | None, Header()] = None) -> bool:
@@ -1547,6 +1580,36 @@ def create_app(
             """The privacy notice and terms: the same page, which shows the notice at this
             address. Open to everyone, signed in or not."""
             return HTMLResponse(site.page(index, "/privacy", origin), headers=fresh)
+
+        entries = faq.load()
+
+        @app.api_route(faq.PATH, methods=["GET", "HEAD"], include_in_schema=False)
+        def faq_page() -> HTMLResponse:
+            """Five common questions, answered by a person against their sources (permitnav.faq):
+            the whole page in the HTML, without the app's script. Open to everyone."""
+            marked = faq_review(entries) if faq_review is not None else {}
+            return HTMLResponse(
+                site.page(index, faq.PATH, origin, faq.body(entries, marked)), headers=fresh
+            )
+
+        # A page's address with a slash at the end goes to the page in one step, by a
+        # relative address. The framework's own redirect names the address it was asked for,
+        # which behind the proxy is http://, and the proxy then sends it on to https://.
+        # Each route is made by a function that takes nothing from the request: a default
+        # parameter would become a query parameter, and `?to=https://…` an open redirect.
+        def redirect_to(target: str) -> Callable[[], RedirectResponse]:
+            def to_page() -> RedirectResponse:
+                return RedirectResponse(target, status_code=308)
+
+            return to_page
+
+        for page_path in ("/privacy", faq.PATH, "/account"):
+            app.add_api_route(
+                page_path + "/",
+                redirect_to(page_path),
+                methods=["GET", "HEAD"],
+                include_in_schema=False,
+            )
 
         @app.api_route("/account", methods=["GET", "HEAD"], include_in_schema=False)
         def account_page() -> HTMLResponse:

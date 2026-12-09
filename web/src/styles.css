@@ -358,6 +358,16 @@ button:disabled { cursor: default; opacity: 0.55; }
 .notice-back { margin: 0; font-size: 0.9rem; }
 .notice-gap { border: 1px dashed var(--line); border-radius: 8px; padding: 0.55rem 0.8rem; color: var(--muted); }
 .notice-link { color: var(--accent); white-space: nowrap; }
+/* The FAQ (/faq): the notice's page, served without the app's script. */
+.faq-index { padding-left: 1.2rem; }
+.faq-entry { border-top: 1px solid var(--line); margin-top: 2rem; }
+.faq-entry h2 { margin-top: 1.4rem; }
+.faq-answer { font-size: 1.05rem; }
+.faq-sources { font-size: 0.95rem; }
+.faq-sources a { overflow-wrap: anywhere; }
+.faq-due { margin: 0.8rem 0; }
+.faq-link { margin: 0.8rem 0 0; }
+.faq-link a { color: var(--accent); }
 /* A person's own account: the notice's page, with things to press. */
 .account section { border-top: 1px solid var(--line); margin-top: 1.6rem; }
 .account-done { color: var(--muted); }

@@ -15,6 +15,7 @@ before the script has run; the script then draws the page over them.
 from __future__ import annotations
 
 import html
+import re
 
 # The front page's words, as the way in says them (web/src/App.tsx: WELCOME_HEADLINE,
 # WELCOME_ABOUT, WELCOME_MORE, the three points and the notice). Kept in step by a test.
@@ -39,6 +40,8 @@ POINTS = (
     ),
 )
 NOTICE = "PermitNav is an AI. It is not legal advice; check with Migrationsverket before you act."
+# The front page's way to the FAQ (permitnav.faq), as the way in says it.
+FAQ_LINK = "Common questions about work permits, answered with their sources"
 
 PRIVACY_TITLE = "Privacy and terms · PermitNav"
 PRIVACY_DESCRIPTION = (
@@ -46,7 +49,7 @@ PRIVACY_DESCRIPTION = (
     " to delete it."
 )
 # Paths offered to search engines, in the sitemap.
-LISTED = ("/", "/privacy")
+LISTED = ("/", "/privacy", "/faq")
 # Pages that are a person's own or a step in signing in: never listed.
 UNLISTED = ("/account", "/auth/email/finish")
 NOINDEX = '<meta name="robots" content="noindex" />'
@@ -62,13 +65,16 @@ def _front() -> str:
         '<p class="wordmark">PermitNav</p>'
         f'<h1>{html.escape(HEADLINE)}</h1><p class="lede">{html.escape(ABOUT)}</p></header>'
         f'<section class="welcome-more"><ul class="points">{points}</ul>'
+        f'<p class="faq-link"><a href="/faq">{html.escape(FAQ_LINK)}</a></p>'
         f'<p class="ai-notice">{html.escape(NOTICE)}</p></section></div></main>'
     )
 
 
-def page(index: str, path: str, origin: str | None) -> str:
+def page(index: str, path: str, origin: str | None, body: str | None = None) -> str:
     """The page as served at `path`. `origin`: the site's public address (https://…), on a
-    site with accounts; None on one without, which asks not to be indexed."""
+    site with accounts; None on one without, which asks not to be indexed. `body`: for the
+    FAQ, its content (permitnav.faq.body): the whole page, served without the app's script,
+    so that what a search engine reads is all there is."""
     head: list[str] = []
     if origin is None or path in UNLISTED:
         head.append(NOINDEX)
@@ -84,6 +90,15 @@ def page(index: str, path: str, origin: str | None) -> str:
         ]
     if path == "/privacy":
         index = _retitle(index, PRIVACY_TITLE, PRIVACY_DESCRIPTION)
+    if path == "/faq":
+        from permitnav import faq
+
+        index = _retitle(index, faq.TITLE, faq.DESCRIPTION)
+        # The app's script would draw the chat over the page: the FAQ is plain HTML, with the
+        # app's stylesheet and nothing else.
+        index = re.sub(r"\s*<script\b[^>]*>.*?</script>", "", index, flags=re.S)
+        index = re.sub(r'\s*<link rel="modulepreload"[^>]*>', "", index)
+        index = index.replace('<div id="root"></div>', f'<div id="root">{body or ""}</div>', 1)
     out = index.replace("</head>", "".join(f"    {tag}\n" for tag in head) + "  </head>", 1)
     if path == "/":
         out = out.replace('<div id="root"></div>', f'<div id="root">{_front()}</div>', 1)
@@ -91,8 +106,6 @@ def page(index: str, path: str, origin: str | None) -> str:
 
 
 def _retitle(index: str, title: str, description: str) -> str:
-    import re
-
     index = re.sub(r"<title>[^<]*</title>", f"<title>{html.escape(title)}</title>", index, count=1)
     for name in ('name="description"', 'property="og:description"'):
         index = re.sub(
@@ -114,10 +127,11 @@ def robots(origin: str | None) -> str:
         return "User-agent: *\nDisallow: /\n"
     lines = ["User-agent: *", "Allow: /"]
     lines += [
-        # Not the account page: it says noindex itself, which a crawler kept out by
-        # robots.txt would never read (and could then list its bare address).
+        # Not the account page nor the API's documentation: they say noindex themselves (a
+        # meta tag, an X-Robots-Tag header), which a crawler kept out by robots.txt would
+        # never read (and could then list their bare addresses).
         f"Disallow: {path}"
-        for path in ("/auth/", "/docs", "/redoc", "/openapi.json")
+        for path in ("/auth/",)
     ]
     lines += ["", f"Sitemap: {origin}/sitemap.xml", ""]
     return "\n".join(lines)

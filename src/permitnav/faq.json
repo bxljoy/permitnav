@@ -1,0 +1,128 @@
+{
+  "about": "The public FAQ page (/faq): five questions, each answered by a person against the sources it links and dated by that review. Nothing here is generated: an answer changes only by an edit to this file. The nightly drift check compares each `unit` below with its wording on the `reviewed` date, and an entry whose source changed is marked on the page as due for review. See docs/DESIGN.md, \"A public FAQ\".",
+  "entries": [
+    {
+      "id": "salary-requirement",
+      "question": "What salary do I need for a Swedish work permit?",
+      "answer": "For most employees, at least 90 percent of Sweden's median salary: Migrationsverket currently puts this at SEK 34,470 a month before tax. The pay must also be at least what Swedish collective agreements or practice in your occupation give, which can be more.",
+      "details": [
+        "The median that counts is the one Statistics Sweden (SCB) had most recently published on the day your application reached Migrationsverket. SCB publishes a new median each June, so the amount changes once a year.",
+        "The 90 percent rule has applied since 1 June 2026. Before that, the requirement was 80 percent of the median.",
+        "Extensions: if your current permit was granted before 1 June 2026, the 80 percent rule still applied to an extension registered with Migrationsverket by 1 December 2026. An extension registered from 2 December 2026 must meet the 90 percent rule. Appeals against decisions made before 1 June 2026 are also judged by the old rule.",
+        "Exceptions: the salary must instead be at least 75 percent of the median for the occupations listed in the Aliens Ordinance (for example some IT technicians, assistant nurses and welders), and for some groups the Ordinance names, for example people switching from a study permit after completing at least two semesters of higher education in Sweden (for two years). When you extend, check that your occupation is still on the list.",
+        "Other conditions apply as well: a signed employment contract, insurance from your employer, and, if your stay will be one year or less, comprehensive health insurance that you have or have applied for.",
+        "EU Blue Cards, ICT permits and seasonal work have rules of their own; this answer is about the ordinary work permit for employees."
+      ],
+      "sources": [
+        {"label": "Aliens Act (utlänningslagen 2005:716), chapter 6 section 2", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K6P2", "unit": "sfs:2005:716/6kap/2§"},
+        {"label": "Transitional provisions of SFS 2026:295, points 2 and 3 (in the Aliens Act's list of transitional provisions, under 2026:295)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#overgang", "unit": "sfs:2026:295/övergång/2"},
+        {"label": "Transitional provisions of SFS 2026:605, point 2: the 80 percent rule for those extensions (in the Aliens Ordinance's list, under 2026:605)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#overgang", "unit": "sfs:2026:605/övergång/2"},
+        {"label": "Aliens Ordinance (utlänningsförordningen 2006:97), chapter 5 section 8 a: which median counts", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K5P8a", "unit": "sfs:2006:97/5kap/8a§"},
+        {"label": "Aliens Ordinance, chapter 5 section 6: occupations at 75 percent", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K5P6", "unit": "sfs:2006:97/5kap/6§"},
+        {"label": "Aliens Ordinance, chapter 5 section 6 b: groups at 75 percent", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K5P6b", "unit": "sfs:2006:97/5kap/6b§"},
+        {"label": "Migrationsverket: Requirements to get a work permit", "url": "https://www.migrationsverket.se/en/you-want-to-apply/work/employee-or-self-employed/employees.html#h-Requirementstogetaworkpermit", "unit": "web:en/you-want-to-apply/work/employee-or-self-employed/employees#requirementstogetaworkpermit"},
+        {"label": "Migrationsverket: Extending a work permit granted before 1 June 2026", "url": "https://www.migrationsverket.se/en/you-want-to-extend/work/employee-or-self-employed/employees.html#h-Youweregrantedyourcurrentpermitbefore1June2026", "unit": "web:en/you-want-to-extend/work/employee-or-self-employed/employees#youweregrantedyourcurrentpermitbefore1june2026"}
+      ],
+      "golden": ["work-salary-001-en", "kind-salary-plain-966-en"],
+      "reviewed": "2026-12-09"
+    },
+    {
+      "id": "losing-a-job",
+      "question": "I have lost my job. What happens to my work permit?",
+      "answer": "You usually have three months to find a new job. Migrationsverket may revoke the permit when the employment ends, but not if, within three months of the day it ended (usually your last working day), you get a new job that your permit covers, or you apply in that time for a permit for a new job and are later granted it. The three months only run while your permit is still valid.",
+      "details": [
+        "The permit is not withdrawn automatically: the law says it may be revoked, and Migrationsverket decides.",
+        "The three months do not protect you if your pay or other conditions fell below the permit's requirements before the job ended. Then the permit must be revoked, unless the shortfall was minor or revoking would be unreasonable.",
+        "Whether a new job needs a new application depends on how your permit is limited, which your decision and residence permit card show. A permit limited to one employer and occupation needs a new application for any new employer. A permit limited to an occupation needs one only if the new job is in another occupation.",
+        "If you apply for a new permit after your job has ended and before your current permit expires, you do not need a work permit while Migrationsverket decides. The new job must still meet the requirements of a work permit, and the employer must have advertised it in the EU/EEA and Switzerland before you start.",
+        "If, before the job ended, Migrationsverket had told you it was investigating whether to revoke your permit because its conditions were not being met, the time is four months instead of three.",
+        "If you do not find a new job in time, or your permit expires first, and you have no other right to stay, you must leave Sweden.",
+        "This is the rule for the ordinary work permit for employees. EU Blue Card holders must report changes in their employment and have rules of their own."
+      ],
+      "sources": [
+        {"label": "Aliens Act, chapter 7 section 3 (revoking a permit when the job ends)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K7P3", "unit": "sfs:2005:716/7kap/3§"},
+        {"label": "Aliens Act, chapter 7 section 7 e (conditions not met; four months during an investigation)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K7P7e", "unit": "sfs:2005:716/7kap/7e§"},
+        {"label": "Aliens Ordinance, chapter 5 section 3 (working while a new application is decided)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K5P3", "unit": "sfs:2006:97/5kap/3§"},
+        {"label": "Migrationsverket: If you are going to stop working", "url": "https://www.migrationsverket.se/en/you-have-a-permit-in-sweden/work/if-you-change-employer-or-profession-or-stop-working.html#h-Ifyouaregoingtostopworking", "unit": "web:en/you-have-a-permit-in-sweden/work/if-you-change-employer-or-profession-or-stop-working#ifyouaregoingtostopworking"}
+      ],
+      "golden": ["work-job-loss-three-months-201-en", "multi-job-ends-903-en"],
+      "reviewed": "2026-12-09"
+    },
+    {
+      "id": "changing-employer",
+      "question": "Can I change employer while I have a Swedish work permit?",
+      "answer": "Yes, but in most cases you must apply for a new work permit. A first work permit is tied to the employer and occupation in its decision, so a new employer, a new occupation or completely new duties need a new application, which you should make before your current permit expires.",
+      "details": [
+        "After two years in total with work permits, a new permit is tied to the occupation only. With such a permit, a new employer in the same occupation does not need a new application. Your decision and residence permit card show how your permit is limited.",
+        "Working while you wait: Migrationsverket's guidance says you can start for the new employer once you have applied, if you applied before your current permit expires. The Aliens Ordinance gives this right in two cases: your previous job has ended and you apply for a new permit while your current one is valid; or you have had your work permit for at least six months and apply, while it is valid, to extend it. What Migrationsverket calls a new application is, in law, an extension of your work permit with a new employment, so while you still have your old job it is the second case that fits. The Ordinance does not mention someone who is still employed and has had the permit for less than six months. If that is you, ask Migrationsverket before you start the new job.",
+        "A change of your employer's company registration number counts as a change of employer.",
+        "The new job is checked against today's requirements, including the salary requirement (90 percent of the median since 1 June 2026, or 75 percent for exempt occupations), using the median that applied when you applied.",
+        "The new employer must have advertised the job in Sweden and in the EU/EEA and Switzerland before you start.",
+        "An extension must be refused if the permit's conditions stopped being met while you had it for a reason other than the job ending, for example pay below the requirement, unless the shortfall was minor or refusing would be unreasonable.",
+        "Between jobs, the three-month rule in the previous answer applies."
+      ],
+      "sources": [
+        {"label": "Aliens Act, chapter 6 section 2 a (a permit tied to employer and occupation, then to occupation)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K6P2a", "unit": "sfs:2005:716/6kap/2a§"},
+        {"label": "Aliens Act, chapter 6 section 4 a (extending a permit, and a new job)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K6P4a", "unit": "sfs:2005:716/6kap/4a§"},
+        {"label": "Aliens Act, chapter 6 section 2 (the requirements a job must meet)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K6P2", "unit": "sfs:2005:716/6kap/2§"},
+        {"label": "Aliens Ordinance, chapter 5 section 3 (working while an application is decided)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K5P3", "unit": "sfs:2006:97/5kap/3§"},
+        {"label": "Migrationsverket: If you are going to change employer or profession", "url": "https://www.migrationsverket.se/en/you-have-a-permit-in-sweden/work/if-you-change-employer-or-profession-or-stop-working.html#h-Ifyouaregoingtochangeemployerorprofession", "unit": "web:en/you-have-a-permit-in-sweden/work/if-you-change-employer-or-profession-or-stop-working#ifyouaregoingtochangeemployerorprofession"},
+        {"label": "Migrationsverket: If you have a work permit and are going to change profession or employer", "url": "https://www.migrationsverket.se/en/you-want-to-apply/work/employee-or-self-employed/employees.html#h-Ifyouhaveaworkpermitandaregoingtochangeprofessionoremployer", "unit": "web:en/you-want-to-apply/work/employee-or-self-employed/employees#ifyouhaveaworkpermitandaregoingtochangeprofessionoremployer"}
+      ],
+      "golden": ["work-new-or-extension-202-en"],
+      "reviewed": "2026-12-09"
+    },
+    {
+      "id": "family-members",
+      "question": "Can my family join me in Sweden on my work permit, and can they work?",
+      "answer": "Usually yes. Your spouse, registered partner or cohabiting partner, and your or your partner's children under 21, can get residence permits to live with you, for the same period as your permit. Adults, and children who turn 16 during the year, may work. You must be able to support yourself and them.",
+      "details": [
+        "The maintenance requirement: after your housing costs, your income after tax must leave at least the amounts Migrationsverket sets. Its current figures are SEK 10,314 a month for a cohabiting couple and SEK 3,336 to 5,339 for each child depending on age, reduced by child allowance.",
+        "Unemployment benefit, grants and subsidised employment do not count as income. What else counts differs between a first application and an extension; Migrationsverket's pages list both.",
+        "The requirement can be waived in whole or in part if there are special reasons.",
+        "Since 1 October 2026 the maintenance requirement also applies when your family members extend their permits; before then it did not apply to extensions.",
+        "Since 1 October 2026 each family member's conduct is also assessed, and a child's permit needs the consent of any other parent who has custody of the child.",
+        "A child aged 21 or over can be granted a permit if they depend on you or your partner for their support.",
+        "Your family can apply together with you or later. A family member applying for the first time must apply from outside Sweden, or the application may be rejected. A permit is never valid for longer than the family member's passport.",
+        "This is the rule for families of employees with an ordinary work permit. EU Blue Card, ICT, research and self-employment permits have rules of their own."
+      ],
+      "sources": [
+        {"label": "Aliens Ordinance, chapter 4 section 4 a (family of a work permit holder)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K4P4a", "unit": "sfs:2006:97/4kap/4a§"},
+        {"label": "Aliens Act, chapter 5 section 17 (conduct, and a parent's consent for a child)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K5P17", "unit": "sfs:2005:716/5kap/17§"},
+        {"label": "Aliens Act, chapter 6 section 3 (a work permit for someone with a residence permit)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K6P3", "unit": "sfs:2005:716/6kap/3§"},
+        {"label": "Migrationsverket: If your family wants to move to Sweden with you", "url": "https://www.migrationsverket.se/en/you-want-to-apply/work/employee-or-self-employed/employees.html#h-IfyourfamilywantstomovetoSwedenwithyou", "unit": "web:en/you-want-to-apply/work/employee-or-self-employed/employees#ifyourfamilywantstomovetoswedenwithyou"},
+        {"label": "Migrationsverket: Family who apply afterwards, requirements", "url": "https://www.migrationsverket.se/en/you-want-to-apply/work/employee-or-self-employed/family-of-an-employee-or-self-employed-person-who-apply-afterwards.html#h-Requirementstogetaresidencepermit", "unit": "web:en/you-want-to-apply/work/employee-or-self-employed/family-of-an-employee-or-self-employed-person-who-apply-afterwards#requirementstogetaresidencepermit"},
+        {"label": "Migrationsverket: Applying from inside Sweden", "url": "https://www.migrationsverket.se/en/you-want-to-apply/work/employee-or-self-employed/family-of-an-employee-or-self-employed-person-who-apply-afterwards.html#h-CanIgetaresidencepermitifIaminSwedenrightnow", "unit": "web:en/you-want-to-apply/work/employee-or-self-employed/family-of-an-employee-or-self-employed-person-who-apply-afterwards#canigetaresidencepermitifiaminswedenrightnow"},
+        {"label": "Migrationsverket: Can family members work?", "url": "https://www.migrationsverket.se/en/you-want-to-apply/work/employee-or-self-employed/family-of-an-employee-or-self-employed-person-who-apply-afterwards.html#h-CanIworkinSwedenifIamgrantedaresidencepermit", "unit": "web:en/you-want-to-apply/work/employee-or-self-employed/family-of-an-employee-or-self-employed-person-who-apply-afterwards#caniworkinswedenifiamgrantedaresidencepermit"}
+      ],
+      "golden": ["family-spouse-004-en", "sit-family-permit-length-952-en"],
+      "reviewed": "2026-12-09"
+    },
+    {
+      "id": "permanent-residence",
+      "question": "When can I get permanent residence after working in Sweden?",
+      "answer": "You can apply when you have had a residence permit for work for a total of four years during the last seven. You may then be granted permanent residence if you can support yourself and Migrationsverket has no doubt about your expected conduct. Most people apply together with an application to extend their work permit, before it expires.",
+      "details": [
+        "Time with a permit for work counts, as does time with a Swedish EU Blue Card, ICT permit or seasonal work permit, or a permit for research or doctoral studies. Migrationsverket also expects you to have met the conditions of those permits and to have worked in Sweden.",
+        "For decisions made from 12 July 2026, time with a work permit granted after an asylum application was refused does not count towards the four years, including time before that date.",
+        "Apply before your current permit expires. Only then may you keep working while you wait for the decision, and Migrationsverket notes that without that right you will not meet the maintenance requirement.",
+        "Supporting yourself means income from employment or your own business that is expected to last. After your housing costs, at least SEK 6,243 a month must be left for a single adult (Migrationsverket's current figure). Unemployment benefit, a family member's income and income from capital do not count.",
+        "The maintenance requirement does not apply to children or to people entitled to certain Swedish pensions, and can be waived for other special reasons.",
+        "Conduct: crimes, suspected crimes and other failures to follow the rules are weighed, not only serious crimes. This requirement does not apply to children under 15.",
+        "If you do not meet the requirements, you can still be granted an extended work permit if you meet its requirements.",
+        "Family members who have had a residence permit for at least three years can apply at the same time as you. Migrationsverket decides on your application first; those aged 18 or over must also support themselves and meet the conduct requirement. Some other permits have shorter routes, for example three years with an EU Blue Card."
+      ],
+      "sources": [
+        {"label": "Aliens Act, chapter 5 section 5 (four years in seven)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K5P5", "unit": "sfs:2005:716/5kap/5§"},
+        {"label": "Aliens Act, chapter 5 section 7 (support and conduct)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K5P7", "unit": "sfs:2005:716/5kap/7§"},
+        {"label": "Aliens Act, chapter 5 section 8 (exceptions)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningslag-2005716_sfs-2005-716/#K5P8", "unit": "sfs:2005:716/5kap/8§"},
+        {"label": "Aliens Ordinance, chapter 5 section 3 a (working while you wait)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/utlanningsforordning-200697_sfs-2006-97/#K5P3a", "unit": "sfs:2006:97/5kap/3a§"},
+        {"label": "Migrationsverket: Apply for a permanent residence permit", "url": "https://www.migrationsverket.se/en/you-want-to-apply/permanent-residence-permit.html", "unit": "web:en/you-want-to-apply/permanent-residence-permit#intro"},
+        {"label": "Migrationsverket: Requirements to get a permanent residence permit (under \"You were granted your current permit after 1 June 2026\")", "url": "https://www.migrationsverket.se/en/you-want-to-extend/work/employee-or-self-employed/employees.html#h-Youweregrantedyourcurrentpermitafter1June2026", "unit": "web:en/you-want-to-extend/work/employee-or-self-employed/employees#youweregrantedyourcurrentpermitafter1june2026"},
+        {"label": "Migrationsverket: If anyone in your family also wants to apply for permanent residence", "url": "https://www.migrationsverket.se/en/you-want-to-extend/work/employee-or-self-employed/employees.html#h-Ifanyoneinyourfamilyalsowantstoapplyforapermanentresidencepermit", "unit": "web:en/you-want-to-extend/work/employee-or-self-employed/employees#ifanyoneinyourfamilyalsowantstoapplyforapermanentresidencepermit"}
+      ],
+      "golden": ["put-work-003-en", "put-conduct-006-en"],
+      "reviewed": "2026-12-09"
+    }
+  ]
+}

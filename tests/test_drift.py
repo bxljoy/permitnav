@@ -3,7 +3,9 @@ date need a person's review; a fresh copy dated today is drafted for it."""
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -100,6 +102,7 @@ def test_the_command_reports_a_drifted_item_as_new_only_once(
     from permitnav.cli import cmd_golden_drift
     from permitnav.corpus import drift as drift_module
 
+    monkeypatch.setattr("permitnav.cli.db.connect", lambda: contextlib.nullcontext())
     golden = tmp_path / "golden.jsonl"
     golden.write_text(json.dumps({
         "id": "q1", "question": "?", "original_language": "en", "translation_of": None,
@@ -113,7 +116,7 @@ def test_the_command_reports_a_drifted_item_as_new_only_once(
         drift_module, "golden_drift",
         lambda conn, items, today: [drift_module.Drift("q1", "law/new", "newer wording", "x")],
     )  # fmt: skip
-    args = argparse.Namespace(file=[str(golden)], today=None, draft=None, save=False)
+    args = argparse.Namespace(file=[str(golden)], today=None, draft=None, save=False, no_faq=True)
     cmd_golden_drift(args)
     assert "(new: q1)" in capsys.readouterr().out
     cmd_golden_drift(args)  # not saved yet (the alert may not have gone out): still new
@@ -131,6 +134,63 @@ def test_the_command_reports_a_drifted_item_as_new_only_once(
     capsys.readouterr()
     cmd_golden_drift(args)
     assert "new:" not in capsys.readouterr().out
+
+
+def test_the_faq_entries_are_reported_beside_the_golden_items_and_never_drafted(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The nightly run reports an FAQ answer whose source changed as `faq:<id>`, through the
+    same alert; the drafts of fresh golden copies never include one (a person rewrites it)."""
+    import argparse
+    import json
+
+    from permitnav import faq
+    from permitnav.cli import cmd_golden_drift
+    from permitnav.corpus import drift as drift_module
+
+    monkeypatch.setattr("permitnav.cli.db.connect", lambda: contextlib.nullcontext())
+    golden = tmp_path / "golden.jsonl"
+    golden.write_text(json.dumps({
+        "id": "q1", "question": "?", "original_language": "en", "translation_of": None,
+        "type": "time-dependent", "as_of": "2026-11-20", "expected": [["law/new"]],
+        "reference_answer": "r", "review": "checked", "authority": "law",
+    }) + "\n", encoding="utf-8")  # fmt: skip
+    monkeypatch.setenv("RAW_DIR", str(tmp_path))
+    faq_file = Path(faq.__file__).with_name("faq.json")
+    before = faq_file.read_bytes()
+    dates = [e.reviewed for e in faq.load()]
+    monkeypatch.setattr(faq, "drift_items", lambda entries: [item("law/faq")])
+
+    def drifted(conn, items, today):
+        return [
+            drift_module.Drift("faq:q-faq" if i.id == "q-faq" else i.id, "u", "page changed", "")
+            for i in items
+        ]
+
+    monkeypatch.setattr(drift_module, "golden_drift", drifted)
+    draft = tmp_path / "draft.jsonl"
+    args = argparse.Namespace(
+        file=[str(golden)], today=None, draft=str(draft), save=False, no_faq=False
+    )
+    cmd_golden_drift(args)
+    out = capsys.readouterr().out
+    assert "2 items need review (new: faq:q-faq, q1)" in out
+    assert [json.loads(line)["id"] for line in draft.read_text().splitlines()][0].startswith("q1-")
+    assert len(draft.read_text().splitlines()) == 1
+    cmd_golden_drift(argparse.Namespace(**{**vars(args), "no_faq": True, "draft": None}))
+    assert "1 items need review (new: q1)" in capsys.readouterr().out
+    # A run without the FAQ keeps its own record: it does not forget that faq:q-faq was
+    # reported, so the nightly run does not alert on it again.
+    cmd_golden_drift(argparse.Namespace(**{**vars(args), "draft": None, "save": True}))
+    cmd_golden_drift(
+        argparse.Namespace(**{**vars(args), "no_faq": True, "draft": None, "save": True})
+    )
+    capsys.readouterr()
+    cmd_golden_drift(argparse.Namespace(**{**vars(args), "draft": None}))
+    assert "new:" not in capsys.readouterr().out
+    # Reporting never touches the answers or their dates: only a person's edit moves them.
+    assert faq_file.read_bytes() == before
+    assert [e.reviewed for e in faq.load()] == dates
 
 
 # --- review fixes ------------------------------------------------------------------------

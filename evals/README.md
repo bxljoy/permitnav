@@ -121,6 +121,12 @@ Check each copy's expected units and reference answer against today's sources, s
 it tests its own date, and with its copy (`<id>-YYYYMMDD`) beside it, it is no longer followed
 for drift. `--today YYYY-MM-DD` shows what would drift on a later date.
 
+The same run checks the public FAQ's five answers (`src/permitnav/faq.json`), reported as
+`faq:<id>` beside the golden items and alerted the same way; `--no-faq` leaves them out. An FAQ
+answer is never drafted: a person checks it against its sources, rewrites it in `faq.json` and
+moves its `reviewed` date. Until then the page marks it as due for review. An unchanged source
+does not make an answer right; it only means nothing the answer relies on has moved.
+
 One kind is settled differently. `corrected` means the same wording was read again (a parser
 correction); the old reading is withdrawn, so the item already runs against the corrected text
 and a copy would be a duplicate. After checking the item against the corrected reading, set its
