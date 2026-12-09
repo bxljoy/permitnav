@@ -83,8 +83,9 @@ def sources(url: str) -> list[Source]:
         # short transitional points made the export test fail now and then (2026-12-09).
         "SELECT v.unit_id, v.id, u.heading, v.text, u.url, u.authority FROM unit_version v"
         " JOIN unit u ON u.id = v.unit_id WHERE length(v.text) >= 200"
-        " ORDER BY v.unit_id, v.id LIMIT 2",
+        ' ORDER BY v.unit_id COLLATE "C", v.id LIMIT 2',
     )
+    assert len(found) == 2, "the test corpus needs two sections of at least 200 characters"
     (unit, version, heading, text, url, law), (unit2, version2, heading2, text2, *_) = found
     return [
         Source("S1", unit, version, "retrieved", law, heading, url, text, "applies from A"),

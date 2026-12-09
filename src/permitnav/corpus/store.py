@@ -297,7 +297,9 @@ def _ingest(
             stored_by_unit.setdefault(stored.unit_id, []).append(stored)
 
         seen_on = raw.fetched_at.date()
-        for unit_id in parsed_by_unit.keys() | stored_by_unit.keys():
+        # In a fixed order, so the same reading always gets its version ids in the same order
+        # (a set's order follows the hash seed, and changed from run to run).
+        for unit_id in sorted(parsed_by_unit.keys() | stored_by_unit.keys()):
             _apply_unit(
                 conn,
                 parsed_by_unit.get(unit_id, []),
