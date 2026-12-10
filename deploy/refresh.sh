@@ -100,13 +100,16 @@ summary=$({ grep '^REFRESH SUMMARY:' "$log" || true; } | tail -1 | sed 's/^REFRE
 changed=$({ grep '^  changed: ' "$log" || true; } | sed 's/^  changed: //' | head -20 | paste -sd, -)
 # After an explicit ERROR report the script exits 0: the service's OnFailure unit then
 # reports only kills and crashes, not a second time for a failure already reported.
+# A failed step does not stop the checks below: they read the corpus as it now is, and a
+# source that could not be fetched (the register, 2026-12-10) must not leave the night
+# without its retrieval check and drift report.
 if [ "$refresh" -ne 0 ]; then
-  report ERROR "refresh: a step failed (${summary:-no summary}); journalctl -u permitnav-refresh has the log"
+  report ERROR "refresh: a step failed (${summary:-no summary}); journalctl -u permitnav-refresh has the log; the checks below still ran"
   tail -40 "$log"
   reported=1
-  exit 0
+else
+  report INFO "refresh: ${summary:-no summary}${changed:+; units: $changed}"
 fi
-report INFO "refresh: ${summary:-no summary}${changed:+; units: $changed}"
 
 # Retrieval on the live corpus: a source change can break it without any code change.
 set +e

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -19,6 +20,10 @@ from permitnav.corpus.chunking import STRATEGIES
 from permitnav.retrieval.retriever import MODES, RetrievalConfig
 
 # Statutes in scope for the first version (D1).
+# A register page that could not be fetched is tried once more after this wait: the register
+# (rkrattsbaser.gov.se) sometimes does not answer for a while (2026-12-10).
+SFSR_RETRY_SECONDS = 300
+
 STATUTES = {
     "2005:716": "Utlänningslag",
     "2006:97": "Utlänningsförordning",
@@ -368,13 +373,21 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if args.source in ("sfsr", "all"):
         from permitnav.sources.sfsr import fetch_feed, fetch_register
 
-        for sfs in args.sfs or STATUTES:
-            try:
-                register = fetch_register(http, _raw_dir(), sfs)
-                print(f"sfsr {sfs}: {len(register.content):,} bytes -> {register.storage_path}")
-            except (RuntimeError, OSError) as error:
-                failed.append(f"sfsr {sfs}")
-                print(f"sfsr {sfs}: failed: {error}")
+        pending = list(args.sfs or STATUTES)
+        for attempt in (1, 2):
+            if attempt == 2 and pending:
+                print(f"sfsr: trying {', '.join(pending)} again in {SFSR_RETRY_SECONDS}s")
+                time.sleep(SFSR_RETRY_SECONDS)
+            still: list[str] = []
+            for sfs in pending:
+                try:
+                    register = fetch_register(http, _raw_dir(), sfs)
+                    print(f"sfsr {sfs}: {len(register.content):,} bytes -> {register.storage_path}")
+                except (RuntimeError, OSError) as error:
+                    still.append(sfs)
+                    print(f"sfsr {sfs}: failed: {error}")
+            pending = still
+        failed += [f"sfsr {sfs}" for sfs in pending]
         try:
             feed = fetch_feed(http, _raw_dir())
             print(f"sfs feed: {len(feed.content):,} bytes -> {feed.storage_path}")

@@ -3106,3 +3106,13 @@ Not noise: with wording 1 the judge calls "From 1 June 2026, Migrationsverket al
 - *"Last legally reviewed" may read as a lawyer's review* (nit): left to the maintainer, who changed it to "Last checked against official sources" on 9 December.
 
 **Checked.** Tests, the rendered page at desktop and phone width and in dark mode, and every source link and its anchor (all 30 resolve).
+
+### A source that does not answer does not skip the night's checks (2026-12-10)
+
+**What happened.** The register of statutes (rkrattsbaser.gov.se), which dates the amendments, did not answer at 02:40 or that morning; both pages timed out. The refresh reported the failure, as it should, and then stopped: the retrieval check on the live corpus and the drift report (the golden items and, since the day before, the FAQ) did not run. They were run by hand that morning: two golden items needed review, no FAQ entry did.
+
+**What changed.**
+- `deploy/refresh.sh`: a failed step is still reported as an ERROR (the "refresh failed" alert), and the checks then run on the corpus as it now is. A source that could not be fetched leaves its last reading in place, so the checks are as meaningful as on any other night.
+- `permitnav fetch`: a register page that could not be fetched is tried once more after five minutes (`SFSR_RETRY_SECONDS`), once for all that failed. A short outage then costs nothing; a long one is still reported.
+
+**Not changed.** A register that is down stays an ERROR, not a warning: while it is down, the dates of new amendments are not checked, and that should be seen.
