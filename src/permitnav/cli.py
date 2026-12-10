@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -17,6 +18,11 @@ from permitnav import db
 from permitnav.answering.answerer import AnswerConfig
 from permitnav.corpus.chunking import STRATEGIES
 from permitnav.retrieval.retriever import MODES, RetrievalConfig
+
+# A register page that did not answer (a timeout, a network error) is tried once more after
+# this wait: the register (rkrattsbaser.gov.se) sometimes does not answer for a while
+# (2026-12-10). A page that answered wrongly (404, another layout) is not tried again.
+SFSR_RETRY_SECONDS = 300
 
 # Statutes in scope for the first version (D1).
 STATUTES = {
@@ -368,13 +374,24 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if args.source in ("sfsr", "all"):
         from permitnav.sources.sfsr import fetch_feed, fetch_register
 
-        for sfs in args.sfs or STATUTES:
-            try:
-                register = fetch_register(http, _raw_dir(), sfs)
-                print(f"sfsr {sfs}: {len(register.content):,} bytes -> {register.storage_path}")
-            except (RuntimeError, OSError) as error:
-                failed.append(f"sfsr {sfs}")
-                print(f"sfsr {sfs}: failed: {error}")
+        pending = list(args.sfs or STATUTES)
+        for attempt in (1, 2):
+            if attempt == 2 and pending:
+                print(f"sfsr: trying {', '.join(pending)} again in {SFSR_RETRY_SECONDS}s")
+                time.sleep(SFSR_RETRY_SECONDS)
+            still: list[str] = []
+            for sfs in pending:
+                try:
+                    register = fetch_register(http, _raw_dir(), sfs)
+                    print(f"sfsr {sfs}: {len(register.content):,} bytes -> {register.storage_path}")
+                except OSError as error:  # no answer: worth another try
+                    still.append(sfs)
+                    print(f"sfsr {sfs}: failed: {error}")
+                except RuntimeError as error:  # a wrong answer: the same again in five minutes
+                    failed.append(f"sfsr {sfs}")
+                    print(f"sfsr {sfs}: failed: {error}")
+            pending = still
+        failed += [f"sfsr {sfs}" for sfs in pending]
         try:
             feed = fetch_feed(http, _raw_dir())
             print(f"sfs feed: {len(feed.content):,} bytes -> {feed.storage_path}")

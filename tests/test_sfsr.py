@@ -233,3 +233,55 @@ def test_a_broken_feed_does_not_stop_the_dating_and_dates_are_logged_now(
     assert undated(conn, "2026:1142") == 0  # …and the dating still ran
     row = conn.execute("SELECT min(observed_at) FROM change_log WHERE kind = 'dates'").fetchone()
     assert row is not None and row[0] >= started  # counted by this run's refresh summary
+
+
+# --- a register that does not answer at first ------------------------------------------------
+
+
+def _fetch_registers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: list[bool | Exception]
+):
+    """Runs `permitnav fetch --source sfsr` for one statute; the register answers (True) or
+    times out (False) in turn. Returns the exit status and the attempts made."""
+    import argparse
+    from types import SimpleNamespace
+
+    from permitnav import cli
+    from permitnav.sources import sfsr
+
+    attempts: list[str] = []
+    fetched = SimpleNamespace(content=b"page", storage_path="p")
+
+    def register(http, raw_dir, sfs):
+        attempts.append(sfs)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if not answer:
+            raise OSError("<urlopen error timed out>")
+        return fetched
+
+    monkeypatch.setenv("RAW_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "SFSR_RETRY_SECONDS", 0)
+    monkeypatch.setattr(sfsr, "fetch_register", register)
+    monkeypatch.setattr(sfsr, "fetch_feed", lambda http, raw_dir: fetched)
+    monkeypatch.setattr(cli, "_fetch_history_acts", lambda http, statutes: [])
+    status = cli.cmd_fetch(argparse.Namespace(source="sfsr", sfs=["2005:716"]))
+    return status, attempts
+
+
+def test_a_register_that_times_out_once_is_tried_again(monkeypatch, tmp_path, capsys) -> None:
+    status, attempts = _fetch_registers(monkeypatch, tmp_path, [False, True])
+    assert status == 0 and attempts == ["2005:716", "2005:716"]
+    assert "trying 2005:716 again" in capsys.readouterr().out
+
+
+def test_a_register_that_never_answers_fails_after_one_more_try(monkeypatch, tmp_path) -> None:
+    status, attempts = _fetch_registers(monkeypatch, tmp_path, [False, False])
+    assert status == 1 and attempts == ["2005:716", "2005:716"]
+
+
+def test_a_register_that_answers_wrongly_is_not_tried_again(monkeypatch, tmp_path) -> None:
+    wrong = RuntimeError("HTTP 404, not a register page")
+    status, attempts = _fetch_registers(monkeypatch, tmp_path, [wrong])
+    assert status == 1 and attempts == ["2005:716"]
