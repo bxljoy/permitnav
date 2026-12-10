@@ -103,10 +103,16 @@ changed=$({ grep '^  changed: ' "$log" || true; } | sed 's/^  changed: //' | hea
 # A failed step does not stop the checks below: they read the corpus as it now is, and a
 # source that could not be fetched (the register, 2026-12-10) must not leave the night
 # without its retrieval check and drift report.
+# A failed fetch leaves the last reading in place; a failed ingest or index leaves the corpus
+# partly updated, which the retrieval check's result then says.
+partly=""
+if [[ "$summary" =~ failed:.*(ingest|index) ]]; then
+  partly=" (on a partly updated corpus: ingest or index failed)"
+fi
 if [ "$refresh" -ne 0 ]; then
-  report ERROR "refresh: a step failed (${summary:-no summary}); journalctl -u permitnav-refresh has the log; the checks below still ran"
+  # Not marked as reported: an unexpected stop in the checks below is still reported as one.
+  report ERROR "refresh: a step failed (${summary:-no summary}); journalctl -u permitnav-refresh has the log; the checks below still run"
   tail -40 "$log"
-  reported=1
 else
   report INFO "refresh: ${summary:-no summary}${changed:+; units: $changed}"
 fi
@@ -119,9 +125,9 @@ eval_status=$?
 set -e
 result=$({ grep -E '^(gate passed|RETRIEVAL REGRESSION|GOLDEN-SET ERROR)' "$log" || true; } | head -3 | paste -sd';' -)
 case "$eval_status" in
-  0) report INFO "refresh eval: ${result:-passed}" ;;
-  2) report ERROR "refresh eval: a golden item's expected source is gone from the corpus (drift): $result" ;;
-  3) report ERROR "refresh eval: retrieval fell below the gate on the live corpus: $result" ;;
+  0) report INFO "refresh eval: ${result:-passed}$partly" ;;
+  2) report ERROR "refresh eval: a golden item's expected source is gone from the corpus (drift): $result$partly" ;;
+  3) report ERROR "refresh eval: retrieval fell below the gate on the live corpus: $result$partly" ;;
   *) report ERROR "refresh eval failed to run (exit $eval_status)"; tail -20 "$log" ;;
 esac
 

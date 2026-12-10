@@ -238,7 +238,9 @@ def test_a_broken_feed_does_not_stop_the_dating_and_dates_are_logged_now(
 # --- a register that does not answer at first ------------------------------------------------
 
 
-def _fetch_registers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: list[bool]):
+def _fetch_registers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: list[bool | Exception]
+):
     """Runs `permitnav fetch --source sfsr` for one statute; the register answers (True) or
     times out (False) in turn. Returns the exit status and the attempts made."""
     import argparse
@@ -252,7 +254,10 @@ def _fetch_registers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: l
 
     def register(http, raw_dir, sfs):
         attempts.append(sfs)
-        if not answers.pop(0):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if not answer:
             raise OSError("<urlopen error timed out>")
         return fetched
 
@@ -274,3 +279,9 @@ def test_a_register_that_times_out_once_is_tried_again(monkeypatch, tmp_path, ca
 def test_a_register_that_never_answers_fails_after_one_more_try(monkeypatch, tmp_path) -> None:
     status, attempts = _fetch_registers(monkeypatch, tmp_path, [False, False])
     assert status == 1 and attempts == ["2005:716", "2005:716"]
+
+
+def test_a_register_that_answers_wrongly_is_not_tried_again(monkeypatch, tmp_path) -> None:
+    wrong = RuntimeError("HTTP 404, not a register page")
+    status, attempts = _fetch_registers(monkeypatch, tmp_path, [wrong])
+    assert status == 1 and attempts == ["2005:716"]

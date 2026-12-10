@@ -19,11 +19,12 @@ from permitnav.answering.answerer import AnswerConfig
 from permitnav.corpus.chunking import STRATEGIES
 from permitnav.retrieval.retriever import MODES, RetrievalConfig
 
-# Statutes in scope for the first version (D1).
-# A register page that could not be fetched is tried once more after this wait: the register
-# (rkrattsbaser.gov.se) sometimes does not answer for a while (2026-12-10).
+# A register page that did not answer (a timeout, a network error) is tried once more after
+# this wait: the register (rkrattsbaser.gov.se) sometimes does not answer for a while
+# (2026-12-10). A page that answered wrongly (404, another layout) is not tried again.
 SFSR_RETRY_SECONDS = 300
 
+# Statutes in scope for the first version (D1).
 STATUTES = {
     "2005:716": "Utlänningslag",
     "2006:97": "Utlänningsförordning",
@@ -383,8 +384,11 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 try:
                     register = fetch_register(http, _raw_dir(), sfs)
                     print(f"sfsr {sfs}: {len(register.content):,} bytes -> {register.storage_path}")
-                except (RuntimeError, OSError) as error:
+                except OSError as error:  # no answer: worth another try
                     still.append(sfs)
+                    print(f"sfsr {sfs}: failed: {error}")
+                except RuntimeError as error:  # a wrong answer: the same again in five minutes
+                    failed.append(f"sfsr {sfs}")
                     print(f"sfsr {sfs}: failed: {error}")
             pending = still
         failed += [f"sfsr {sfs}" for sfs in pending]

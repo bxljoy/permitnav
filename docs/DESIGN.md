@@ -3112,7 +3112,8 @@ Not noise: with wording 1 the judge calls "From 1 June 2026, Migrationsverket al
 **What happened.** The register of statutes (rkrattsbaser.gov.se), which dates the amendments, did not answer at 02:40 or that morning; both pages timed out. The refresh reported the failure, as it should, and then stopped: the retrieval check on the live corpus and the drift report (the golden items and, since the day before, the FAQ) did not run. They were run by hand that morning: two golden items needed review, no FAQ entry did.
 
 **What changed.**
-- `deploy/refresh.sh`: a failed step is still reported as an ERROR (the "refresh failed" alert), and the checks then run on the corpus as it now is. A source that could not be fetched leaves its last reading in place, so the checks are as meaningful as on any other night.
-- `permitnav fetch`: a register page that could not be fetched is tried once more after five minutes (`SFSR_RETRY_SECONDS`), once for all that failed. A short outage then costs nothing; a long one is still reported.
+- `deploy/refresh.sh`: a failed step is still reported as an ERROR (the "refresh failed" alert), and the checks then run on the corpus as it now is. A source that could not be fetched leaves its last reading in place, so after a failed fetch the checks are as meaningful as on any other night. After a failed ingest or index the corpus may be partly updated, and the retrieval check's report says so, so that a low result is not read as a regression. An unexpected stop during the checks is still reported as one.
+- `permitnav fetch`: a register page that did not answer (a timeout, a network error) is tried once more after five minutes (`SFSR_RETRY_SECONDS`), once for all that failed. A short outage then costs nothing; a long one is still reported. A page that answered wrongly (a 404, a changed layout) is not tried again: it would fail the same way.
+- The wait fits: a refresh takes about ten minutes (02:30 to 02:40 these nights) against systemd's limit of two hours.
 
 **Not changed.** A register that is down stays an ERROR, not a warning: while it is down, the dates of new amendments are not checked, and that should be seen.
