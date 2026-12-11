@@ -46,7 +46,7 @@ MAX_NAMED_PER_PROVISION = 2  # sections a retrieved transitional point brings
 MAX_NAMED = 4  # sources all retrieved points together bring (current + older wordings)
 STATUTE_TYPES = ("statute",)
 STOCKHOLM = ZoneInfo("Europe/Stockholm")
-UNIT_SECTION = re.compile(r"^(sfs:\d{4}:\d+)/(\d+[a-z]?)kap/(\d+[a-z]?)§$")
+UNIT_SECTION = re.compile(r"^(sfs:\d{4}:\d+)/(?:(\d+[a-z]?)kap/)?(\d+[a-z]?)§$")
 
 
 @dataclass(frozen=True)
@@ -252,7 +252,7 @@ def _named_sections(
     changed them); each is matched in its own statute's terms, so "5 kap. 8 a §
     utlänningsförordningen" counts for the ordinance. A point naming no section ("Äldre
     föreskrifter gäller …") brings nothing. Versions in `skip` (already in the context, or
-    retrieved themselves) are left out. Chapterless statutes are not handled (none in scope)."""
+    retrieved themselves) are left out."""
     if "/övergång/" not in hit.unit_id:  # transitional points: 'sfs:2026:295/övergång/2'
         return []
     linked = conn.execute(
@@ -363,7 +363,8 @@ def _shortened(text: str) -> str:
 
 
 def _section_of(unit_id: str) -> tuple[str, str, str] | None:
-    """("sfs:2005:716", "6", "2 a") for 'sfs:2005:716/6kap/2a§', in the written form."""
+    """("sfs:2005:716", "6", "2 a") for 'sfs:2005:716/6kap/2a§', in the written form;
+    ("sfs:2001:82", "", "11 a") for 'sfs:2001:82/11a§' (a statute without chapters)."""
     match = UNIT_SECTION.search(unit_id)
     if not match:
         return None
@@ -371,4 +372,4 @@ def _section_of(unit_id: str) -> tuple[str, str, str] | None:
     def spaced(n: str) -> str:
         return re.sub(r"(\d)([a-z])", r"\1 \2", n)
 
-    return match[1], spaced(match[2]), spaced(match[3])
+    return match[1], spaced(match[2] or ""), spaced(match[3])

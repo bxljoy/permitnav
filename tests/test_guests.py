@@ -298,7 +298,9 @@ def test_an_addresss_count_goes_when_its_day_is_over_and_the_days_number_stays(
     limit.take(OFFICE)
     with psycopg.connect(url) as conn:
         assert quotas.sweep(conn) == 1
-    kept = set(rows(url, "SELECT subject_key, day < current_date FROM usage_day"))
+    # the Stockholm day, as the counts are kept: the database's current_date is UTC's, a
+    # day behind for the first hour or two after midnight in Sweden
+    kept = set(rows(url, f"SELECT subject_key, day < {quotas.DAY} FROM usage_day"))
     assert kept == {
         (GUESTS, True),  # how many were asked yesterday: no address in it
         ("an-account", True),  # an account's count is kept its 35 days

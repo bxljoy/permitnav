@@ -54,7 +54,9 @@ def _in_force(value: str) -> tuple[date | None, bool]:
     single date, so its wordings stay undated rather than get a wrong start."""
     dates = set(DATE.findall(value))
     single = date.fromisoformat(dates.pop()) if len(dates) == 1 else None
-    return single, PENDING in value
+    # "den dag regeringen bestämmer", or "2027-10-01 eller den tidigare dag som regeringen
+    # bestämmer", where the date is only the latest one: either way not a known start
+    return single, PENDING in value or "regeringen bestämmer" in value
 
 
 def parse_register(content: str, statute: str) -> Register:
