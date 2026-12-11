@@ -578,6 +578,15 @@ def _parsed_acts(unreadable: list[str] | None = None) -> dict:
     return acts
 
 
+def _no_history(sfs: str) -> bool:
+    """The older-wording walk reads chapter and section numbers out of the amending acts;
+    statutes without chapters (the Citizenship Act and its ordinances) keep their current
+    wordings and the dates the register gives them, without older wordings."""
+    from permitnav.parsing.references import CHAPTERLESS
+
+    return f"sfs:{sfs}" in CHAPTERLESS
+
+
 def _fetch_history_acts(http, statutes: Iterable[str]) -> list[str]:
     """The amending acts' PDFs a rebuild back to 2023 reads (slice 3). An act never changes,
     so only new ones are downloaded; the acts they name are fetched in turn."""
@@ -586,6 +595,8 @@ def _fetch_history_acts(http, statutes: Iterable[str]) -> list[str]:
 
     failed: list[str] = []
     for sfs in statutes:
+        if _no_history(sfs):
+            continue
         inputs = _history_inputs(sfs)
         if inputs is None:
             continue  # the register fetch failed or is unreadable, reported already
@@ -626,6 +637,9 @@ def _rebuild_history(conn, statutes: Iterable[str]) -> int:
         print(f"history: act PDFs not readable: {', '.join(unreadable)}")
         status = 1
     for sfs in statutes:
+        if _no_history(sfs):
+            print(f"history {sfs}: not built for a statute without chapters (current wordings)")
+            continue
         inputs = _history_inputs(sfs)
         if inputs is None or sfs not in acts:
             print(f"history {sfs}: register or statute PDF missing; fetch --source sfsr first")

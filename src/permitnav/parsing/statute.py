@@ -56,8 +56,12 @@ MARKER = re.compile(
     r"^/(?P<heading>Rubriken )?"
     r"(?:(?P<kind>[Uu]pphör att gälla|[Tt]räder i kraft) ?[UI]?|"
     r"Ny bete(?:c)?kning (?P<renumbered>.+?) U):"
-    r"(?P<when>\d{4}-\d{2}-\d{2}|den dag som regeringen bestämmer)(?: genom [^/]*)?/\s*"
+    r"(?P<when>\d{4}-\d{2}-\d{2}(?P<or_earlier> eller [^/]*regeringen [^/]*)?"
+    r"|den dag som regeringen bestämmer)(?: genom [^/]*)?/\s*"
 )
+# "U:2027-10-01 eller den tidigare dag som regeringen bestämmer": the date is only the latest
+# one; the government may choose an earlier day, so it is treated as undecided (the wording
+# applies until a decided date replaces the marker in the consolidated text).
 GOVERNMENT_DECIDES = "den dag som regeringen bestämmer"
 REPEALED = re.compile(r"^(?:Har upphävts|Upphävd) genom (?:lag|förordning) \((?P<sfs>\d{4}:\d+)\)")
 RENUMBERED = re.compile(r"^Ny beteckning .* genom (?:lag|förordning) \((?P<sfs>\d{4}:\d+)\)")
@@ -217,7 +221,11 @@ def _marker(text: str) -> _Marker | None:
     match = MARKER.match(text)
     if not match:
         return None
-    when = None if match["when"] == GOVERNMENT_DECIDES else date.fromisoformat(match["when"])
+    when = (
+        None
+        if match["when"] == GOVERNMENT_DECIDES or match["or_earlier"]
+        else date.fromisoformat(match["when"])
+    )
     return _Marker(
         ends=bool(match["renumbered"]) or match["kind"].lower().startswith("upphör"),
         when=when,
@@ -373,13 +381,21 @@ def _is_subheading(
         if block.startswith("/Rubriken"):
             continue
         if (
-            block.endswith(END_PUNCTUATION)
+            (block.endswith(END_PUNCTUATION) and not _bracketed_heading(block))
             or not block[0].isupper()
             or block.startswith("-")
             or POINT.match(block)
         ):
             return False
     return False
+
+
+def _bracketed_heading(block: str) -> bool:
+    """A one-line heading that ends in a bracketed term, "Förvärv av svenskt medborgarskap
+    efter ansökan (naturalisation)", not a paragraph ending in a citation ("… (2005:716)",
+    "(jfr 4 §)") or an amendment note ("Lag (2026:1151)")."""
+    # a bracket of words only: "(naturalisation)", not "(2005:716)" or "(jfr 4 §)"
+    return "\n" not in block.strip() and re.search(r"\([^()\d§]+\)$", block) is not None
 
 
 def _emit_section(statute: Statute, section: _Section, url: str) -> None:
