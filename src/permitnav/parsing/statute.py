@@ -207,6 +207,9 @@ class _Section:
     valid_from: date | None = None
     valid_to: date | None = None
     pending: str | None = None
+    # In a statute without chapters: the last subheading in force before this section,
+    # which plays the chapter title's part ("Förvärv av svenskt medborgarskap efter ansökan").
+    part: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +254,7 @@ def _parse_sections(statute: Statute, blocks: list[str], url: str) -> None:
     last_key: tuple[int, str] | None = None
     last_was_repealed = False
     last_subheading: list[str] = []  # shared by the expiring and upcoming wordings
+    part: str | None = None  # statutes without chapters: see _Section.part
 
     def finish() -> None:
         nonlocal current, last_was_repealed
@@ -291,10 +295,16 @@ def _parse_sections(statute: Statute, blocks: list[str], url: str) -> None:
             pending = "starts" if start_undated else "ends" if end_undated else None
             if not pending_subheading and last_key == _section_key(number):
                 pending_subheading = last_subheading  # second wording of the same section
+            subheading = _subheading(pending_subheading, upcoming)
+            # The part is the subheading in force today, for every wording: a unit has one
+            # heading (store: the last wording's), so a part per wording could not be kept.
+            if in_force := _subheading(pending_subheading, False):
+                part = in_force
             current = _Section(
                 chapter=chapter,
                 chapter_title=chapter_title,
-                subheading=_subheading(pending_subheading, upcoming),
+                part=part if chapter is None else None,
+                subheading=subheading,
                 number=number,
                 paragraphs=[rest],
                 valid_from=valid_from,
@@ -412,6 +422,13 @@ def _emit_section(statute: Statute, section: _Section, url: str) -> None:
     heading_parts = []
     if section.chapter is not None:
         heading_parts.append(f"{section.chapter} kap. {section.chapter_title}")
+    else:
+        # Without chapters a section has no title of its own to search by ("11 b §
+        # Försörjningskravet …" never says citizenship): the statute's name and the part
+        # it sits in stand in for the chapter title.
+        heading_parts.append(statute.title)
+        if section.part and not section.subheading:  # its own subheading is its part
+            heading_parts.append(section.part)
     if section.subheading:
         heading_parts.append(section.subheading)
     heading_parts.append(f"{section.number} §")

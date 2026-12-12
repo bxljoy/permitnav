@@ -17,6 +17,109 @@ EMBEDDING_TABLES = {"BAAI/bge-m3": "chunk_embedding_bge_m3"}
 TS_CONFIG = {"sv": "swedish", "en": "english"}
 
 
+def rebuild_stale_headings(
+    conn: psycopg.Connection, embedder: Embedder, batch_size: int = 64, group: int = 50
+) -> int:
+    """Rebuild the chunks of wordings whose unit heading changed. Returns wordings rebuilt.
+
+    Chunks are built once per wording and start with the unit's heading ("<heading>\\n\\n
+    <body>"): a unit whose heading changed while its wording did not (a statute without
+    chapters got its name and part in the heading, 2026-12-12; a page section renamed) keeps
+    chunks with the old heading. The new text and point chunks, and the descriptions under
+    the new heading (kept: they cost a model call to write), are embedded first and swapped
+    in with their vectors in one transaction, so a wording is never without findable chunks
+    (both searches join the vector table). Only the 'structure' strategy holds headings.
+    Wordings are rebuilt `group` at a time, each group its own transaction.
+    """
+    table = EMBEDDING_TABLES.get(embedder.model_id)
+    if table is None:
+        raise ValueError(f"no embedding table for model {embedder.model_id!r}")
+    with conn.transaction():  # end the read before the embedding
+        stale = conn.execute(
+            """
+            SELECT v.id, u.heading, v.text, u.language, u.source_type
+            FROM unit_version v JOIN unit u ON u.id = v.unit_id
+            WHERE EXISTS (
+              SELECT 1 FROM chunk c WHERE c.version_id = v.id AND c.strategy = 'structure'
+                AND left(c.text, length(u.heading) + 2) <> u.heading || E'\\n\\n')
+            ORDER BY v.id
+            """
+        ).fetchall()
+    for start in range(0, len(stale), group):
+        _rebuild(conn, embedder, table, stale[start : start + group], batch_size)
+    return len(stale)
+
+
+def _rebuild(
+    conn: psycopg.Connection, embedder: Embedder, table: str, stale: list, batch_size: int
+) -> None:
+    ids = [row[0] for row in stale]
+    with conn.transaction():
+        descriptions = conn.execute(
+            "SELECT id, version_id, text FROM chunk WHERE version_id = ANY(%s)"
+            " AND strategy = 'structure' AND kind = 'description'",
+            (ids,),
+        ).fetchall()
+    headings = {vid: heading for vid, heading, *_ in stale}
+    new: list[tuple[int, int, str, str, str]] = []  # version, ordinal, text, config, kind
+    for vid, heading, body, language, source_type in stale:
+        config = TS_CONFIG[language]
+        new += [
+            (vid, n, text, config, "text")
+            for n, text in enumerate(chunk_text(POINT_STRATEGY, heading, body))
+        ]
+        if source_type in POINT_SOURCE_TYPES:
+            new += [
+                (vid, FIRST_POINT_ORDINAL + n, text, config, "point")
+                for n, text in enumerate(points(heading, body))
+            ]
+    # "<old heading>\\n\\n<description>": the same description under the new heading
+    renamed = [
+        (cid, headings[vid] + "\n\n" + text.split("\n\n", 1)[-1]) for cid, vid, text in descriptions
+    ]
+    texts = [row[2] for row in new] + [text for _, text in renamed]
+    vectors: list[str] = []
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start : start + batch_size]
+        returned = embedder.embed_documents(batch)
+        if len(returned) != len(batch):
+            raise ValueError(
+                f"{embedder.model_id} returned {len(returned)} vectors for {len(batch)}"
+            )
+        for vector in returned:
+            if len(vector) != embedder.dims or not all(math.isfinite(x) for x in vector):
+                raise ValueError(f"{embedder.model_id} returned an unusable vector")
+            vectors.append(to_pgvector(vector))
+    old = "SELECT id FROM chunk WHERE version_id = ANY(%s) AND strategy = 'structure'"
+    with conn.transaction():
+        for other in EMBEDDING_TABLES.values():  # a model not run here embeds them again
+            conn.execute(
+                sql.SQL("DELETE FROM {} WHERE chunk_id IN (" + old + ")").format(
+                    sql.Identifier(other)
+                ),
+                (ids,),
+            )
+        conn.execute(
+            "DELETE FROM chunk WHERE id IN (" + old + " AND kind IN ('text', 'point'))", (ids,)
+        )
+        insert_vector = sql.SQL(
+            "INSERT INTO {} (chunk_id, embedding) VALUES (%s, %s::vector)"
+        ).format(sql.Identifier(table))
+        for (vid, ordinal, text, config, kind), vector in zip(
+            new, vectors[: len(new)], strict=True
+        ):
+            row = conn.execute(
+                "INSERT INTO chunk (version_id, strategy, ordinal, text, ts_config, kind)"
+                " VALUES (%s, 'structure', %s, %s, %s::regconfig, %s) RETURNING id",
+                (vid, ordinal, text, config, kind),
+            ).fetchone()
+            assert row is not None
+            conn.execute(insert_vector, (row[0], vector))
+        for (cid, text), vector in zip(renamed, vectors[len(new) :], strict=True):
+            conn.execute("UPDATE chunk SET text = %s WHERE id = %s", (text, cid))
+            conn.execute(insert_vector, (cid, vector))
+
+
 def build_chunks(conn: psycopg.Connection, strategy: str) -> int:
     """Chunk every version that has no chunks for this strategy yet. Returns chunks created."""
     if strategy not in STRATEGIES:

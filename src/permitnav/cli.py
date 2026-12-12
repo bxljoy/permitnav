@@ -1956,7 +1956,13 @@ def cmd_index(args: argparse.Namespace) -> int:
     import resource
     import time
 
-    from permitnav.corpus.indexing import POINT_STRATEGY, build_chunks, build_points, embed_chunks
+    from permitnav.corpus.indexing import (
+        POINT_STRATEGY,
+        build_chunks,
+        build_points,
+        embed_chunks,
+        rebuild_stale_headings,
+    )
 
     with db.connect() as conn:
         for strategy in args.strategy:
@@ -1987,6 +1993,15 @@ def cmd_index(args: argparse.Namespace) -> int:
         peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / unit
         rate = f", {count / elapsed:.1f} chunks/s" if count and elapsed else ""
         print(f"\nembedded {count:,} chunks in {elapsed:.1f}s{rate}; peak memory {peak_mb:,.0f} MB")
+        if POINT_STRATEGY in args.strategy:
+            # After the routine embedding, so a failure here cannot hold new wordings back;
+            # a failed group keeps its old chunks, findable, and is tried again next run.
+            try:
+                rebuilt = rebuild_stale_headings(conn, embedder)
+            except Exception as error:  # noqa: BLE001  model and database errors alike
+                print(f"rebuilding chunks under changed headings failed: {error}")
+                return 1
+            print(f"wordings rebuilt under a changed heading: {rebuilt:,}")
     return 0
 
 
