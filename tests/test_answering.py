@@ -581,6 +581,7 @@ def test_the_prompt_covers_citizenship_but_not_protection_status() -> None:
     assert "regaining" in rule and "a declaration that someone is a Swedish citizen" in rule
     assert "citizenship" not in rule.split("any other topic", 1)[1].split(".", 1)[0]
     assert "A citizenship question is answered even when the person is a refugee" in rule
+    assert "or temporary protection" in rule and "their own Swedish citizenship" in rule
     assert "about a work permit or citizenship" in rule  # the removal clause still declines
     assert 'For out-of-scope questions set "kind"' in rule
     assert "Swedish citizenship" in prompt.splitlines()[0]
