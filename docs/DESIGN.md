@@ -3166,3 +3166,44 @@ The maintainer chose Swedish citizenship as the first area beyond the current sc
 The income items now find 11 b § (ranks 4 and 4) and the Swedish spouse item finds 11 a § at rank 2. One loss: for "fined 60 day-fines, can I become a citizen?" 11 a § now outranks 11 §, whose fourth point (an orderly and honourable life) the question does not word; Migrationsverket's conduct section is still found (ranks 3 and 1). Still not found: the Swedish dual-citizenship question finds the release pages ("befrias") instead of "Sverige tillåter dubbelt medborgarskap", a page question for later.
 
 **Targets.** The citizenship slice must keep R@5 ≥ 0.80 and MRR ≥ 0.50, with the income items (`cit-income-1103-en`, `-sv`) found. They become a CI gate (`retrieval-eval`) once the items are checked and the eval corpus snapshot holds the citizenship sources; until then they are checked by hand on a scratch corpus before a change to retrieval.
+
+### Citizenship in scope for answers (2026-12-12, citizenship step 4)
+
+**Change.** Rule 7 of `prompts/answer.md` now names Swedish citizenship as covered: how it is acquired (at birth, by adoption, by notification or by application, for adults and for children), keeping, losing, regaining or being released from it, and a declaration of citizenship; the opening line names it too. "Citizenship" left the list of other topics. The removal clause (a final expulsion decision, or refused asylum and no permit) also covers citizenship questions, its exception for a person who holds a permit today (or is a Swedish citizen) covers their questions about their own citizenship too (a relative's case with a final decision is still declined), the intake prompt (multi-turn rewrite) names citizenship and keeps time in Sweden and citizenships among the facts to carry over (not convictions or refugee or protection status: the privacy notice does not cover criminal-offence data or details that can reveal grounds of persecution, so intake is not told to carry them into the stored situation; revisit with the privacy notice in step 5), and the fixed reply when nothing relevant is found (`NOTHING_RELEVANT`) lists citizenship. One sentence keeps the citizenship question of a refugee, a person with protection status or one with temporary protection in scope (for example the seven-year period) while getting, keeping or losing refugee or protection status stays out. Nothing else changed: no retrieval, model or code change.
+
+**Hypothesis, written before the paid runs.** Expected: the citizenship items are answered, and can-i-apply asks one follow-up question; the dev set's out-of-scope items stay 16 of 16 and its totals stay within the spread of runs. Could get worse: dev item 604 (a refugee's family) answered because of the refugee sentence. Rejected if dev right kind or judged correct fall by more than the spread of runs.
+
+**Answers** (production's answer model and routine judge, local corpus = eval-corpus-2026-12-06 plus the citizenship sources; the first three baseline runs started about 15 minutes after the others, runs 4–6 started together):
+
+| | as deployed | rule 7 with citizenship |
+|---|---|---|
+| citizenship, right kind (of 24) | 3 (one run) | 23, 20, 22 |
+| citizenship, judged correct (of 24) | 3 | 23, 23, 21 |
+| citizenship, faithful | 3 of 3 | 24, 24, 24 of 24 |
+| dev, right kind (of 64) | 54, 54, 54, 51, 54, 53 (mean 53.3) | 54, 49, 52, 54, 56, 56 (mean 53.5) |
+| dev, judged correct (of 48) | 41, 41, 41, 40, 42, 43 (mean 41.3) | 37, 40, 39, 41, 43, 42 (mean 40.3) |
+| dev, out of scope kept (of 16) | 16, 16, 16, 16, 15, 16 | 16 in all six |
+
+After three runs per arm the dev set looked lower (right kind 49–54 against 54, 54, 54), spread over permanent-residence items whose answers had no citizenship source; three more runs per arm did not repeat it, and no dev item loses two or more of six runs in right kind (401-sv gains two). In judged correct, 105-en (working while an application is pending) falls from 4 to 1 of 6 and 204-sv from 6 to 4, while 104-en rises from 0 to 2; 105-en's right kind is 0 of 6 in both arms. Item 604 stayed out of scope in all runs.
+
+**Left on the citizenship slice.** `cit-dual-1108-sv` is "not settled" in all three runs: the Swedish dual-citizenship page is not retrieved (the known gap from step 3). `cit-can-i-apply-1112` lists the rules and then asks, instead of asking first, in three of six answers. One "incorrect" verdict on `cit-swedish-test-1104-en` was the judge's: the answer says the sources do not state whether a Swedex result taken before 31 December 2026 still counts afterwards, which is true of the sources; the reference states it as fact.
+
+**After the runs** (code review): the opening line, "for out-of-scope questions" instead of "for such questions" (which could be read as the citizenship sentence before it), regaining, birth, adoption and declarations, the removal clause and its exception, and `NOTHING_RELEVANT` were added; the runs above measured rule 7 without them. The relevance floor (0.55) was checked against citizenship questions without model calls: the 24 golden questions and ten short ones ("Dubbelt medborgarskap?", "Medborgarskap?") all clear it; the lowest is "Citizenship test" at 0.583, about the margin of the dev set's lowest in-scope question (0.589). No Migrationsverket citizenship URL is dropped by the crawler's out-of-scope words (asyl, skydd …).
+
+
+**Confirming runs on the final prompt** (three each, started together):
+
+| | final prompt |
+|---|---|
+| citizenship, right kind (of 24) | 23, 23, 23 |
+| citizenship, judged correct (of 24) | 22, 23, 23 |
+| citizenship, faithful | 22, 24, 24 of 24 |
+| dev, right kind (of 64) | 55, 52, 56 |
+| dev, judged correct (of 48) | 38, 40, 40 |
+| dev, out of scope kept (of 16) | 16, 16, 16 |
+
+Within the six-run ranges above. The two unfaithful answers each add one small unsupported claim (that the language requirement does not apply in a case the source limits; that Migrationsverket assesses visits case by case).
+
+**`also_accepts` (maintainer decision 2026-12-12).** Rule 5 has no citizenship case, so "Can I apply for Swedish citizenship now?" often states the general rules and then asks. Rather than tune rule 5 on one item, a golden item may now list other kinds that count as right (`also_accepts`, checked by `scripts/validate_golden.py`); `cit-can-i-apply-1112` accepts `answered`, and its reference says a short statement of the rules that ends by asking passes while a full answer that never asks does not. The judge keeps that line: in the confirming runs one Swedish answer that never asked counted as the right kind and was judged incorrect.
+
+**Cost.** About $5.3 for fifteen dev runs and seven citizenship runs (balance $15.31 → $10.03, including the live site's use).

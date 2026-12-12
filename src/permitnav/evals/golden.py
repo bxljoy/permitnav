@@ -27,6 +27,9 @@ class GoldenItem:
     # Earlier user questions in the same conversation, oldest first; `question` is the turn
     # that is scored. Plain RAG has no memory and asks `question` alone (the baseline).
     turns: tuple[str, ...] = ()
+    # Other kinds that also count as right (citizenship step 4: a needs-follow-up item may be
+    # answered with the general rules when the answer ends by asking for the person's facts).
+    also_accepts: tuple[str, ...] = ()
 
     @property
     def is_translation(self) -> bool:
@@ -53,6 +56,7 @@ def load_golden(path: Path) -> list[GoldenItem]:
                 expected_kind=_expected_kind(raw),
                 reference_answer=raw.get("reference_answer", ""),
                 turns=tuple(raw.get("turns", ())),
+                also_accepts=tuple(raw.get("also_accepts", ())),
             )
         )
     return items

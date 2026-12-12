@@ -566,9 +566,26 @@ def test_the_prompt_declines_a_person_with_a_removal_decision_and_says_who_is_st
     assert "the one asking, or the one they ask about" in rule
     assert "refused asylum and holds no permit today" in rule
     # Still answered: without these a refused application or an extension would be declined.
-    assert "A person who holds a permit today is answered for that permit" in rule
+    assert "A person who holds a permit today or is a Swedish citizen is answered" in rule
     assert "can still be appealed, or is under appeal, is in scope" in rule
     assert "extending a work permit before it runs out is answered" in rule
+
+
+def test_the_prompt_covers_citizenship_but_not_protection_status() -> None:
+    from permitnav.answering.answerer import NOTHING_RELEVANT, load_prompt
+
+    prompt = load_prompt()
+    rule = next(line for line in prompt.splitlines() if "**Out of scope.**" in line)
+    # Citizenship step 4 (2026-12-12): in scope, with every way of acquiring and losing it.
+    assert "and Swedish citizenship: how it is acquired" in rule
+    assert "regaining" in rule and "a declaration that someone is a Swedish citizen" in rule
+    assert "citizenship" not in rule.split("any other topic", 1)[1].split(".", 1)[0]
+    assert "A citizenship question is answered even when the person is a refugee" in rule
+    assert "or temporary protection" in rule and "their own Swedish citizenship" in rule
+    assert "about a work permit or citizenship" in rule  # the removal clause still declines
+    assert 'For out-of-scope questions set "kind"' in rule
+    assert "Swedish citizenship" in prompt.splitlines()[0]
+    assert "Swedish citizenship" in NOTHING_RELEVANT and "svenskt medborgarskap" in NOTHING_RELEVANT
 
 
 def test_intake_always_carries_a_removal_decision_into_a_follow_on_question() -> None:
@@ -1442,3 +1459,45 @@ def test_quotes_left_out_are_counted_not_kept() -> None:
         reply({"kind": "answered", "answer": "Yes [S1].", "quotes": [invented, elsewhere]}), ctx
     )
     assert answer.dropped_quotes == 2  # not in the source's words; for a source not given
+
+
+def test_an_item_can_accept_another_kind_as_right() -> None:
+    import dataclasses
+
+    from permitnav.answering.answerer import Answer
+    from permitnav.evals.answers import AnswerResult, kind_table
+    from tests.test_retriever import item
+
+    asks = item("c", "can I apply?", [], expected_kind="follow_up")
+    lenient = dataclasses.replace(asks, id="d", also_accepts=("answered",))
+    results = [
+        AnswerResult(asks, Answer(kind="answered", text="x")),
+        AnswerResult(lenient, Answer(kind="answered", text="x")),
+        AnswerResult(lenient, Answer(kind="follow_up", text="x")),
+        AnswerResult(lenient, Answer(kind="not_settled", text="x")),
+    ]
+    assert [r.correct for r in results] == [False, True, True, False]
+    (row,) = kind_table(results)
+    assert (row.n, row.correct) == (4, 2)
+
+
+def test_the_validator_checks_also_accepts(tmp_path) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    lines = [
+        json.loads(text)
+        for text in Path("evals/golden.citizenship.jsonl").read_text().splitlines()
+        if text.startswith('{"id": "cit-can-i-apply-1112-')
+    ]
+    assert len(lines) == 2  # the English item and its Swedish translation
+    for value, ok in ((["answered"], True), (["maybe"], False), ([], False)):
+        for line in lines:
+            line["also_accepts"] = value
+        path = tmp_path / "golden.jsonl"
+        path.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines))
+        run = subprocess.run(
+            [sys.executable, "scripts/validate_golden.py", str(path)], capture_output=True
+        )
+        assert (run.returncode == 0) is ok, value

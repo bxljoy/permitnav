@@ -38,7 +38,7 @@ REQUIRED = {
     "expects_out_of_scope": bool,
     "review": str,
 }
-OPTIONAL = {"translation_of", "notes", "authority", "turns"}
+OPTIONAL = {"translation_of", "notes", "authority", "turns", "also_accepts"}
 AUTHORITY = {"law", "agency", "both"}  # D22
 
 HISTORY_START = date(2023, 1, 1)  # D10
@@ -120,6 +120,12 @@ def check_item(item, line):
         err("type 'not-settled' needs expects_not_settled: true")
     if item["type"] == "needs-follow-up" and not item["expects_follow_up"]:
         err("type 'needs-follow-up' needs expects_follow_up: true")
+    also = item.get("also_accepts", [])
+    kinds = {"answered", "follow_up", "not_settled", "out_of_scope"}
+    if "also_accepts" in item and not (
+        isinstance(also, list) and also and all(k in kinds for k in also)
+    ):
+        err("also_accepts must be a non-empty list of kinds (%s)" % ", ".join(sorted(kinds)))
     if not groups and not out_of_scope:
         err("expected is empty; only out-of-scope items may have no expected sources")
     for g, group in enumerate(groups):
