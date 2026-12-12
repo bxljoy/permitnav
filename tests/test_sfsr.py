@@ -235,6 +235,30 @@ def test_a_broken_feed_does_not_stop_the_dating_and_dates_are_logged_now(
     assert row is not None and row[0] >= started  # counted by this run's refresh summary
 
 
+@pytest.mark.db
+def test_a_statute_without_a_register_does_not_stop_the_others(
+    statute, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A statute added while the register does not answer has no register page yet: the
+    pages on disk are still applied."""
+    from permitnav.cli import _ingest_register
+    from permitnav.sources.raw import save_raw
+
+    conn = statute
+    monkeypatch.setenv("RAW_DIR", str(tmp_path))
+    save_raw(
+        tmp_path / "sfsr" / "sfs-2005-716",
+        "sfsr",
+        "https://rkrattsbaser.gov.se/sfsr?bet=2005:716",
+        register_page("2026:1142", "2026-07-01"),
+        200,
+        "html",
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert _ingest_register(conn, ["2001:82", "2005:716"]) == 1  # 2001:82 is reported
+    assert undated(conn, "2026:1142") == 0  # and 2005:716 was still dated
+
+
 # --- a register that does not answer at first ------------------------------------------------
 
 

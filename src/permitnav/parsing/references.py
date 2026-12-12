@@ -333,8 +333,8 @@ def unit_id(document: str, chapter: str, section: str) -> str:
 
 
 # Statutes whose sections are in the corpus, so a question naming one is looked up and passes
-# the relevance floor. The citizenship statutes join when their sources are ingested.
-IN_CORPUS = ("sfs:2005:716", "sfs:2006:97")
+# the relevance floor: all the finder knows, since the citizenship statutes were added.
+IN_CORPUS = tuple(STATUTE_NAMES)
 
 
 def named_units(text: str, documents: tuple[str, ...] = IN_CORPUS) -> list[str]:

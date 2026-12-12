@@ -177,6 +177,27 @@ def test_a_stored_ruling_links_to_the_wording_that_applied_on_its_decision_date(
 
 
 @pytest.mark.db
+def test_relinking_skips_rulings_not_stored_yet(conn: psycopg.Connection) -> None:
+    """A newer download can hold rulings the next ruling ingest adds (a widened scope): a
+    statute ingest relinks the stored ones and leaves those for the ruling ingest."""
+    from permitnav.corpus.store import ingest_rulings, relink_rulings
+    from permitnav.sources.raw import RawFetch
+    from tests.test_ingest import FIXTURE, ingest
+
+    ingest(conn, FIXTURE, 20)
+    stored = record("MIG 2026:20", "2026-07-01", [("6 kap. 2 § utlänningslagen", "2005:716")])
+    new = record("MIG 2026:21", "2026-07-02", [("6 kap. 2 § utlänningslagen", "2005:716")])
+    first = json.dumps([stored]).encode()
+    raw = RawFetch(
+        "domstol", f"{API}?domstolkod=MIOD", datetime(2026, 11, 22, tzinfo=UTC), first, "h", 200
+    )
+    ingest_rulings(conn, raw, parse_rulings(first))
+    assert relink_rulings(conn, parse_rulings(json.dumps([stored, new]).encode())) == 1
+    linked = conn.execute("SELECT from_unit_id FROM unit_link WHERE kind = 'cites'").fetchall()
+    assert linked == [("mig:2026:20",)]
+
+
+@pytest.mark.db
 def test_a_corrected_ruling_text_replaces_the_old_one_without_overlap(
     conn: psycopg.Connection,
 ) -> None:

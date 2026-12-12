@@ -1,7 +1,8 @@
 """Migrationsverket's web pages (D22: agency practice), found through the site's sitemap.
 
 - Scope (D1): work permits for applicants and employers, extensions, changing or losing a job,
-  permanent residence and EU long-term resident status, and processing times. Asylum,
+  permanent residence and EU long-term resident status, processing times, and (since 2026-12)
+  Swedish citizenship. Asylum,
   protection and studies are left out. One page for other parties is in: the trade-union page,
   the only source for what happens when a union does not comment (found in phase 2).
 - Swedish pages are found in the sitemap; each one's English version comes from its
@@ -42,6 +43,11 @@ IN_SCOPE = [
         r"permanent-uppehallstillstand(/|\.html$)",
         r"varaktigt-bosatt-i-sverige(/|\.html$)",
         r"^/kontakta-oss/vantetider\.html$",
+        # Swedish citizenship (2026-12): applying (adults, children, Nordic citizens),
+        # keeping, regaining and being released from it, waiting and the decision
+        r"^/du-vill-ansoka/svenskt-medborgarskap(/|\.html$)",
+        r"^/du-vantar-pa-beslut/svenskt-medborgarskap(/|\.html$)",
+        r"^/du-har-fatt-beslut/svenskt-medborgarskap(/|\.html$)",
         r"^/andra-aktorer/fackforbund\.html$",
     )
 ]

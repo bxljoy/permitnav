@@ -17,7 +17,7 @@ from datetime import date
 
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 PENDING = "den dag regeringen bestämmer"
-STATUTES = ("2005:716", "2006:97")
+STATUTES = ("2005:716", "2006:97", "2001:82", "2001:218", "2026:451")
 
 
 @dataclass(frozen=True)
