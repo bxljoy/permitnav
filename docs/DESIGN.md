@@ -3207,3 +3207,19 @@ Within the six-run ranges above. The two unfaithful answers each add one small u
 **`also_accepts` (maintainer decision 2026-12-12).** Rule 5 has no citizenship case, so "Can I apply for Swedish citizenship now?" often states the general rules and then asks. Rather than tune rule 5 on one item, a golden item may now list other kinds that count as right (`also_accepts`, checked by `scripts/validate_golden.py`); `cit-can-i-apply-1112` accepts `answered`, and its reference says a short statement of the rules that ends by asking passes while a full answer that never asks does not. The judge keeps that line: in the confirming runs one Swedish answer that never asked counted as the right kind and was judged incorrect.
 
 **Cost.** About $5.3 for fifteen dev runs and seven citizenship runs (balance $15.31 → $10.03, including the live site's use).
+
+### Citizenship golden items in the nightly drift check (2026-12-12)
+
+The refresh now checks `evals/golden.citizenship.jsonl` for drift as well, as a second check
+beside the dev set's (`deploy/refresh.sh`, `drift_check`). It is a separate run with `--no-faq`,
+not a second `--file` on the existing run, for two reasons. The record of items already reported
+is kept per set of files, so widening the existing run's set would have reported every dev item
+already reported again as new. And the public FAQ is checked once, with the dev set. The two
+checks' new items go out in one WARNING (`refresh drift: golden drift: …; citizenship golden
+drift: …`), which raises the same alert (its filter matches "refresh drift:"). One WARNING, not
+one per check, because the alert notifies at most once an hour: a second WARNING seconds later
+could go unseen while its items were still saved as reported. Each set is saved only after that
+WARNING is logged. (Found by `/code-review high`.) The image now carries the
+citizenship file (Dockerfile, .dockerignore). On the scratch corpus the check reports 0 items
+needing review. As before, a clean drift check is not proof that the items are legally right,
+and it never changes an item's review date.

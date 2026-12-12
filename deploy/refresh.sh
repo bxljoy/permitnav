@@ -132,25 +132,45 @@ case "$eval_status" in
 esac
 
 # Golden items whose sources changed since their date (D17): they need a person's review, which
-# is not a failure. Items newly drifted are a WARNING (its own alert, once per item).
-set +e
-"${C[@]}" run --rm -T api permitnav golden-drift > "$log" 2>&1
-drift_status=$?
-set -e
-drift=$({ grep -E '^golden drift:' "$log" || true; } | tail -1)
-if [ "$drift_status" -ne 0 ] || [ -z "$drift" ]; then
-  report ERROR "refresh drift check failed to run (exit $drift_status)"; tail -20 "$log"
-elif [[ "$drift" == *"(new:"* ]]; then
-  # remembered as reported only once the warning is logged, so a lost alert comes back
-  if gcloud logging write permitnav-refresh "refresh drift: $drift" --severity=WARNING --quiet; then
-    echo "refresh drift: $drift"
-    "${C[@]}" run --rm -T api permitnav golden-drift --save > /dev/null 2>&1 \
-      || report ERROR "refresh drift: could not remember the reported items"
+# is not a failure. Items newly drifted are a WARNING (its own alert, once per item). Two
+# checks, each remembered under its own set of files: the dev set with the public FAQ, and the
+# citizenship set on its own (the FAQ is checked once). Their new items go out in one WARNING:
+# the alert notifies at most once an hour, so a second WARNING the same night could go unseen.
+drift_new=()     # the checks' "golden drift:" lines that name new items
+drift_saves=()   # for each, the arguments to remember them with, once the WARNING is logged
+drift_check() {
+  local label=$1; shift
+  local status drift
+  set +e
+  "${C[@]}" run --rm -T api permitnav golden-drift "$@" > "$log" 2>&1
+  status=$?
+  set -e
+  drift=$({ grep -E '^golden drift:' "$log" || true; } | tail -1)
+  if [ "$status" -ne 0 ] || [ -z "$drift" ]; then
+    report ERROR "refresh drift check ${label:+($label) }failed to run (exit $status)"; tail -20 "$log"
+  elif [[ "$drift" == *"(new:"* ]]; then
+    drift_new+=("${label:+$label }$drift")
+    drift_saves+=("$*")
   else
-    echo "refresh drift: $drift (the warning could not be logged; it is sent again next run)"
+    report INFO "refresh drift: ${label:+$label }$drift"
   fi
-else
-  report INFO "refresh drift: $drift"
+}
+drift_check ""
+drift_check citizenship --file evals/golden.citizenship.jsonl --no-faq
+if [ "${#drift_new[@]}" -gt 0 ]; then
+  message="refresh drift: $(printf '%s; ' "${drift_new[@]}")"
+  message=${message%; }
+  # remembered as reported only once the warning is logged, so a lost alert comes back
+  if gcloud logging write permitnav-refresh "$message" --severity=WARNING --quiet; then
+    echo "$message"
+    for args in "${drift_saves[@]}"; do
+      # shellcheck disable=SC2086 # the arguments are fixed words, split on purpose
+      "${C[@]}" run --rm -T api permitnav golden-drift $args --save > /dev/null 2>&1 \
+        || report ERROR "refresh drift: could not remember the reported items (${args:-dev set})"
+    done
+  else
+    echo "$message (the warning could not be logged; it is sent again next run)"
+  fi
 fi
 
 reported=1
