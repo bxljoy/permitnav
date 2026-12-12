@@ -1,8 +1,8 @@
 # PermitNav
 
-**A retrieval-augmented assistant for Swedish work-permit and residence rules.** It answers in English or Swedish from Swedish law, Migrationsverket's guidance and Migration Court of Appeal rulings, and every claim cites its source with the date the rule applies from (or the date the page was seen), an exact Swedish quote and an unofficial translation.
+**A retrieval-augmented assistant for Swedish work-permit, residence and citizenship rules.** It answers in English or Swedish from Swedish law, Migrationsverket's guidance and Migration Court of Appeal rulings, and every claim cites its source with the date the rule applies from (or the date the page was seen), an exact Swedish quote and an unofficial translation.
 
-It covers work permits (including the EU Blue Card), family members of work-permit holders, permanent residence and EU long-term resident status. Asylum, protection and deportation are out of scope, and it says so.
+It covers work permits (including the EU Blue Card), family members of work-permit holders, permanent residence, EU long-term resident status and Swedish citizenship: becoming a citizen (at birth, by adoption, by notification or by application, for adults and children), keeping, losing and regaining it. Asylum, protection status and deportation are out of scope, and it says so; a refugee's question about the citizenship rules that apply to them is answered.
 
 > **Not legal advice.** PermitNav points to the rules; it cannot predict the outcome of an individual case. Always check with [Migrationsverket](https://www.migrationsverket.se).
 
