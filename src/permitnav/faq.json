@@ -1,8 +1,9 @@
 {
-  "about": "The public FAQ page (/faq): five questions, each answered by a person against the sources it links and dated by that review. Nothing here is generated: an answer changes only by an edit to this file. The nightly drift check compares each `unit` below with its wording on the `reviewed` date, and an entry whose source changed is marked on the page as due for review. See docs/DESIGN.md, \"A public FAQ\".",
+  "about": "The public FAQ page (/faq): ten questions in two topics (work permits, Swedish citizenship), each answered by a person against the sources it links and dated by that review. Nothing here is generated: an answer changes only by an edit to this file. The nightly drift check compares each `unit` below with its wording on the `reviewed` date, and an entry whose source changed is marked on the page as due for review. See docs/DESIGN.md, \"A public FAQ\".",
   "entries": [
     {
       "id": "salary-requirement",
+      "topic": "work-permits",
       "question": "What salary do I need for a Swedish work permit?",
       "answer": "For most employees, at least 90 percent of Sweden's median salary: Migrationsverket currently puts this at SEK 34,470 a month before tax. The pay must also be at least what Swedish collective agreements or practice in your occupation give, which can be more.",
       "details": [
@@ -28,6 +29,7 @@
     },
     {
       "id": "losing-a-job",
+      "topic": "work-permits",
       "question": "I have lost my job. What happens to my work permit?",
       "answer": "You usually have three months to find a new job. Migrationsverket may revoke the permit when the employment ends, but not if, within three months of the day it ended (usually your last working day), you get a new job that your permit covers, or you apply in that time for a permit for a new job and are later granted it. The three months only run while your permit is still valid.",
       "details": [
@@ -50,6 +52,7 @@
     },
     {
       "id": "changing-employer",
+      "topic": "work-permits",
       "question": "Can I change employer while I have a Swedish work permit?",
       "answer": "Yes, but in most cases you must apply for a new work permit. A first work permit is tied to the employer and occupation in its decision, so a new employer, a new occupation or completely new duties need a new application, which you should make before your current permit expires.",
       "details": [
@@ -74,6 +77,7 @@
     },
     {
       "id": "family-members",
+      "topic": "work-permits",
       "question": "Can my family join me in Sweden on my work permit, and can they work?",
       "answer": "Usually yes. Your spouse, registered partner or cohabiting partner, and your or your partner's children under 21, can get residence permits to live with you, for the same period as your permit. Adults, and children who turn 16 during the year, may work. You must be able to support yourself and them.",
       "details": [
@@ -100,6 +104,7 @@
     },
     {
       "id": "permanent-residence",
+      "topic": "work-permits",
       "question": "When can I get permanent residence after working in Sweden?",
       "answer": "You can apply when you have had a residence permit for work for a total of four years during the last seven. You may then be granted permanent residence if you can support yourself and Migrationsverket has no doubt about your expected conduct. Most people apply together with an application to extend their work permit, before it expires.",
       "details": [
@@ -123,6 +128,116 @@
       ],
       "golden": ["put-work-003-en", "put-conduct-006-en"],
       "reviewed": "2026-12-09"
+    },
+    {
+      "id": "citizenship-residence",
+      "topic": "citizenship",
+      "question": "How long must I have lived in Sweden to become a Swedish citizen?",
+      "answer": "Usually eight years without a break. During that time you must have lived in Sweden and intended to stay, which the law calls habitual residence (hemvist). Some people need less time, and not all time spent in Sweden counts. You must also meet the other requirements, which for most people include holding a permanent residence permit.",
+      "details": [
+        "Shorter periods: two years for citizens of Denmark, Finland, Iceland or Norway and for people who were Swedish citizens before; five years for stateless people; seven years for people recognised as refugees, for people under 21 when they apply, and for someone married to or cohabiting with a Swedish citizen.",
+        "The seven years for a spouse or partner apply only if you have been married or cohabiting for five years or more and your partner has held Swedish citizenship for five years or more. Migrationsverket adds that you must have lived together for the last five years, and that someone who has been in Sweden under a false identity or made an expulsion harder to carry out, for example by absconding, needs the full eight years.",
+        "Which time counts: usually the time with the permit that led to your permanent residence permit. If you arrived with a permit to settle, the time counts from the day you arrived; if not, from the day you applied for a permit to settle. Time with a visitor's permit, a study permit or an au pair permit does not count, although doctoral students can sometimes count their study time if they clearly meant to stay. After a final decision that you must leave Sweden, time before that decision generally does not count.",
+        "Travel: short trips such as holidays do not matter. If you were abroad for more than six weeks in total within twelve months, all of that time abroad is subtracted. If you move to another country and settle there, your residence time ends, and a new period starts when you move back.",
+        "Time spent in Sweden under a false identity never counts. EU/EEA citizens and their family members count only the time they met the conditions for right of residence, which Migrationsverket checks when it examines the application.",
+        "Permanent residence: an EU/EEA citizen's right of residence, and UK residence status under the withdrawal agreement, count as a permanent residence permit, and Nordic citizens need neither. Some people with a temporary permit can also apply, for example those with long-term resident status in Sweden or a permit as a refugee or person in need of subsidiary protection, if they have well-founded prospects of a permanent permit. That condition does not apply after ten years' residence in Sweden."
+      ],
+      "sources": [
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 (the requirements)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11", "unit": "sfs:2001:82/11§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 a (shorter periods)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11a", "unit": "sfs:2001:82/11a§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 20 (who does not need a permanent residence permit)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P20", "unit": "sfs:2001:82/20§"},
+        {"label": "Migrationsverket: Read more about the habitual residence requirement", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults.html#h-Readmoreaboutthehabitualresidencerequirement", "unit": "web:en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults#readmoreaboutthehabitualresidencerequirement"},
+        {"label": "Migrationsverket: Exceptions – some people do not need to have a permanent residence permit", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults.html#h-Exceptionssomepeopledonotneedtohaveapermanentresidencepermit", "unit": "web:en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults#exceptionssomepeopledonotneedtohaveapermanentresidencepermit"}
+      ],
+      "golden": ["cit-residence-1101-en", "cit-absence-1106-en"],
+      "reviewed": "2026-12-13"
+    },
+    {
+      "id": "citizenship-income",
+      "topic": "citizenship",
+      "question": "How much must I earn to become a Swedish citizen?",
+      "answer": "At least three income base amounts a year before tax, from your own job or business: SEK 250,200 for 2026, about SEK 20,850 a month (Migrationsverket's figures). The income must be expected to last, and in the last three years you must not have had social assistance (försörjningsstöd) for a total of more than six months.",
+      "details": [
+        "The amount follows the income base amount (inkomstbasbelopp), which is set each year, so it changes every year.",
+        "Income from capital does not count, nor does pay from subsidised jobs (special employment support, new start jobs, establishment jobs) or income from a business started with start-up support. Unemployment benefit, activity support, development allowance and establishment allowance do not count either. Work-related compensation paid for a time while you are employed counts as salary.",
+        "The three years: the Act counts them back from the application; Migrationsverket's page counts them back from the decision. If you are close to the limit, ask Migrationsverket.",
+        "Exceptions: you can become a citizen without meeting the requirement if you are entitled to an income-based old-age pension, a guarantee pension or income support for the elderly (äldreförsörjningsstöd); if you study full time with passing results towards a Swedish university degree or a higher vocational education qualification and have not had social assistance for more than six months in the last three years; if you study at upper secondary school; or if it cannot reasonably be asked of you, for example because of a disability.",
+        "Migrationsverket says the requirement applies to applicants aged 18 to 67. Children who apply, or are applied for, have no income requirement."
+      ],
+      "sources": [
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 (the requirements)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11", "unit": "sfs:2001:82/11§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 b (the maintenance requirement)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11b", "unit": "sfs:2001:82/11b§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 c (exceptions)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11c", "unit": "sfs:2001:82/11c§"},
+        {"label": "Migrationsverket: Read about the maintenance requirement", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults.html#h-Readaboutthemaintenancerequirement", "unit": "web:en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults#readaboutthemaintenancerequirement"}
+      ],
+      "golden": ["cit-income-1103-en"],
+      "reviewed": "2026-12-13"
+    },
+    {
+      "id": "citizenship-swedish-and-society",
+      "topic": "citizenship",
+      "question": "Do I have to show that I know Swedish and about Swedish society to become a citizen?",
+      "answer": "Yes, unless you are 67 or older. You show Swedish with a pass grade from a Swedish school, adult education (Komvux) or the highest SFI course, or a pass in the Tisus test; there is no citizenship test in Swedish yet. You show knowledge of society with a pass grade in social studies, or by passing the citizenship test on Swedish society.",
+      "details": [
+        "Swedish grades that count: a pass in Swedish or Swedish as a second language from the final year of compulsory school (or adapted or special school), from upper secondary school or folk high school studies at upper secondary level, or from municipal adult education; a pass in the highest SFI course; or a pass in Swedish from the final year of school in another Nordic country.",
+        "Tests: a pass in the test universities use to check the Swedish needed for higher education (Tisus). For now, a pass in another Swedish test that shows functional Swedish with a high degree of certainty, such as Swedex, also counts; Migrationsverket says Swedex tests cannot be taken from 31 December 2026.",
+        "A citizenship test in Swedish is coming: the Act has been amended to make it the main way to show Swedish once it is introduced. Migrationsverket says it will take a few years before the test is available.",
+        "Society: a pass grade in social studies (samhällskunskap) or basic social science subjects (samhällsorienterande ämnen) from the final year of compulsory school (or adapted or special school), from upper secondary school or folk high school studies at upper secondary level, or from municipal adult education. Migrationsverket lists the Komvux courses that count, from the basic courses up to Samhällskunskap 1b and 2.",
+        "Without such a grade, you take the citizenship test on Swedish society, which is in Swedish. The first test was held in August 2026.",
+        "Exemptions: the Swedish requirement does not apply to someone with a pass in Danish or Norwegian from the final year of school in another Nordic country. Migrationsverket says Nordic citizens and stateless people born in Sweden who are under 21 are exempt. Anyone may be exempted if a disability or other personal circumstances mean the knowledge cannot reasonably be asked of them. For children who apply, the requirement starts at 16."
+      ],
+      "sources": [
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 (the requirements)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11", "unit": "sfs:2001:82/11§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 13 (how knowledge is shown)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P13", "unit": "sfs:2001:82/13§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 13 a (Swedish)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P13a", "unit": "sfs:2001:82/13a§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 13 b (Danish or Norwegian grades)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P13b", "unit": "sfs:2001:82/13b§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 13 c (Swedish society)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P13c", "unit": "sfs:2001:82/13c§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 c (exceptions)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11c", "unit": "sfs:2001:82/11c§"},
+        {"label": "Migrationsverket: Read more about the requirement for knowledge of Swedish and Swedish society", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults.html#h-ReadmoreabouttherequirementforknowledgeofSwedishandSwedishsociety", "unit": "web:en/you-want-to-apply/swedish-citizenship/citizenship-for-adults/citizenship-for-adults#readmoreabouttherequirementforknowledgeofswedishandswedishsociety"}
+      ],
+      "golden": ["cit-swedish-test-1104-en", "cit-civics-1105-en"],
+      "reviewed": "2026-12-13"
+    },
+    {
+      "id": "dual-citizenship",
+      "topic": "citizenship",
+      "question": "Do I have to give up my current citizenship to become a Swedish citizen?",
+      "answer": "Not under Swedish law: giving up another citizenship is not one of the requirements, and Sweden allows dual and multiple citizenship. Whether you can keep your current citizenship depends on the law of that country, which you need to check yourself.",
+      "details": [
+        "The other way round, a Swedish citizen who becomes a citizen of another country can keep Swedish citizenship under Swedish law, although some countries do not allow dual citizenship.",
+        "Swedish citizenship ends by choice only through an application for release (befrielse). If you are not already a citizen of another country, release is granted on condition that you become one within a set time.",
+        "Migrationsverket warns of risks: the other country may not recognise your Swedish citizenship, so Swedish authorities may be able to help you there only to a limited extent, for example if you are arrested. Travelling to a third country on your other passport can cause similar problems.",
+        "One rule affects many dual citizens: someone born abroad who has never lived in Sweden, and has not stayed there in ways that show a connection with the country, loses Swedish citizenship at 22 unless they apply to keep it before then. This does not happen if it would leave them stateless."
+      ],
+      "sources": [
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 11 (the requirements)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P11", "unit": "sfs:2001:82/11§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 14 (loss at 22)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P14", "unit": "sfs:2001:82/14§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 15 (release)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P15", "unit": "sfs:2001:82/15§"},
+        {"label": "Migrationsverket: Dual and multiple citizenship", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/what-swedish-citizenship-means.html#h-sv-default-anchor", "unit": "web:en/you-want-to-apply/swedish-citizenship/what-swedish-citizenship-means#sv-default-anchor"}
+      ],
+      "golden": ["cit-dual-1108-en"],
+      "reviewed": "2026-12-13"
+    },
+    {
+      "id": "children-citizenship",
+      "topic": "citizenship",
+      "question": "Does my child become a Swedish citizen when I do?",
+      "answer": "Not if you become a citizen by application, as most adults do: you can then apply for your child, together with your own application or separately. Only a parent who becomes a citizen by notification (anmälan), as for example some Nordic citizens can, may bring a child along, and then only in some cases.",
+      "details": [
+        "By notification: a child under 18 who lives in Sweden becomes a citizen at the same time if the parent has sole custody, or shares custody with the other parent who is a Swedish citizen. If both parents with joint custody become citizens by notification at the same time, the child does too.",
+        "Applying for a child: those who have custody apply, and all of them must approve. A child aged 12 or over who is a citizen of another country must consent, unless illness or something similar permanently prevents it.",
+        "The child needs a proven identity, a permanent residence permit (or right of residence or residence status) and habitual residence in Sweden: three years for a child under 15, five years from 15, and two years for a stateless child under 15 or a Nordic citizen.",
+        "From 15 the child must also have lived an orderly and honourable life, and from 16 show knowledge of Swedish and Swedish society in the same ways as adults. There is no income requirement for children.",
+        "Some children with a temporary permit can apply without a permanent one, for example a child with a permit as a refugee or person in need of subsidiary protection, if the child has well-founded prospects of a permanent permit; that condition does not apply after ten years in Sweden. Children who are citizens of Denmark, Finland, Iceland or Norway do not need a permanent permit."
+      ],
+      "sources": [
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 10 (children of a parent who notifies)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P10", "unit": "sfs:2001:82/10§"},
+        {"label": "Swedish Citizenship Act (lag 2001:82 om svenskt medborgarskap), section 12 (applying for a child)", "url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-200182-om-svenskt-medborgarskap_sfs-2001-82/#P12", "unit": "sfs:2001:82/12§"},
+        {"label": "Migrationsverket: Swedish citizenship for the child of a parent who becomes a Swedish citizen through notification", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/citizenship-for-children/automatic-citizenship-for-children.html#h-SwedishcitizenshipforthechildofaparentwhobecomesaSwedishcitizenthroughnotification", "unit": "web:en/you-want-to-apply/swedish-citizenship/citizenship-for-children/automatic-citizenship-for-children#swedishcitizenshipforthechildofaparentwhobecomesaswedishcitizenthroughnotification"},
+        {"label": "Migrationsverket: Requirements for a child to become a Swedish citizen", "url": "https://www.migrationsverket.se/en/you-want-to-apply/swedish-citizenship/citizenship-for-children/citizenship-for-children.html#h-RequirementstobecomeaSwedishcitizen", "unit": "web:en/you-want-to-apply/swedish-citizenship/citizenship-for-children/citizenship-for-children#requirementstobecomeaswedishcitizen"}
+      ],
+      "golden": ["cit-child-1109-en"],
+      "reviewed": "2026-12-13"
     }
   ]
 }

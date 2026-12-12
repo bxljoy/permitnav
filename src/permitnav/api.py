@@ -1585,7 +1585,7 @@ def create_app(
 
         @app.api_route(faq.PATH, methods=["GET", "HEAD"], include_in_schema=False)
         def faq_page() -> HTMLResponse:
-            """Five common questions, answered by a person against their sources (permitnav.faq):
+            """Common questions, answered by a person against their sources (permitnav.faq):
             the whole page in the HTML, without the app's script. Open to everyone."""
             marked = faq_review(entries) if faq_review is not None else {}
             return HTMLResponse(

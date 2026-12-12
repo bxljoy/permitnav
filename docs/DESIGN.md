@@ -3223,3 +3223,42 @@ WARNING is logged. (Found by `/code-review high`.) The image now carries the
 citizenship file (Dockerfile, .dockerignore). On the scratch corpus the check reports 0 items
 needing review. As before, a clean drift check is not proof that the items are legally right,
 and it never changes an item's review date.
+
+### Citizenship questions in the FAQ (2026-12-13; drafted, awaiting the maintainer's review)
+
+**What.** Five citizenship entries beside the five work-permit ones on `/faq`: residence time,
+income, Swedish and knowledge of society, dual citizenship, and children. The page groups the
+entries by topic (`topic` in `faq.json`, `faq.TOPICS`), each group under its own heading. Its
+title, description and front-page link name both topics.
+
+**How they were written.** By hand, from the Citizenship Act (lag 2001:82) and Migrationsverket's
+English citizenship pages as they read in the corpus, the same way as the first five: not from
+the golden set's reference answers. The 12-word test caught two clauses that shared a statute's
+wording with a reference answer (the spouse's five years, the six months of social assistance);
+both were reworded. Each entry is tied to checked golden items (residence and absence; income;
+the Swedish test and civics; dual citizenship; the child of a new citizen), and their expected
+sources are among the entry's links.
+
+**Choices worth checking.**
+- *Where the sources differ, both are given.* The Act counts the three years without social
+  assistance back from the application (11 b §); Migrationsverket's page counts them from the
+  decision. The answer says so and tells someone near the limit to ask.
+- *The coming Swedish test is not dated.* Two amending acts change 13 and 13 a §§ (2026:448 and
+  2026:449), and the corpus keeps only one coming wording (a known parser gap). The answer says
+  that a test in Swedish is coming and will become the main route, gives Migrationsverket's "a
+  few years", and gives the Swedex date as the agency states it. It does not say when the route
+  through another test ends.
+- *Attributed, not asserted.* The 18–67 range for the maintenance requirement, the exemption of
+  Nordic citizens and of stateless people born in Sweden under 21 from the knowledge requirement,
+  and the warnings about dual citizenship are Migrationsverket's, and the answers say so.
+- *Children.* Only a parent who becomes a citizen by notification can bring a child along
+  (10 §); after an application, the child needs one of its own (12 §), as Migrationsverket's
+  page says. No income requirement for children: 12 § has none.
+
+**Checks.** On the scratch corpus the drift check finds no entry needing review. All twenty
+source units exist in production's corpus, and their current texts are identical to the ones the
+answers were written from (compared by hash, read-only). Riksdagen's page for the Act has an
+anchor for every section linked.
+
+**Not yet.** No lawyer has reviewed these answers. The maintainer reads them before publication;
+the `reviewed` date moves to the day of that reading if it is later.

@@ -1,4 +1,4 @@
-"""The public FAQ (permitnav.faq): five answers written and reviewed by a person, each tied to
+"""The public FAQ (permitnav.faq): ten answers written and reviewed by a person, each tied to
 golden items that ask the same thing and to the sources it links, which the drift check
 watches. See docs/DESIGN.md, "A public FAQ"."""
 
@@ -22,7 +22,8 @@ GOLDEN = {i.id: i for f in sorted((ROOT / "evals").glob("golden.*.jsonl")) for i
 
 def test_each_answer_is_dated_sourced_and_tied_to_golden_items() -> None:
     entries = faq.load()
-    assert len(entries) == 5
+    assert len(entries) == 10
+    assert {e.topic for e in entries} == set(faq.TOPICS)
     for e in entries:
         assert re.fullmatch(r"[a-z]+(-[a-z]+)*", e.id), e.id
         assert e.question.endswith("?") and e.answer and e.details, e.id
@@ -81,7 +82,15 @@ def test_the_page_says_what_it_is_and_when_each_answer_was_reviewed() -> None:
         assert e.question in page.replace("&#x27;", "'")
         for s in e.sources:
             assert s.url.replace("&", "&amp;") in page
-    assert page.count("Last checked against official sources: 9 December 2026.") == 5
+    work = "Last checked against official sources: 9 December 2026."
+    assert page.count(work) == 5  # the work-permit answers
+    assert page.count("Last checked against official sources:") == len(entries)
+    # Grouped by topic, each under its heading, in the order of faq.TOPICS.
+    tops = [page.index(f'<h2 class="faq-topic" id="{k}">') for k in faq.TOPICS]
+    assert tops == sorted(tops)
+    for e in entries:
+        at, k = page.index(f'id="{e.id}"'), list(faq.TOPICS).index(e.topic)
+        assert tops[k] < at and all(at < t for t in tops[k + 1 :]), e.id
     assert "They are not legal advice" in page and '<a href="/">Ask PermitNav</a>' in page
     assert "An unchanged source does not prove an answer right" in page
     assert "<script" not in page and "faq-due" not in page
@@ -133,7 +142,8 @@ def test_an_answer_whose_source_changed_is_due_for_review(watched: psycopg.Conne
     assert faq.due(watched, entries, today) == {}
     items = {i.id: i for i in faq.drift_items(entries)}
     assert set(items) == {f"faq:{e.id}" for e in entries}
-    assert all(i.as_of == date(2026, 12, 9) and i.review == "checked" for i in items.values())
+    reviewed = {f"faq:{e.id}": e.reviewed for e in entries}
+    assert all(i.as_of == reviewed[i.id] and i.review == "checked" for i in items.values())
     # Migrationsverket's page changes after the review: that answer is due, and only it.
     changed = datetime(2026, 12, 15, tzinfo=UTC)
     watched.execute("UPDATE unit_version SET observed_to = %s WHERE unit_id = %s", (changed, STOP))

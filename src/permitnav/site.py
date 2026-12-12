@@ -41,7 +41,7 @@ POINTS = (
 )
 NOTICE = "PermitNav is an AI. It is not legal advice; check with Migrationsverket before you act."
 # The front page's way to the FAQ (permitnav.faq), as the way in says it.
-FAQ_LINK = "Common questions about work permits, answered with their sources"
+FAQ_LINK = "Common questions about work permits and citizenship, answered with their sources"
 
 PRIVACY_TITLE = "Privacy and terms · PermitNav"
 PRIVACY_DESCRIPTION = (

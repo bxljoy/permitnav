@@ -146,9 +146,10 @@ def test_the_faq_is_a_page_of_its_own_that_needs_no_script(corpus: str, built: P
         for e in faq.load():
             assert html.escape(e.question) in text and html.escape(e.answer) in text
         assert (
-            text.count("Last checked against official sources:") == 5 and text.count("faq-due") == 1
+            text.count("Last checked against official sources:") == len(faq.load())
+            and text.count("faq-due") == 1
         )
-        assert asked == [5]
+        assert asked == [len(faq.load())]
 
         # A slash at the end: to the page in one step, by a relative address, whatever the
         # query says.
