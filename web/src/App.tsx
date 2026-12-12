@@ -26,14 +26,15 @@ const EXAMPLES = [
   "What salary do I need to get a work permit?",
   "Jag har blivit uppsagd. Hur lång tid har jag på mig att hitta ett nytt jobb?",
   "I have a work permit. Can my spouse come to Sweden and work too?",
+  "How long must I have lived in Sweden to become a Swedish citizen?",
 ];
 
 // What PermitNav is, in a headline and one sentence: said on the way in and again on the
 // empty page, in the same words.
-const HEADLINE = "Ask about Swedish work and residence permits";
+const HEADLINE = "Ask about Swedish permits and citizenship";
 // The way in says it for a visitor who does not know PermitNav yet.
 const WELCOME_HEADLINE = "Swedish immigration answers, backed by sources.";
-const WELCOME_ABOUT = "Ask about Swedish work and residence permits in English or Swedish.";
+const WELCOME_ABOUT = "Ask about Swedish work and residence permits and Swedish citizenship in English or Swedish.";
 // Left out on a phone, where the points under the sign-in say the same.
 const WELCOME_MORE = "See the laws, court rulings and Migrationsverket guidance behind the answers, including the rules that applied on a date you choose.";
 /** Said on the empty page to a visitor who has not signed in. */
@@ -494,7 +495,7 @@ function TokenScreen({ message, onToken }: { message: string | null; onToken: (t
     <main className="gate">
       <form className="gate-card" onSubmit={submit}>
         <h1>PermitNav</h1>
-        <p className="lede">Swedish work and residence permit rules, answered from the law and Migrationsverket's pages, with sources.</p>
+        <p className="lede">Swedish work and residence permit and citizenship rules, answered from the law and Migrationsverket's pages, with sources.</p>
         <p className="muted">Enter your access token to continue; it is kept in this browser only.</p>
         <label htmlFor="token">Access token</label>
         <input id="token" type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />

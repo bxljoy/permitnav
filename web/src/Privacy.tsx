@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean };
 
-export const UPDATED = "8 December 2026";
+export const UPDATED = "12 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -65,9 +65,9 @@ export function Privacy({ told }: { told: Told }) {
         <h1>Privacy and terms</h1>
         <p className="muted">Last updated {UPDATED}</p>
         <p>
-          PermitNav answers questions about Swedish work and residence permits from published law and Migrationsverket's
-          pages. This page says what happens to what you type, who receives it and what you can do about it, and sets
-          out the terms for using the service.
+          PermitNav answers questions about Swedish work and residence permits and Swedish citizenship from published
+          law and Migrationsverket's pages. This page says what happens to what you type, who receives it and what you
+          can do about it, and sets out the terms for using the service.
         </p>
 
         <h2>Who is responsible</h2>
@@ -128,8 +128,9 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           <li>We do not sell your data, show advertising or use trackers.</li>
           <li>
-            Do not type names, personal identity numbers, case numbers or details of your health: the answer does not
-            need them.
+            Do not type names, personal identity numbers, case numbers, details of your health, or details of any
+            crime or conviction: the answer does not need them. To ask about a rule, such as the conduct requirement for
+            citizenship, describe the situation in general terms.
           </li>
         </ul>
 
@@ -152,8 +153,8 @@ export function Privacy({ told }: { told: Told }) {
           </li>
         </ul>
         <p>
-          PermitNav does not ask for sensitive details such as your health, and does not need them. It makes no
-          decisions about you: it answers questions.
+          PermitNav does not ask for sensitive details such as your health, criminal record, religion or whether you
+          have protection status, and does not need them. It makes no decisions about you: it answers questions.
         </p>
 
         <h2>What we keep when you have an account</h2>

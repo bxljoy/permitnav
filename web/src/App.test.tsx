@@ -182,7 +182,7 @@ describe("the sign-in screen", () => {
   it("says what PermitNav is, plainly, and that it is not legal advice", () => {
     const html = words(screen({ enabled: true, google: true, registration: "open" }));
     expect(html).toContain("Swedish immigration answers, backed by sources.");
-    expect(html).toContain("Ask about Swedish work and residence permits in English or Swedish.");
+    expect(html).toContain("Ask about Swedish work and residence permits and Swedish citizenship in English or Swedish.");
     expect(html).toContain("including the rules that applied on a date you choose");
     for (const point of ["Cited legal sources", "Rules for the date you choose", "Clear when the answer is uncertain"]) expect(html).toContain(point);
     expect(html).toContain("When PermitNav cannot confirm a definite answer from its sources, it tells you.");

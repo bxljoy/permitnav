@@ -21,9 +21,9 @@ import re
 # WELCOME_ABOUT, WELCOME_MORE, the three points and the notice). Kept in step by a test.
 HEADLINE = "Swedish immigration answers, backed by sources."
 ABOUT = (
-    "Ask about Swedish work and residence permits in English or Swedish. See the laws, court"
-    " rulings and Migrationsverket guidance behind the answers, including the rules that"
-    " applied on a date you choose."
+    "Ask about Swedish work and residence permits and Swedish citizenship in English or"
+    " Swedish. See the laws, court rulings and Migrationsverket guidance behind the"
+    " answers, including the rules that applied on a date you choose."
 )
 POINTS = (
     (
