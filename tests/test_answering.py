@@ -1459,3 +1459,45 @@ def test_quotes_left_out_are_counted_not_kept() -> None:
         reply({"kind": "answered", "answer": "Yes [S1].", "quotes": [invented, elsewhere]}), ctx
     )
     assert answer.dropped_quotes == 2  # not in the source's words; for a source not given
+
+
+def test_an_item_can_accept_another_kind_as_right() -> None:
+    import dataclasses
+
+    from permitnav.answering.answerer import Answer
+    from permitnav.evals.answers import AnswerResult, kind_table
+    from tests.test_retriever import item
+
+    asks = item("c", "can I apply?", [], expected_kind="follow_up")
+    lenient = dataclasses.replace(asks, id="d", also_accepts=("answered",))
+    results = [
+        AnswerResult(asks, Answer(kind="answered", text="x")),
+        AnswerResult(lenient, Answer(kind="answered", text="x")),
+        AnswerResult(lenient, Answer(kind="follow_up", text="x")),
+        AnswerResult(lenient, Answer(kind="not_settled", text="x")),
+    ]
+    assert [r.correct for r in results] == [False, True, True, False]
+    (row,) = kind_table(results)
+    assert (row.n, row.correct) == (4, 2)
+
+
+def test_the_validator_checks_also_accepts(tmp_path) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    lines = [
+        json.loads(text)
+        for text in Path("evals/golden.citizenship.jsonl").read_text().splitlines()
+        if text.startswith('{"id": "cit-can-i-apply-1112-')
+    ]
+    assert len(lines) == 2  # the English item and its Swedish translation
+    for value, ok in ((["answered"], True), (["maybe"], False), ([], False)):
+        for line in lines:
+            line["also_accepts"] = value
+        path = tmp_path / "golden.jsonl"
+        path.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines))
+        run = subprocess.run(
+            [sys.executable, "scripts/validate_golden.py", str(path)], capture_output=True
+        )
+        assert (run.returncode == 0) is ok, value

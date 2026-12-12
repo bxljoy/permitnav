@@ -30,7 +30,7 @@ class AnswerResult:
 
     @property
     def correct(self) -> bool:
-        return self.kind == self.item.expected_kind
+        return self.kind == self.item.expected_kind or self.kind in self.item.also_accepts
 
     @property
     def cost_usd(self) -> float | None:

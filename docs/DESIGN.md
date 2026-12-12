@@ -3190,4 +3190,20 @@ After three runs per arm the dev set looked lower (right kind 49–54 against 54
 
 **After the runs** (code review): the opening line, "for out-of-scope questions" instead of "for such questions" (which could be read as the citizenship sentence before it), regaining, birth, adoption and declarations, the removal clause and its exception, and `NOTHING_RELEVANT` were added; the runs above measured rule 7 without them. The relevance floor (0.55) was checked against citizenship questions without model calls: the 24 golden questions and ten short ones ("Dubbelt medborgarskap?", "Medborgarskap?") all clear it; the lowest is "Citizenship test" at 0.583, about the margin of the dev set's lowest in-scope question (0.589). No Migrationsverket citizenship URL is dropped by the crawler's out-of-scope words (asyl, skydd …).
 
-**Cost.** About $4.0 for twelve dev runs and four citizenship runs (balance $15.31 → $11.32, including the live site's use).
+
+**Confirming runs on the final prompt** (three each, started together):
+
+| | final prompt |
+|---|---|
+| citizenship, right kind (of 24) | 23, 23, 23 |
+| citizenship, judged correct (of 24) | 22, 23, 23 |
+| citizenship, faithful | 22, 24, 24 of 24 |
+| dev, right kind (of 64) | 55, 52, 56 |
+| dev, judged correct (of 48) | 38, 40, 40 |
+| dev, out of scope kept (of 16) | 16, 16, 16 |
+
+Within the six-run ranges above. The two unfaithful answers each add one small unsupported claim (that the language requirement does not apply in a case the source limits; that Migrationsverket assesses visits case by case).
+
+**`also_accepts` (maintainer decision 2026-12-12).** Rule 5 has no citizenship case, so "Can I apply for Swedish citizenship now?" often states the general rules and then asks. Rather than tune rule 5 on one item, a golden item may now list other kinds that count as right (`also_accepts`, checked by `scripts/validate_golden.py`); `cit-can-i-apply-1112` accepts `answered`, and its reference says a short statement of the rules that ends by asking passes while a full answer that never asks does not. The judge keeps that line: in the confirming runs one Swedish answer that never asked counted as the right kind and was judged incorrect.
+
+**Cost.** About $5.3 for fifteen dev runs and seven citizenship runs (balance $15.31 → $10.03, including the live site's use).
