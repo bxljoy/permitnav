@@ -156,12 +156,12 @@ BARE_MARKER = re.compile(r"s\d+")  # a source marker written without its bracket
 BGE_M3_FLOOR = 0.55
 NOTHING_RELEVANT = (
     "PermitNav found nothing about this in its sources. It covers Swedish work permits and "
-    "their extensions, family members of work-permit holders, permanent residence and EU "
-    "long-term resident status. For other questions, contact the authority responsible, or "
-    "see Migrationsverket (www.migrationsverket.se).\n\n"
+    "their extensions, family members of work-permit holders, permanent residence, EU "
+    "long-term resident status and Swedish citizenship. For other questions, contact the "
+    "authority responsible, or see Migrationsverket (www.migrationsverket.se).\n\n"
     "PermitNav hittade inget om detta i sina källor. Tjänsten handlar om arbetstillstånd och "
     "förlängningar, familjemedlemmar till personer med arbetstillstånd, permanent "
-    "uppehållstillstånd och status som varaktigt bosatt i EU."
+    "uppehållstillstånd, status som varaktigt bosatt i EU och svenskt medborgarskap."
 )
 
 
