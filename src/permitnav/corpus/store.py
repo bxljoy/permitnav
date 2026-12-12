@@ -29,7 +29,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
 import psycopg
@@ -778,9 +778,19 @@ def relink_transitional(conn: psycopg.Connection, statute: Statute) -> int:
 
 def relink_rulings(conn: psycopg.Connection, rulings: Rulings) -> int:
     """Rebuild the rulings' citation links, e.g. after statute wordings changed their dates
-    or were withdrawn (links point at versions, so they can go stale)."""
+    or were withdrawn (links point at versions, so they can go stale). Only rulings already
+    stored: a newer download can hold rulings the next ruling ingest adds (a widened scope, a
+    new publication), and those are linked when they are stored."""
+    stored = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM unit WHERE id = ANY(%s)", ([u.unit_id for u in rulings.units],)
+        )
+    }
     with conn.transaction():
-        return _link_rulings(conn, rulings)
+        return _link_rulings(
+            conn, replace(rulings, units=[u for u in rulings.units if u.unit_id in stored])
+        )
 
 
 def _link_rulings(conn: psycopg.Connection, rulings: Rulings) -> int:

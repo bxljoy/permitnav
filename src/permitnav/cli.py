@@ -24,10 +24,14 @@ from permitnav.retrieval.retriever import MODES, RetrievalConfig
 # (2026-12-10). A page that answered wrongly (404, another layout) is not tried again.
 SFSR_RETRY_SECONDS = 300
 
-# Statutes in scope for the first version (D1).
+# Statutes in scope: the Aliens Act and Ordinance (D1), and since 2026-12 the Citizenship Act,
+# its ordinance and the Ordinance on the citizenship test (no chapters: references.CHAPTERLESS).
 STATUTES = {
     "2005:716": "Utlänningslag",
     "2006:97": "Utlänningsförordning",
+    "2001:82": "Lag om svenskt medborgarskap",
+    "2001:218": "Medborgarskapsförordning",
+    "2026:451": "Förordning om medborgarskapsprov",
 }
 
 if TYPE_CHECKING:
@@ -529,7 +533,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 def _statute_kind(sfs: str) -> str:
     """How the statute's act markers read: "Lag (2026:385)." or "Förordning (2026:1746)."."""
-    return "Förordning" if STATUTES.get(sfs, "").lower().endswith("förordning") else "Lag"
+    return "Förordning" if "förordning" in STATUTES.get(sfs, "").lower() else "Lag"
 
 
 def _history_inputs(sfs: str):
@@ -683,19 +687,23 @@ def _ingest_register(conn, statutes: Iterable[str]) -> int:
     from permitnav.sources.riksdagen import latest_fetch
     from permitnav.sources.sfsr import latest_feed, latest_register
 
+    # One statute's missing or unreadable register is reported and the others are still
+    # applied: a statute added while the register does not answer has none yet.
     registers, raws = [], []
+    status = 0
     for sfs in statutes:
         raw = latest_register(_raw_dir(), sfs)
         if raw is None:
             print(f"sfsr {sfs}: nothing downloaded yet; run `permitnav fetch --source sfsr`")
-            return 1
+            status = 1
+            continue
         try:
             registers.append(parse_register(raw.content.decode("utf-8"), sfs))
         except ValueError as error:
             print(f"sfsr {sfs}: not ingested: {error}")
-            return 1
+            status = 1
+            continue
         raws.append(raw)
-    status = 0
     feed: list = []
     if (feed_raw := latest_feed(_raw_dir())) is not None:
         try:  # the feed is early notice only: dating from the register still runs without it

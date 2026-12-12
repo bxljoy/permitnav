@@ -7,6 +7,11 @@ The excerpts are from https://data.riksdagen.se/dokument/sfs-2001-82.text, fetch
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
+import pytest
+
 from permitnav.answering.context import _section_of
 from permitnav.cli import _no_history
 from permitnav.parsing.references import (
@@ -144,10 +149,8 @@ def test_an_sfs_number_is_matched_whole() -> None:
     assert cited_units("enligt 3 § lagen (2001:820)", ACT, "") == []
 
 
-def test_citizenship_sections_are_not_looked_up_until_they_are_in_the_corpus() -> None:
-    """Until the sources are ingested, a question naming a citizenship section must not skip
-    the relevance floor or replace the search: nothing could be found for it."""
-    assert named_units("Vad säger 11 § medborgarskapslagen?") == []
+def test_citizenship_sections_are_looked_up_now_they_are_in_the_corpus() -> None:
+    assert named_units("Vad säger 11 § medborgarskapslagen?") == [f"{ACT}/11§"]
     assert named_units("6 kap. 2 § utlänningslagen") == ["sfs:2005:716/6kap/2§"]
 
 
@@ -302,3 +305,88 @@ def test_a_paragraph_ending_in_a_bracketed_reference_stays_in_its_section() -> N
     assert first.text.endswith("(jfr 4 §)")
     (second,) = sections(statute, f"{ACT}/2§")
     assert second.heading == "2 §"
+
+
+def test_the_citizenship_statutes_are_sources() -> None:
+    from permitnav.cli import STATUTES, _statute_kind
+    from permitnav.parsing import sfsr
+
+    for sfs in ("2001:82", "2001:218", "2026:451"):
+        assert sfs in STATUTES and sfs in sfsr.STATUTES
+        assert f"sfs:{sfs}" in STATUTE_NAMES
+    assert _statute_kind("2001:82") == "Lag"
+    assert _statute_kind("2001:218") == _statute_kind("2026:451") == "Förordning"
+    assert _statute_kind("2006:97") == "Förordning"
+
+
+def test_migrationsverkets_citizenship_pages_are_in_scope() -> None:
+    from permitnav.sources.migrationsverket import in_scope
+
+    site = "https://www.migrationsverket.se"
+    for path in (
+        "/du-vill-ansoka/svenskt-medborgarskap.html",
+        "/du-vill-ansoka/svenskt-medborgarskap/medborgarskap-for-vuxna/medborgarskap-for-vuxna.html",
+        "/du-vill-ansoka/svenskt-medborgarskap/behalla-aterfa-eller-befrias-fran-svenskt-medborgarskap/befrias-fran-svenskt-medborgarskap.html",
+        "/du-vantar-pa-beslut/svenskt-medborgarskap/du-vantar-pa-beslut-om-svenskt-medborgarskap.html",
+        "/du-har-fatt-beslut/svenskt-medborgarskap/du-har-fatt-nej-pa-din-ansokan.html",
+    ):
+        assert in_scope(site + path), path
+    # statistics and the news archive stay out
+    assert not in_scope(site + "/om-migrationsverket/statistik/svenskt-medborgarskap.html")
+    news = "/nyhetsarkiv/nyhetsarkiv/2026-11-12-mojligt-att-aterkalla-svenskt-medborgarskap.html"
+    assert not in_scope(site + news)
+
+
+def test_citizenship_rulings_are_kept_without_links_to_renumbered_sections() -> None:
+    from permitnav.parsing.ruling import parse_rulings
+
+    record = {
+        "id": "x",
+        "referatNummerLista": ["MIG 2023:8"],
+        "avgorandedatum": "2023-06-21",
+        "publiceringstid": "2023-06-22",
+        "innehall": "<p>Text.</p>",
+        "lagrumLista": [
+            {
+                "sfsNummer": "2001:82",
+                "referens": "11 § och 12 § lagen (2001:82) om svenskt medborgarskap",
+            },
+            {"sfsNummer": "2005:716", "referens": "5 kap. 5 § utlänningslagen (2005:716)"},
+        ],
+    }
+    (unit,) = parse_rulings(json.dumps([record]).encode()).units
+    assert unit.unit_id == "mig:2023:8"
+    assert unit.links == (("cites", "sfs:2005:716/5kap/5§"),)
+
+
+@pytest.mark.db
+def test_a_rulings_citizenship_citations_are_not_followed(conn) -> None:
+    """A ruling's "12 §" of the Citizenship Act is the section as numbered when it was decided:
+    only today's wordings are stored, so the citation is not followed (nor linked)."""
+    from datetime import UTC, datetime
+
+    from permitnav.corpus.store import ingest_rulings
+    from permitnav.parsing.ruling import parse_rulings
+    from permitnav.retrieval.retriever import RetrievalConfig, Retriever
+    from permitnav.sources.raw import RawFetch
+
+    record = {
+        "id": "x",
+        "referatNummerLista": ["MIG 2023:8"],
+        "avgorandedatum": "2023-06-21",
+        "publiceringstid": "2023-06-22",
+        "innehall": "<p>Text.</p>",
+        "lagrumLista": [
+            {"sfsNummer": "2001:82", "referens": "12 § lagen (2001:82) om svenskt medborgarskap"},
+            {"sfsNummer": "2005:716", "referens": "5 kap. 5 § utlänningslagen (2005:716)"},
+        ],
+    }
+    content = json.dumps([record]).encode()
+    raw = RawFetch("domstol", "u", datetime(2026, 12, 1, tzinfo=UTC), content, "h", 200)
+    ingest_rulings(conn, raw, parse_rulings(content))
+    (version,) = conn.execute("SELECT id FROM unit_version WHERE unit_id = 'mig:2023:8'").fetchone()
+    embedder = SimpleNamespace(model_id="BAAI/bge-m3", dims=1024)
+    config = RetrievalConfig(translate=False)
+    retriever = Retriever(conn, embedder, config, None, None)  # type: ignore[arg-type]
+    cited = retriever._cites(version)
+    assert cited == {"sfs:2005:716/5kap/5§"}

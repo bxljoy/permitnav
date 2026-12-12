@@ -40,7 +40,7 @@ from permitnav import tracing
 from permitnav.corpus.indexing import EMBEDDING_TABLES, to_pgvector
 from permitnav.embedding.port import Embedder
 from permitnav.negation import rules_out
-from permitnav.parsing.references import named_units
+from permitnav.parsing.references import CHAPTERLESS, named_units
 from permitnav.reranking.port import Reranker
 from permitnav.retrieval.translate import Translator, is_swedish
 from permitnav.retrieval.variants import collapse_variants, preferred_siblings, with_siblings
@@ -459,12 +459,20 @@ class Retriever:
 
     def _cites(self, version_id: int) -> set[str]:
         """The statute sections a stored wording cites ("5 kap. 3 j § utlänningslagen"),
-        worked out once per wording."""
+        worked out once per wording. A ruling's citations of a statute without chapters are
+        left out: the Citizenship Act was renumbered on 2026-06-06 and only its current
+        wordings are stored, so a 2023 ruling's "12 §" is not today's 12 § (as in its links,
+        `parsing.ruling._renumbered`)."""
         if version_id not in self._citations:
             row = self._conn.execute(
-                "SELECT text FROM unit_version WHERE id = %s", (version_id,)
+                "SELECT v.text, u.source_type FROM unit_version v JOIN unit u ON u.id = v.unit_id"
+                " WHERE v.id = %s",
+                (version_id,),
             ).fetchone()
-            self._citations[version_id] = set(named_units(row[0])) if row else set()
+            cited = set(named_units(row[0])) if row else set()
+            if row and row[1] == "ruling":
+                cited = {u for u in cited if u.split("/", 1)[0] not in CHAPTERLESS}
+            self._citations[version_id] = cited
         return self._citations[version_id]
 
     def _ranking(
