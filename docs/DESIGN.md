@@ -3145,3 +3145,24 @@ The maintainer chose Swedish citizenship as the first area beyond the current sc
 **The register with new statutes.** A statute whose register page is missing (the three new ones, until the register answers) or unreadable is reported and skipped; the others are still applied, so the Aliens statutes keep being dated and new amending acts still raise their alert. A register page with no amending acts is still read as a format change (all five statutes have been amended; the test ordinance by SFS 2026:1194), and now stops only that statute.
 
 **Also fixed.** `ingest --source riksdagen` (and `sfsr`) rebuilt the rulings' links from the latest ruling download, which can hold rulings not stored yet (here, the newly in-scope ones): a foreign-key error stopped the ingest. Only stored rulings are relinked now; the others are linked when the ruling ingest stores them.
+
+### Citizenship retrieval (2026-12-12, citizenship step 3)
+
+**Statute names and parts in headings.** Every Aliens Act chunk starts with its chapter title ("6 kap. Arbetstillstånd, 2 §"), which ties a section to its subject for both searches. A statute without chapters had only the subheading directly above a section, so most sections started bare: "11 b § Försörjningskravet i 11 § första stycket 5 är uppfyllt om …" never says citizenship, and the income section was not found in either language. A section of a statute without chapters now gets the statute's name and the last subheading before it, the part it sits in, as a chaptered section gets its chapter title: "Lag (2001:82) om svenskt medborgarskap, Förvärv av svenskt medborgarskap efter ansökan (naturalisation), 11 b §". Chaptered headings are unchanged. The heading is also what the site shows for a source.
+
+**A changed heading rebuilds the chunks, at index time.** Chunks are built once per wording and start with the heading, so a heading change on an unchanged wording left the old chunk text. `index` now finds wordings with a `structure` chunk that does not start with its unit's heading, builds their new text and point chunks, puts the new heading in front of their descriptions (kept: they cost a model call), embeds all of these first and then swaps them in with their vectors in one transaction (`indexing.rebuild_stale_headings`). Both searches join the vector table, so a chunk without a vector is found by neither: building first and swapping last means a wording is never without findable chunks, and a failed embedding changes nothing. It runs after the routine embedding, so a failure cannot hold new wordings back (it is reported and `index` exits 1, which the refresh reports), and 50 wordings at a time; the number of vectors returned is checked. Ingest only stores the new heading; `index --no-embed` leaves stale chunks for the next full run; `fixed500` chunks hold no heading and are left alone. A read-only check found no stale chunk on the live corpus before this change, so the night after the merge rebuilds only the three citizenship statutes (about 100 wordings). Web page sections whose heading Migrationsverket changes are rebuilt too, where before their chunks kept the old heading.
+
+**One part per section.** A unit has one heading (the store keeps the last wording's), and its chunks are built from it, so a section's part is the subheading in force today for all its wordings, whichever order they come in. A part that only starts later does not replace it; a section's own subheading is its part. (Its own subheading follows the last wording, as it always has for chaptered statutes.)
+
+**Measured** (scratch corpus as in step 1b, recorded queries with translation as in production; the queries for the citizenship items are recorded in `evals/queries.citizenship.json`, 12 translations, no measurable spend):
+
+| slice | before | after |
+|---|---|---|
+| citizenship (24 draft items) R@5 / R@10 / MRR | 0.79 / 0.88 / 0.52 | 0.85 / 0.92 / 0.56 |
+| citizenship, law items R@5 | — | 0.95 |
+| dev R@5 / MRR | 0.62 / 0.42 | 0.62 / 0.42 |
+| versions R@5 / MRR | 0.75 / 0.39 | 0.75 / 0.39 |
+
+The income items now find 11 b § (ranks 4 and 4) and the Swedish spouse item finds 11 a § at rank 2. One loss: for "fined 60 day-fines, can I become a citizen?" 11 a § now outranks 11 §, whose fourth point (an orderly and honourable life) the question does not word; Migrationsverket's conduct section is still found (ranks 3 and 1). Still not found: the Swedish dual-citizenship question finds the release pages ("befrias") instead of "Sverige tillåter dubbelt medborgarskap", a page question for later.
+
+**Targets.** The citizenship slice must keep R@5 ≥ 0.80 and MRR ≥ 0.50, with the income items (`cit-income-1103-en`, `-sv`) found. They become a CI gate (`retrieval-eval`) once the items are checked and the eval corpus snapshot holds the citizenship sources; until then they are checked by hand on a scratch corpus before a change to retrieval.

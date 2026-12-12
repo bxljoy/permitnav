@@ -72,7 +72,10 @@ def test_sections_get_ids_without_a_chapter() -> None:
 def test_a_heading_ending_in_a_bracketed_term_is_a_heading() -> None:
     statute = parse_statute(TEXT, url=URL)
     (eleven,) = sections(statute, f"{ACT}/11§")
-    assert eleven.heading == "Förvärv av svenskt medborgarskap efter ansökan (naturalisation), 11 §"
+    assert eleven.heading == (
+        "Lag (2001:82) om svenskt medborgarskap,"
+        " Förvärv av svenskt medborgarskap efter ansökan (naturalisation), 11 §"
+    )
     (ten,) = sections(statute, f"{ACT}/10§")
     assert "naturalisation" not in ten.text
 
@@ -83,7 +86,7 @@ def test_a_paragraph_ending_in_a_citation_stays_in_its_section() -> None:
     (first,) = sections(statute, f"{ACT}/1§")
     assert first.text.endswith("lagen (2005:716)")
     (second,) = sections(statute, f"{ACT}/2§")
-    assert second.heading == "2 §"
+    assert second.heading == "Lag (2001:82) om svenskt medborgarskap, 2 §"
 
 
 def test_a_date_that_may_come_earlier_is_not_a_start_date() -> None:
@@ -304,7 +307,7 @@ def test_a_paragraph_ending_in_a_bracketed_reference_stays_in_its_section() -> N
     (first,) = sections(statute, f"{ACT}/1§")
     assert first.text.endswith("(jfr 4 §)")
     (second,) = sections(statute, f"{ACT}/2§")
-    assert second.heading == "2 §"
+    assert second.heading == "Lag (2001:82) om svenskt medborgarskap, 2 §"
 
 
 def test_the_citizenship_statutes_are_sources() -> None:
@@ -390,3 +393,156 @@ def test_a_rulings_citizenship_citations_are_not_followed(conn) -> None:
     retriever = Retriever(conn, embedder, config, None, None)  # type: ignore[arg-type]
     cited = retriever._cites(version)
     assert cited == {"sfs:2005:716/5kap/5§"}
+
+
+def test_a_section_without_its_own_heading_carries_the_statutes_name_and_part() -> None:
+    """Without chapters a section's text may never name its subject ("11 b §
+    Försörjningskravet …"): the statute's name and the last subheading stand in for the
+    chapter title that every Aliens Act chunk starts with."""
+    statute = parse_statute(TEXT, url=URL)
+    (ten,) = sections(statute, f"{ACT}/10§")
+    assert ten.heading == "Lag (2001:82) om svenskt medborgarskap, 10 §"
+    part = "Förvärv av svenskt medborgarskap efter ansökan (naturalisation)"
+    assert {u.heading for u in sections(statute, f"{ACT}/13§")} == {
+        f"Lag (2001:82) om svenskt medborgarskap, {part}, 13 §"
+    }
+
+
+def test_chaptered_headings_are_unchanged() -> None:
+    from tests.test_ingest import FIXTURE
+
+    statute = parse_statute(FIXTURE, url="u")
+    assert all(
+        u.heading.split(",")[0].split(" kap.")[0].strip().isalnum()
+        for u in statute.units
+        if u.source_type == "statute"
+    )
+
+
+class _Embedder:
+    model_id = "BAAI/bge-m3"
+    dims = 1024
+
+    def __init__(self, fail: bool = False, short: bool = False) -> None:
+        self.fail, self.short = fail, short
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if self.fail:
+            raise RuntimeError("out of memory")
+        return [[0.0] * 1023 + [1.0] for _ in texts[1:] if self.short] or [
+            [0.0] * 1023 + [1.0] for _ in texts
+        ]
+
+    def embed_query(self, text: str) -> list[float]:
+        return [0.0] * 1023 + [1.0]
+
+
+@pytest.mark.db
+def test_a_changed_heading_rebuilds_the_units_chunks_at_index_time(conn) -> None:
+    """Chunks are built once per wording and start with the heading. A heading change on an
+    unchanged wording is caught by `index`: the new text and point chunks and the renamed
+    descriptions are embedded first and swapped in with their vectors in one transaction;
+    other strategies and other units are left alone, and a failed embedding changes nothing."""
+    from datetime import UTC, datetime
+
+    from permitnav.corpus.indexing import (
+        build_chunks,
+        build_points,
+        embed_chunks,
+        rebuild_stale_headings,
+    )
+    from permitnav.corpus.store import ingest_statute
+    from permitnav.sources.raw import RawFetch
+
+    def ingest(text: str, day: int) -> None:
+        raw = RawFetch(
+            "riksdagen", URL, datetime(2026, 12, day, tzinfo=UTC), text.encode(), f"h{day}", 200
+        )
+        ingest_statute(conn, raw, parse_statute(text, url=URL))
+
+    def chunks(unit: str) -> list[tuple[str, str, str, bool]]:
+        return conn.execute(
+            "SELECT c.strategy, c.kind, c.text, e.chunk_id IS NOT NULL FROM chunk c"
+            " JOIN unit_version v ON v.id = c.version_id"
+            " LEFT JOIN chunk_embedding_bge_m3 e ON e.chunk_id = c.id"
+            " WHERE v.unit_id = %s ORDER BY c.strategy, c.ordinal",
+            (unit,),
+        ).fetchall()
+
+    part = "Förvärv av svenskt medborgarskap efter ansökan (naturalisation)\n\n"
+    ingest(TEXT.replace(part, ""), 1)  # 11 § and 13 § without their part
+    build_chunks(conn, "structure")
+    build_chunks(conn, "fixed500")
+    build_points(conn)
+    (version,) = conn.execute(
+        "SELECT id FROM unit_version WHERE unit_id = %s", (f"{ACT}/11§",)
+    ).fetchone()
+    old = "Lag (2001:82) om svenskt medborgarskap, 11 §"
+    conn.execute(
+        "INSERT INTO chunk (version_id, strategy, ordinal, text, ts_config, kind)"
+        " VALUES (%s, 'structure', 1000, %s, 'swedish', 'description')",
+        (version, f"{old}\n\nWho can be naturalised.\n\nSecond paragraph."),
+    )
+    embed_chunks(conn, _Embedder())
+    before = chunks(f"{ACT}/11§")
+    one_before = chunks(f"{ACT}/1§")
+
+    ingest(TEXT, 2)  # the same wording of 11 §, now under its part
+    assert build_chunks(conn, "structure") == 0
+    with pytest.raises(RuntimeError):
+        rebuild_stale_headings(conn, _Embedder(fail=True))
+    assert chunks(f"{ACT}/11§") == before  # still findable: nothing swapped
+    with pytest.raises(ValueError, match="vectors for"):
+        rebuild_stale_headings(conn, _Embedder(short=True))  # one vector missing
+    assert chunks(f"{ACT}/11§") == before
+    assert rebuild_stale_headings(conn, _Embedder(), group=1) >= 2  # 11 § and 13 §
+    new = f"Lag (2001:82) om svenskt medborgarskap, {part.strip()}, 11 §"
+    after = chunks(f"{ACT}/11§")
+    structure = [c for c in after if c[0] == "structure"]
+    assert [c[1] for c in structure] == ["text", "description", "point", "point"]
+    assert all(c[2].startswith(new + "\n\n") and c[3] for c in structure)
+    assert structure[1][2] == f"{new}\n\nWho can be naturalised.\n\nSecond paragraph."
+    assert [c for c in after if c[0] == "fixed500"] == [c for c in before if c[0] == "fixed500"]
+    assert chunks(f"{ACT}/1§") == one_before
+    assert rebuild_stale_headings(conn, _Embedder()) == 0  # nothing left stale
+
+
+def test_the_part_is_the_subheading_in_force_today() -> None:
+    """A unit has one heading, so a section's part is the subheading in force today for all
+    its wordings, whichever order the wordings come in; a section's own subheading is its
+    part."""
+    head = (
+        "1 § Inledning. Lag (2014:481).\n\n"
+        "/Rubriken upphör att gälla U:2027-01-01/\nGammal rubrik\n\n"
+        "/Rubriken träder i kraft I:2027-01-01/\nNy rubrik\n\n"
+    )
+    old2 = "2 § /Upphör att gälla U:2027-01-01/\nGammal lydelse. Lag (2026:1).\n\n"
+    new2 = "2 § /Träder i kraft I:2027-01-01/\nNy lydelse. Lag (2026:2).\n\n"
+    rest = (
+        "3 § Gemensam lydelse. Lag (2026:1).\n\n"
+        "4 § /Upphör att gälla U:2027-01-01/\nGammal fjärde. Lag (2026:1).\n\n"
+        "4 § /Träder i kraft I:2027-01-01/\nNy fjärde. Lag (2026:2).\n"
+    )
+    name = "Lag (2001:82) om svenskt medborgarskap"
+    for text in (HEADER + head + old2 + new2 + rest, HEADER + head + new2 + old2 + rest):
+        statute = parse_statute(text, url=URL)
+        assert statute.warnings == []
+        two = {u.heading for u in sections(statute, f"{ACT}/2§")}
+        assert two == {f"{name}, Gammal rubrik, 2 §", f"{name}, Ny rubrik, 2 §"}
+        assert {u.heading for u in sections(statute, f"{ACT}/3§")} == {
+            f"{name}, Gammal rubrik, 3 §"
+        }
+        assert {u.heading for u in sections(statute, f"{ACT}/4§")} == {
+            f"{name}, Gammal rubrik, 4 §"
+        }
+    # a part that only starts later does not replace the one in force
+    later = HEADER + (
+        "1 § Inledning. Lag (2014:481).\n\n"
+        "Gällande del\n\n"
+        "2 § Första. Lag (2014:481).\n\n"
+        "/Rubriken träder i kraft I:2027-01-01/\nNy del\n\n"
+        "5 § Femte. Lag (2014:481).\n\n"
+        "6 § /Träder i kraft I:2027-01-01/\nSjätte. Lag (2026:2).\n"
+    )
+    statute = parse_statute(later, url=URL)
+    assert [u.heading for u in sections(statute, f"{ACT}/6§")] == [f"{name}, Gällande del, 6 §"]
