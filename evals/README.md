@@ -11,7 +11,7 @@ The questions PermitNav is measured against. The design behind the format is in 
 | `evals/golden.situational.jsonl` | Situational slice (phase 5): 4 scenarios × EN/SV that describe a situation without naming the rule, aimed at law sections no retrieved source cited in the failure analysis (ordinance rules for a worker's family, 5 kap. 7 §, 7 kap. 7 e §). Checked 2026-11-24. | Yes |
 | `evals/golden.kinds.jsonl` | Which kind of answer (2026-11-26): 5 scenarios × EN/SV for rule 5 of the answer prompt. A question about getting a work permit that names no special kind is answered for the ordinary permit; a special kind that is described but not named (a company transfer, berry picking) gets its own rules; a question about what a person may do is asked back. Reviewed by the maintainer 2026-11-26. Kept apart from the dev set, whose pairs decide the judge's calibration sample and the recorded queries. |
 | `evals/golden.regressions.jsonl` | Regression slice (2026-11-29): 5 scenarios × EN/SV taken from errors found in reviewed production answers: the ordinary permit's salary rule applied to a seasonal permit, a ruling's conclusion reversed (MIG 2024:16), a lower court's reasoning given as the appeal court's (MIG 2024:12, MIG 2019:19), and false doubt that a section still applies (6 c kap. 6 §). The first golden items that expect a ruling. `evals/regressions.claims.json` lists, per scenario, the claims an answer must make, may make and must not make: metadata for a person reviewing an answer, read by no scorer. Not a CI gate: the CI corpus snapshot holds the three rulings but not the position papers, and no queries are recorded for it. | Yes |
-| `evals/golden.citizenship.jsonl` | Citizenship slice (2026-12-12, citizenship step 2): 12 scenarios × EN/SV on the Citizenship Act as amended on 6 June 2026 and Migrationsverket's citizenship pages: residence periods, a partner of a Swedish citizen, income, the Swedish requirement while no Swedish test exists (Swedex ends 31 Dec 2026), civics grades, time abroad, waiting periods after a fine, dual citizenship, a child after a parent's naturalisation, loss at 22, a temporary work permit, and a question that needs follow-up. Reviewed and checked 2026-12-12. Recorded queries: `evals/queries.citizenship.json`. Targets R@5 ≥ 0.80, MRR ≥ 0.50 (docs/DESIGN.md, citizenship step 3). Not a CI gate yet: the CI corpus snapshot does not hold the citizenship sources. | Yes |
+| `evals/golden.citizenship.jsonl` | Citizenship slice (2026-12-12, citizenship step 2): 12 scenarios × EN/SV on the Citizenship Act as amended on 6 June 2026 and Migrationsverket's citizenship pages: residence periods, a partner of a Swedish citizen, income, the Swedish requirement while no Swedish test exists (Swedex ends 31 Dec 2026), civics grades, time abroad, waiting periods after a fine, dual citizenship, a child after a parent's naturalisation, loss at 22, a temporary work permit, and a question that needs follow-up. Reviewed and checked 2026-12-12. Recorded queries: `evals/queries.citizenship.json`. Targets R@5 ≥ 0.80, MRR ≥ 0.50 (docs/DESIGN.md, citizenship step 3). A CI gate since `eval-corpus-2026-12-13`, which holds the citizenship sources: minimums R@5 0.85, MRR 0.55, just under that snapshot's 0.8542 and 0.5565. | Yes |
 | `private/golden.holdout.jsonl` | Hold-out, 30–40 items. Run once per milestone, never tuned on. | **No**, never committed |
 | `private/questions-inbox.md` | Raw real questions, before sanitising. | **No**, never committed |
 
@@ -151,13 +151,14 @@ requests from forks:
   rebuilt from the official SFS acts (phase 4; also no copyright). Never the change log, and
   never Migrationsverket's legal position papers: the export keeps only the kinds of source
   named in `snapshot.SOURCE_TYPES`, so a database that holds the papers (production's does)
-  can be exported as it is. CI checks its sha256. `eval-corpus-2026-12-06` is what
-  production's sources showed on 6 December 2026; the two before it were the reading of
-  23 November.
+  can be exported as it is. CI checks its sha256. `eval-corpus-2026-12-13` is what
+  production's sources showed on 13 December 2026, the first with the Citizenship Act and
+  Migrationsverket's citizenship pages; `eval-corpus-2026-12-06` was the reading of
+  6 December, and the two before it of 23 November.
 - **The questions** are replayed from `queries.dev.json`: each dev question's bge-m3 vector,
   its Swedish translation and the translation's vector, recorded from a local run. The
   version-dependent slice (`golden.versions.jsonl`) has its own, `queries.versions.json`, and
-  its own minimums.
+  its own minimums; so has the citizenship slice (`queries.citizenship.json`).
 - **The gate**: the job fails if overall R@5 or MRR fall below the minimums in the workflow,
   or if an item named with `--must-find` has an expected source group missing from the top
   eight (item 104, and item 201, which is found only through a point of its law section).
