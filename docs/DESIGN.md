@@ -3244,7 +3244,8 @@ sources are among the entry's links.
   assistance back from the application (11 b §); Migrationsverket's page counts them from the
   decision. The answer says so and tells someone near the limit to ask.
 - *The coming Swedish test is not dated.* Two amending acts change 13 and 13 a §§ (2026:448 and
-  2026:449), and the corpus keeps only one coming wording (a known parser gap). The answer says
+  2026:449), and the corpus kept only one coming wording (a parser gap, closed the same day:
+  "Two coming wordings of one section" below). The answer says
   that a test in Swedish is coming and will become the main route, gives Migrationsverket's "a
   few years", and gives the Swedex date as the agency states it. It does not say when the route
   through another test ends.
@@ -3289,3 +3290,25 @@ asked again (12 calls, $0.0011); same numbers.
 **The smoke job** moves to the new snapshot too, and runs only on main, so it was run locally on
 the snapshot before the merge (found by the second `/code-review high`): the dev smoke slice
 12 of 12, the kinds slice (`golden.kinds.jsonl`, no failure allowed) 4 of 4, about $0.035.
+
+### Two coming wordings of one section (2026-12-13)
+
+**The gap.** Medborgarskapslagen 13 and 13 a §§ each carry three wordings in the consolidated
+text: today's (2026:447), ending by 1 October 2027 at the latest; one from 2026:448, starting by
+that date ("eller den tidigare dag som regeringen bestämmer", which the parser treats as
+undecided); and one from 2026:449, starting on a day the government decides. The parser's
+same-day rule (keep the later of two wordings of a unit with the same start) saw two wordings
+with no start and dropped the 2026:448 one, and every ingest of the Act reported it as a
+conflict.
+
+**The fix.** Wordings waiting for a start are told apart by their amending act as well; two
+from the same act are still one read twice. The store needed no change: such wordings take no
+part in its one-wording-per-day rule, and it matches wordings by text. Nothing that answers
+questions sees them either (they never apply on a date), so answers do not change; the corpus
+and the Act's history are now complete.
+
+**Checked.** Parsing today's text of all five statutes in scope with the old and the new parser
+differs by exactly the two 2026:448 wordings, and the two conflicts are gone. Ingested into a
+scratch copy of the citizenship corpus: two wordings added (logged `added`), a second ingest
+finds nothing new, and the drift check (citizenship items and the FAQ) finds nothing to review.
+Production takes them in at the first nightly refresh after the deploy.

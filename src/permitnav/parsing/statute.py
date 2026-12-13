@@ -8,7 +8,8 @@ What the format looks like, and how it is handled:
 
 - Each section ends with the act that last changed it: "Lag (2026:295)." → amended_by.
 - A section about to change appears twice, marked "/Upphör att gälla U:2028-01-01/" and
-  "/Träder i kraft I:2028-01-01/" → two units with the same id and adjoining dates.
+  "/Träder i kraft I:2028-01-01/" → two units with the same id and adjoining dates. Two
+  amending acts can each announce a coming wording → one unit per wording.
 - Repealed sections read "N § Har upphävts genom lag (…)." → listed in `repealed`, no unit.
 - Subheadings sit on their own between sections → added to the next section's heading.
 - Lines inside a section may start with a reference like "2 § första stycket"; a block only
@@ -581,15 +582,26 @@ def _apply_in_force_dates(statute: Statute) -> None:
 
 
 def _drop_same_day_duplicates(statute: Statute) -> None:
-    """Keep only the last of several wordings of one unit that start on the same day."""
-    last_index: dict[tuple[str, date | None, str | None], int] = {}
+    """Keep only the last of several wordings of one unit that start on the same day.
+
+    Wordings waiting for a start date are told apart by their amending act: a section can
+    carry two coming wordings from different acts (medborgarskapslagen 13 § in 2026: one from
+    2026:448, starting by a latest date the government may bring forward, and one from
+    2026:449, on a day it decides). Neither has a date, but both are announced, and the store
+    keeps any number of them (they take no part in its one-wording-per-day rule).
+    """
+
+    def key(unit: ParsedUnit) -> tuple[str, date | None, str | None, str | None]:
+        act = unit.amended_by if unit.pending == "starts" else None
+        return (unit.unit_id, unit.valid_from, unit.pending, act)
+
+    last_index: dict[tuple[str, date | None, str | None, str | None], int] = {}
     for i, unit in enumerate(statute.units):
         if unit.source_type == "statute":
-            last_index[(unit.unit_id, unit.valid_from, unit.pending)] = i
+            last_index[key(unit)] = i
     kept = []
     for i, unit in enumerate(statute.units):
-        key = (unit.unit_id, unit.valid_from, unit.pending)
-        if unit.source_type == "statute" and last_index[key] != i:
+        if unit.source_type == "statute" and last_index[key(unit)] != i:
             statute.conflicts.append(
                 f"{unit.unit_id}: two wordings from {unit.valid_from or 'an unknown date'}; "
                 "kept the later one in the text"
