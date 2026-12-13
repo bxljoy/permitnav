@@ -254,6 +254,7 @@ def add_routes(
     maintainer_token: Callable[[], bool] = lambda: False,
     daily_questions: int | None = None,
     guest_questions: int | None = None,
+    mcp: bool = False,
 ) -> None:
     """`/auth/config` always (the page asks it what to show); the rest only with accounts.
     `conversations`: a signed-in person's conversations are kept on the server, which the
@@ -264,7 +265,8 @@ def add_routes(
     the service enforces counts them (None: no such limit), for the page to say.
     `guest_questions`: the questions one internet address may ask in a day without an
     account (None: an account is needed), which the page must know before it lets a
-    visitor ask."""
+    visitor ask. `mcp`: assistants may use PermitNav over MCP (/mcp), signed in as the
+    person, which the notice must know before it speaks of them."""
 
     @app.get("/auth/config")
     def config() -> dict[str, Any]:
@@ -288,6 +290,8 @@ def add_routes(
             **({"daily_questions": daily_questions} if daily_questions else {}),
             # Said only where it is so: a visitor may ask this many a day without signing in.
             **({"guest_questions": guest_questions} if guest_questions else {}),
+            # Said only where it is so: an assistant may use PermitNav, signed in as you.
+            **({"mcp": True} if mcp else {}),
             **about,
         }
 

@@ -289,6 +289,20 @@ describe("the privacy notice", () => {
     expect(text(page("loading"))).toContain("What we keep when you ask without an account");
   });
 
+  it("speaks of connecting an AI assistant only where the server offers it", () => {
+    const offered = text(page({ ...(by({ name: "Example AB" }) as object), mcp: true } as Told));
+    expect(offered).toContain("If you connect an AI assistant");
+    expect(offered).toContain("once you allow it on a page of ours while signed in");
+    expect(offered).toContain("counts against your questions for the day");
+    expect(offered).toContain("Nothing it asks is saved with your conversations.");
+    expect(offered).toContain("Our server stores nothing for the connection");
+    expect(offered).toContain("Signing out in that browser, signing out everywhere or deleting your account ends its access");
+    expect(offered).toContain("not under this notice");
+    expect(text(page(by({ name: "Example AB" })))).not.toContain("If you connect an AI assistant");
+    // Not known yet: described as offered, the case that tells a person more.
+    expect(text(page("loading"))).toContain("If you connect an AI assistant");
+  });
+
   it("says nothing is kept on the server where the server keeps no conversations", () => {
     const off = text(page(by({ name: "Example AB" }, false)));
     expect(off).toContain(

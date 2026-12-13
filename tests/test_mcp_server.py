@@ -15,7 +15,7 @@ pytest.importorskip("mcp")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from permitnav.api import GUEST_DAILY_LIMIT, TOO_MANY_SEARCHES, create_app  # noqa: E402
+from permitnav.api import MCP_BUSY, TOO_MANY_SEARCHES, create_app  # noqa: E402
 from permitnav.llm.port import LLMError  # noqa: E402
 from permitnav.spend import SpendCapReached  # noqa: E402
 from tests.test_api import AUTH, MAINTAINER, TOKEN, FakeService  # noqa: E402
@@ -201,68 +201,273 @@ def test_an_mcp_question_is_traced_as_its_own_question(spans) -> None:
     assert roots[0].attributes["permitnav.via"] == "mcp"
 
 
-# --- without an account (a real database) -----------------------------------------------
+def test_only_so_many_mcp_calls_run_at_once(monkeypatch) -> None:
+    import threading
 
-
-def guest_site(corpus: str, daily: int = 2):
-    """A site with accounts and questions without one, and MCP: the app and its limit."""
-    from tests.test_conversations import Site
-    from tests.test_guests import guests
-
-    site = Site(corpus)
-    limit = guests(corpus, daily)
-    app = create_app(
-        site.service, token=TOKEN, auth=site.auth, store=site.store, guests=limit, mcp=True
-    )
-    return app, limit
-
-
-@pytest.mark.db
-def test_an_assistant_asks_without_an_account_counted_by_its_address(corpus: str) -> None:
-    from tests.test_auth import SITE
-    from tests.test_guests import HOME, OFFICE
-
-    app, limit = guest_site(corpus, daily=1)
-    with TestClient(app, base_url=SITE) as c:
-        first = asked(c, **{"X-Forwarded-For": HOME})
-        again = asked(c, **{"X-Forwarded-For": HOME})
-        searched = called(c, "search", {"query": "lön"}, **{"X-Forwarded-For": HOME})
-        other = asked(c, **{"X-Forwarded-For": OFFICE, "Origin": SITE})
-        elsewhere = rpc(c, "tools/list", Origin="https://elsewhere.example")
-        cookie = rpc(c, "tools/list", Cookie="permitnav_session=whatever")
-    assert first["isError"] is False
-    assert "Questions left today without an account: 0" in text_of(first)
-    assert again["isError"] is True and GUEST_DAILY_LIMIT in text_of(again)
-    assert searched["isError"] is False  # a search is not one of the day's questions
-    assert other["isError"] is False
-    assert elsewhere.status_code == 403  # another site's page cannot spend its visitors' questions
-    assert cookie.status_code == 200  # a cookie is not a way in: still just a guest
-    assert limit.asked() == 2
-
-
-@pytest.mark.db
-def test_searches_without_an_account_are_limited_per_address(corpus: str, monkeypatch) -> None:
     from permitnav import api
-    from tests.test_guests import HOME, OFFICE
 
-    monkeypatch.setattr(api, "GUEST_SEARCHES", (2, 3600.0))
-    app, _ = guest_site(corpus)
-    with TestClient(app) as c:
-        results = [
-            called(c, "search", {"query": "lön"}, **{"X-Forwarded-For": HOME}) for _ in range(3)
-        ]
-        other = called(c, "search", {"query": "lön"}, **{"X-Forwarded-For": OFFICE})
+    monkeypatch.setattr(api, "MCP_AT_ONCE", 1)
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(FakeService):
+        def search(self, query: str, as_of: date) -> list[dict]:
+            started.set()
+            release.wait(5)
+            return super().search(query, as_of)
+
+    with hosted(Slow()) as c:
+        first: list[dict] = []
+        running = threading.Thread(
+            target=lambda: first.append(called(c, "search", {"query": "lön"}, **AUTH))
+        )
+        running.start()
+        assert started.wait(5)
+        second = called(c, "search", {"query": "lön"}, **AUTH)
+        release.set()
+        running.join(5)
+    assert second["isError"] is True and MCP_BUSY in text_of(second)
+    assert first[0]["isError"] is False
+
+
+# --- an assistant signed in as a person (OAuth; a real database) ---------------------------
+
+
+def b64(data: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class Signed:
+    """A site with accounts, a quota and MCP; Anna's browser, and an assistant (no Origin)."""
+
+    def __init__(self, corpus: str, daily: int = 2) -> None:
+        from tests.test_auth import SITE
+        from tests.test_conversations import Site
+        from tests.test_quota import quota
+
+        self.site = Site(corpus)
+        self.url = corpus
+        self.app = create_app(
+            self.site.service, token=TOKEN, auth=self.site.auth, store=self.site.store,
+            quota=quota(corpus, daily), mcp=True,
+        )  # fmt: skip
+        self.site.app = self.app
+        self.SITE = SITE
+        self.resource = f"{SITE}/mcp"
+
+    def assistant(self) -> TestClient:
+        return TestClient(self.app, base_url=self.SITE, follow_redirects=False)
+
+    def connect(self, browser: TestClient, assistant: TestClient, allow: bool = True):
+        """The whole round: register, authorize, consent in the browser, exchange the code.
+        Returns the token response (or the consent page when not allowed)."""
+        import hashlib
+        import re
+        import secrets
+        from urllib.parse import parse_qs, urlparse
+
+        registered = assistant.post(
+            "/register",
+            json={
+                "client_name": "Claude",
+                "redirect_uris": ["http://localhost:33418/callback"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+        assert registered.status_code == 201, registered.text
+        client_id = registered.json()["client_id"]
+        verifier = secrets.token_urlsafe(48)
+        challenge = b64(hashlib.sha256(verifier.encode()).digest())
+        asked = browser.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "http://localhost:33418/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "st4te",
+                "resource": self.resource,
+            },
+        )
+        assert asked.status_code == 302, asked.text
+        consent = urlparse(asked.headers["location"])
+        page = browser.get(f"{consent.path}?{consent.query}")
+        assert "Claude" in page.text and ANNA in page.text
+        request = parse_qs(consent.query)["request"][0]
+        decided = browser.post(
+            "/oauth/consent",
+            data={"request": request, "decision": "allow" if allow else "deny"},
+        )
+        assert decided.status_code == 200, decided.text
+        back = re.search(r'url=([^"]+)"', decided.text)
+        assert back
+        query = parse_qs(urlparse(back.group(1).replace("&amp;", "&")).query)
+        assert query["state"] == ["st4te"]
+        if not allow:
+            return query
+        code = query["code"][0]
+        exchange = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://localhost:33418/callback",
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": self.resource,
+        }
+        tokens = assistant.post("/token", data=exchange)
+        assert tokens.status_code == 200, tokens.text
+        again = assistant.post("/token", data=exchange)
+        assert again.status_code == 400  # a code is used once
+        return {**tokens.json(), "client_id": client_id}
+
+
+ANNA = "anna@example.org"
+
+
+@pytest.mark.db
+def test_an_assistant_learns_where_to_sign_in(corpus: str) -> None:
+    signed = Signed(corpus)
+    with signed.assistant() as c:
+        refused = rpc(c, "tools/list")
+        resource = c.get("/.well-known/oauth-protected-resource/mcp").json()
+        server = c.get("/.well-known/oauth-authorization-server").json()
+    assert refused.status_code == 401
+    assert refused.headers["www-authenticate"] == (
+        f'Bearer resource_metadata="{signed.SITE}/.well-known/oauth-protected-resource/mcp"'
+    )
+    assert resource["resource"] == signed.resource
+    assert resource["authorization_servers"] == [signed.SITE]
+    assert server["issuer"] == signed.SITE
+    assert server["authorization_endpoint"] == f"{signed.SITE}/authorize"
+    assert server["registration_endpoint"] == f"{signed.SITE}/register"
+    assert "S256" in server["code_challenge_methods_supported"]
+
+
+@pytest.mark.db
+def test_a_person_connects_an_assistant_which_then_asks_as_them(corpus: str) -> None:
+    from tests.test_conversations import count
+
+    signed = Signed(corpus, daily=1)
+    with signed.site.browser(ANNA) as anna, signed.assistant() as assistant:
+        tokens = signed.connect(anna, assistant)
+        bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+        assert tokens["token_type"] == "Bearer" and tokens["scope"] == "mcp"
+        first = asked(assistant, **bearer)
+        second = asked(assistant, **bearer)
+        searched = called(assistant, "search", {"query": "lön"}, **bearer)
+
+        refreshed = assistant.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        fresh = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+        assert rpc(assistant, "tools/list", **fresh).status_code == 200
+
+        # Signing out in the browser that allowed it ends the assistant's access.
+        assert anna.post("/auth/logout").status_code == 200
+        after = rpc(assistant, "tools/list", **fresh)
+        refresh_after = assistant.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refreshed.json()["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+    assert first["isError"] is False
+    assert second["isError"] is True and "limit of questions for today" in text_of(second)
+    assert searched["isError"] is False  # a search is not one of the day's questions
+    assert count(signed.url, "conversation") == 0  # an assistant's questions are not kept
+    assert after.status_code == 401 and 'error="invalid_token"' in after.headers["www-authenticate"]
+    assert refresh_after.status_code == 400
+
+
+@pytest.mark.db
+def test_consent_needs_the_person_signed_in_and_their_own_form(corpus: str) -> None:
+    from urllib.parse import urlparse
+
+    signed = Signed(corpus)
+    with signed.assistant() as assistant:
+        registered = assistant.post(
+            "/register", json={"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]}
+        ).json()
+        asked = assistant.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": registered["client_id"],
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_challenge": "x" * 43,
+                "code_challenge_method": "S256",
+            },
+        )
+        consent = urlparse(asked.headers["location"])
+        nobody = assistant.get(f"{consent.path}?{consent.query}")
+        forged = assistant.post(
+            "/oauth/consent",
+            data={"request": consent.query.split("=", 1)[1], "decision": "allow"},
+            headers={"Origin": "https://elsewhere.example"},
+        )
+        expired = assistant.get("/oauth/consent?request=nonsense")
+    assert "client_secret" in registered  # a confidential client gets a derived secret
+    assert "Sign in to PermitNav first" in nobody.text
+    assert forged.status_code == 403
+    assert expired.status_code == 400
+
+
+@pytest.mark.db
+def test_a_person_may_refuse(corpus: str) -> None:
+    signed = Signed(corpus)
+    with signed.site.browser(ANNA) as anna, signed.assistant() as assistant:
+        said = signed.connect(anna, assistant, allow=False)
+    assert said["error"] == ["access_denied"]
+
+
+@pytest.mark.db
+def test_registrations_and_tokens_that_are_not_ours_are_refused(corpus: str) -> None:
+    signed = Signed(corpus)
+    with signed.assistant() as c:
+        for uri in ("http://evil.example/cb", "javascript:alert(1)"):
+            assert c.post("/register", json={"redirect_uris": [uri]}).status_code == 400
+        forged = rpc(c, "tools/list", Authorization="Bearer eyJzaCI6Inh4In0.c2lnbmF0dXJl")
+        asked_elsewhere = c.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": c.post(
+                    "/register", json={"redirect_uris": ["http://127.0.0.1:9/cb"]}
+                ).json()["client_id"],
+                "redirect_uri": "http://127.0.0.1:9/cb",
+                "code_challenge": "x" * 43,
+                "resource": "https://elsewhere.example/mcp",
+            },
+        )
+    assert forged.status_code == 401
+    assert (
+        asked_elsewhere.status_code == 302
+        and "invalid_target" in asked_elsewhere.headers["location"]
+    )
+
+
+@pytest.mark.db
+def test_searches_are_limited_per_account(corpus: str, monkeypatch) -> None:
+    from permitnav import api
+
+    monkeypatch.setattr(api, "MCP_SEARCHES", (2, 3600.0))
+    signed = Signed(corpus)
+    with signed.site.browser(ANNA) as anna, signed.assistant() as assistant:
+        bearer = {"Authorization": f"Bearer {signed.connect(anna, assistant)['access_token']}"}
+        results = [called(assistant, "search", {"query": "lön"}, **bearer) for _ in range(3)]
+        token = called(assistant, "search", {"query": "lön"}, **AUTH)  # counted apart
     assert [r["isError"] for r in results] == [False, False, True]
     assert TOO_MANY_SEARCHES in text_of(results[2])
-    assert other["isError"] is False
-
-
-@pytest.mark.db
-def test_without_guests_an_account_site_needs_a_token_over_mcp(corpus: str) -> None:
-    from tests.test_conversations import Site
-
-    site = Site(corpus)
-    app = create_app(site.service, token=TOKEN, auth=site.auth, store=site.store, mcp=True)
-    with TestClient(app) as c:
-        assert rpc(c, "tools/list").status_code == 401
-        assert rpc(c, "tools/list", **AUTH).status_code == 200
+    assert token["isError"] is False
