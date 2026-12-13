@@ -1,34 +1,22 @@
-"""Signing an assistant in to PermitNav for MCP: OAuth 2.1 as the MCP authorization spec
-asks of an HTTP server, with PermitNav as its own authorization server and the site's own
-sign-in (email link or Google) as the way a person is known. With it, a person's MCP
-questions are theirs: their daily questions, their limits, as on the site.
+"""Signing an assistant in for MCP: OAuth 2.1 as the MCP authorization spec asks, with
+PermitNav as its own authorization server and the site's sign-in (email link or Google) as
+the way a person is known, so that their MCP questions come out of their own day.
 
-The routes:
-- `/.well-known/oauth-protected-resource/mcp` (RFC 9728): `/mcp` is a resource of this
-  site's authorization server. A 401 from `/mcp` points to it.
-- `/.well-known/oauth-authorization-server` (RFC 8414), `/register` (RFC 7591, dynamic
-  client registration), `/authorize`, `/token`: the SDK's handlers (they check PKCE, the
-  redirect address and the client), over `Grants` below.
-- `/oauth/consent`: where `/authorize` sends the person. Signed in on the site in this
-  browser, they see which assistant asks and allow it or not; not signed in, they are asked
-  to sign in first.
+The SDK serves the OAuth routes over `Grants` (permitnav.mcp_server): the resource's and
+the server's metadata (RFC 9728, 8414), `/register` (RFC 7591), `/authorize` and `/token`,
+checking PKCE, the redirect address and the client. `/oauth/consent` here is where the
+person, signed in on the site, allows the assistant.
 
-Nothing is stored that the site did not store already. A client's registration is its id:
-its metadata signed (a confidential client's secret is derived from the id, never written
-anywhere). An authorization code lives in this process's memory for five minutes and is
-used once. The tokens are signed values that name the browser session that allowed them,
-by its stored hash: the token is no use as a cookie, it ends when that session ends
-(signing out there, signing out everywhere, deleting the account), and using it keeps the
-session alive as visiting the site does (at most thirty days from the sign-in). Each token
-is for `/mcp` on this site alone (RFC 8707: its audience is checked).
+Nothing new is stored. A client's id is its metadata, signed (clients are public: PKCE, no
+secret). A code lives in memory for five minutes and is used once. A token is signed, for
+this `/mcp` only (RFC 8707), and names the browser session that allowed it by the session's
+stored hash: it is no use as a cookie, and it ends with that session (signing out there or
+everywhere, deleting the account, or thirty days).
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import html
-import logging
 import re
 import secrets
 import threading
@@ -51,23 +39,23 @@ from mcp.server.auth.provider import (
     TokenError,
     construct_redirect_uri,
 )
-from mcp.server.auth.routes import (
-    build_resource_metadata_url,
-    create_auth_routes,
-    create_protected_resource_routes,
-)
-from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl, ConfigDict, TypeAdapter, ValidationError
 
 from permitnav.auth import sealed
 from permitnav.auth.routes import SESSION, Auth
-from permitnav.auth.sessions import User, _hash
-
-log = logging.getLogger(__name__)
+from permitnav.auth.sessions import _hash
 
 SCOPE = "mcp"
 CONSENT_PATH = "/oauth/consent"
+# The SDK's routes, which the API hands to the MCP app (permitnav.mcp_server).
+SDK_PATHS = [
+    "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-authorization-server",
+    "/register",
+    "/authorize",
+    "/token",
+]
 ACCESS_TTL = 3600  # an hour; refreshed while the session lasts
 REFRESH_TTL = 30 * 86400  # never past the session's own thirty days, which is checked
 CODE_TTL = 300
@@ -75,23 +63,15 @@ CONSENT_TTL = 600  # time to sign in and allow
 CLIENT_TTL = 5 * 365 * 86400
 MAX_CLIENT_CHARS = 3000  # a registration is carried in its id: kept to a sensible size
 MAX_REDIRECTS = 5
-MAX_CODES = 1000  # codes waiting at once; more, and the oldest go
 # What each signed value is for: one sealed for another purpose is no good here.
-CLIENT, CONSENT, ACCESS, REFRESH, CLIENT_SECRET = (
-    "mcp-client",
-    "mcp-consent",
-    "mcp-access",
-    "mcp-refresh",
-    "mcp-client-secret",
-)
+CLIENT, CONSENT, ACCESS, REFRESH = "mcp-client", "mcp-consent", "mcp-access", "mcp-refresh"
 NEVER_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "about"})
 APP_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
 
-# An address as given, without the "/" pydantic adds to one with no path: an issuer is
-# compared with what the resource's metadata names as its server character for character
-# (RFC 8414), so "https://site" must stay "https://site".
+# Without the "/" pydantic adds to an address with no path: an issuer is compared character
+# for character (RFC 8414), so "https://site" must stay "https://site".
 _URL = TypeAdapter(AnyHttpUrl, config=ConfigDict(url_preserve_empty_path=True))
 
 
@@ -114,8 +94,14 @@ def _redirect_allowed(uri: str) -> bool:
 class Grants:
     """The authorization server's state, such as it is (the SDK's provider interface)."""
 
-    def __init__(self, auth: Auth, now: Callable[[], float] = time.time) -> None:
-        self.auth = auth
+    def __init__(
+        self,
+        auth: Auth,
+        static: Callable[[str], AccessToken | None],
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        """`static`: API_TOKEN and MAINTAINER_TOKEN, which are let in beside these."""
+        self.auth, self.static = auth, static
         self.resource = f"{auth.origin}/mcp"
         self._now = now
         self._codes: dict[str, tuple[AuthorizationCode, str]] = {}  # code -> (code, session)
@@ -123,39 +109,27 @@ class Grants:
 
     # --- clients ----------------------------------------------------------------------
 
-    def _secret_of(self, client_id: str) -> str:
-        return hmac.new(
-            self.auth.secret.encode(), f"{CLIENT_SECRET}.{client_id}".encode(), hashlib.sha256
-        ).hexdigest()
-
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         payload = sealed.unseal(self.auth.secret, CLIENT, client_id, self._now())
         if payload is None:
             return None
         payload.pop("exp", None)
-        confidential = payload.get("token_endpoint_auth_method") not in (None, "none")
         try:
-            return OAuthClientInformationFull.model_validate(
-                {
-                    **payload,
-                    "client_id": client_id,
-                    "client_secret": self._secret_of(client_id) if confidential else None,
-                    "client_secret_expires_at": 0 if confidential else None,
-                }
-            )
+            return OAuthClientInformationFull.model_validate({**payload, "client_id": client_id})
         except ValidationError:
             return None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        """Registration stores nothing: the id the client is given is its metadata,
-        signed, and a confidential client's secret is derived from that id. (The SDK's
-        handler returns this same object, with the id and secret set here.)"""
+        """Stores nothing: the client's id is its metadata, signed. Every client is public
+        (PKCE, no secret). The SDK's handler returns this same object, as set here."""
         uris = [str(u) for u in client_info.redirect_uris or []]
         if not uris or len(uris) > MAX_REDIRECTS or not all(map(_redirect_allowed, uris)):
             raise RegistrationError(
                 "invalid_redirect_uri",
                 "redirect_uris: 1 to 5 addresses, https or http to localhost or an app's scheme",
             )
+        client_info.token_endpoint_auth_method = "none"
+        client_info.client_secret = client_info.client_secret_expires_at = None
         kept = client_info.model_dump(
             mode="json",
             exclude={
@@ -170,9 +144,6 @@ class Grants:
         if len(client_id) > MAX_CLIENT_CHARS:
             raise RegistrationError("invalid_client_metadata", "the registration is too large")
         client_info.client_id = client_id
-        if client_info.token_endpoint_auth_method not in (None, "none"):
-            client_info.client_secret = self._secret_of(client_id)
-            client_info.client_secret_expires_at = 0
 
     # --- the person's consent -------------------------------------------------------------
 
@@ -213,8 +184,6 @@ class Grants:
             now = self._now()
             for old in [c for c, (m, _) in self._codes.items() if m.expires_at <= now]:
                 del self._codes[old]
-            while len(self._codes) >= MAX_CODES:
-                del self._codes[next(iter(self._codes))]
             self._codes[code] = (made, _hash(session))
         return construct_redirect_uri(asked["uri"], code=code, state=asked["state"])
 
@@ -275,15 +244,25 @@ class Grants:
         return self._tokens(payload["sh"], client.client_id or "")
 
     async def load_access_token(self, token: str) -> AccessToken | None:
-        payload = self._access(token)
-        if payload is None:
+        """What /mcp lets in: the two tokens, or an access token of ours whose session
+        still lasts (the person rides along in `claims`, for the tools)."""
+        found = self.static(token)
+        if found is not None:
+            return found
+        payload = sealed.unseal(self.auth.secret, ACCESS, token, self._now())
+        if payload is None or payload.get("aud") != self.resource:  # RFC 8707: for us only
             return None
+        user = await anyio.to_thread.run_sync(self._user_of_session, str(payload.get("sh")))
+        if user is None:
+            return None
+        said = {"id": str(user.id), "email": user.email, "role": user.role, "is_test": user.is_test}
         return AccessToken(
             token=token,
             client_id=payload["cid"],
             scopes=[SCOPE],
             expires_at=payload["exp"],
             resource=self.resource,
+            claims={"kind": "user", "user": said},
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
@@ -307,29 +286,10 @@ class Grants:
             refresh_token=sealed.seal(self.auth.secret, REFRESH, claims, REFRESH_TTL, now),
         )
 
-    def _access(self, token: str) -> dict[str, Any] | None:
-        payload = sealed.unseal(self.auth.secret, ACCESS, token, self._now())
-        if payload is None or payload.get("aud") != self.resource:  # RFC 8707: for us only
-            return None
-        return payload
-
-    def _user_of_session(self, session_hash: str) -> User | None:
+    def _user_of_session(self, session_hash: str) -> Any:
         if self.auth.paused():
             raise HTTPException(status_code=503, detail="try again in a moment")
         return self.auth.accounts.user_for_hash(session_hash)
-
-    def user(self, token: str) -> User | None:
-        """Whose access token this is, while the session it names lasts; None for any
-        other value (another site's token, an expired one, one for another purpose)."""
-        payload = self._access(token)
-        if payload is None:
-            return None
-        return self._user_of_session(str(payload.get("sh", "")))
-
-    def challenge(self, invalid: bool = False) -> str:
-        """The WWW-Authenticate header of a 401 from /mcp: where to learn how to sign in."""
-        said = f'Bearer resource_metadata="{build_resource_metadata_url(url(self.resource))}"'
-        return f'{said}, error="invalid_token"' if invalid else said
 
 
 # --- the routes --------------------------------------------------------------------------
@@ -360,26 +320,8 @@ def _back(to: str) -> HTMLResponse:
     )
 
 
-def add_routes(app: FastAPI, grants: Grants) -> None:
+def add_consent_routes(app: FastAPI, grants: Grants) -> None:
     auth = grants.auth
-    issuer = url(auth.origin)
-    routes = [
-        *create_protected_resource_routes(
-            resource_url=url(grants.resource),
-            authorization_servers=[issuer],
-            scopes_supported=[SCOPE],
-            resource_name="PermitNav",
-        ),
-        *create_auth_routes(
-            grants,
-            issuer_url=issuer,
-            client_registration_options=ClientRegistrationOptions(
-                enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]
-            ),
-            revocation_options=RevocationOptions(enabled=False),
-        ),
-    ]
-    app.router.routes.extend(routes)
 
     def expired() -> HTMLResponse:
         return _page(

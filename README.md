@@ -157,22 +157,11 @@ Where `MCP_ENABLED=1`, the API serves [MCP](https://modelcontextprotocol.io) at 
 
 `search` and `fetch` have the shape ChatGPT's connectors and deep research ask for, as structured content and the same JSON in text. The server's instructions tell the assistant to cite each claim with its source and date, quote the Swedish with an unofficial translation, say when the sources do not settle a question, and say that this is not legal advice.
 
-Ways in and limits:
+Ways in and limits (the MCP SDK checks them):
 
-- **Signed in as a person (OAuth 2.1, as the MCP authorization spec asks).** A request without a token gets a 401 whose `WWW-Authenticate` points to `/.well-known/oauth-protected-resource/mcp` (RFC 9728). The assistant then:
-  1. reads the authorization server's metadata (`/.well-known/oauth-authorization-server`);
-  2. registers itself (`/register`);
-  3. sends the person to `/authorize`, with PKCE.
-
-  The person allows it on `/oauth/consent`, signed in on the site with an email link or Google. The token is for `/mcp` on this site only (its audience is checked). The person's MCP questions then come out of their own day (`USER_DAILY_QUESTIONS`), and their searches are limited to 120 an hour. Nothing is stored for this:
-  - a client's registration is its signed id;
-  - a code lives in memory for five minutes;
-  - the tokens are signed and name the browser session that allowed them, so signing out there or everywhere, or deleting the account, ends them, as does the session's 30-day limit.
-
-  The assistant's questions are not kept with the person's conversations.
-- **Tokens:** `Authorization: Bearer` with `API_TOKEN` (searches by all such callers together: 600 an hour) or `MAINTAINER_TOKEN` (not limited).
-- **Refused:** a session cookie is not a way in, and a request a browser sends from another site (`Origin`) is refused, token or not.
-- **Busy:** at most 4 MCP calls run at once; another is refused with "busy", not queued.
+- **Signed in as a person (OAuth 2.1, as the MCP authorization spec asks).** A request without a token gets a 401 pointing to `/.well-known/oauth-protected-resource/mcp`. The assistant then registers (`/register`) and sends the person to `/authorize` (PKCE), and the person allows it on `/oauth/consent`, signed in on the site. The token is for `/mcp` here only. The person's questions come out of their own day (`USER_DAILY_QUESTIONS`), and are not kept with their conversations. Nothing is stored for this: a client's id is its signed metadata, and the tokens are signed and end with the browser session that allowed them (signing out there or everywhere, deleting the account, or 30 days).
+- **Tokens:** `Authorization: Bearer` with `API_TOKEN` or `MAINTAINER_TOKEN`.
+- **Limits:** searches and sources opened, 300 an hour per account and for the `API_TOKEN`'s callers together (the maintainer's own are not limited); at most 4 MCP calls at once, another refused as busy. With accounts, a request from another site's page (`Origin`) is refused, token or not.
 
 An MCP question or search is traced as its own trace (`permitnav.via: mcp`), metadata only. An MCP client needs only the address:
 

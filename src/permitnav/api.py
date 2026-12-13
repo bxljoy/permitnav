@@ -17,8 +17,7 @@ question sent with it is the maintainer's own: its trace records the texts and i
 "maintainer" (permitnav.tracing). Every other question is traced as metadata only.
 
 Where MCP_ENABLED is set, `/mcp` serves the same sources and answers to assistants over MCP
-(Streamable HTTP; permitnav.mcp_server): with a token, or, with accounts on, signed in as the
-person through OAuth (permitnav.mcp_oauth), within their own limits. Never a session cookie.
+(permitnav.mcp_server): with a token, or, with accounts on, signed in as the person.
 """
 
 from __future__ import annotations
@@ -31,8 +30,7 @@ import threading
 import traceback
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
@@ -114,18 +112,6 @@ GUEST_HEADER = "x-permitnav-guest"  # sent by a page that asks without an accoun
 # What an address may do without an account beside asking, in so many seconds: open the
 # sources of its answers, and click under them. Both cost a look in the database or less.
 GUEST_SOURCES = (120, 3600.0)
-# MCP (permitnav.mcp_server): searches and sources opened in so many seconds, per account
-# and for everybody with the access token together (the maintainer's own are not limited).
-# A search calls no answer model, but takes the server's CPU (bge-m3, the reranker) and, for
-# an English one, a translation call.
-MCP_SEARCHES = (120, 3600.0)
-MCP_TOKEN_SEARCHES = (600, 3600.0)
-MCP_FETCHES = (600, 3600.0)
-TOO_MANY_SEARCHES = "You have searched as much as one can in an hour. Try again later."
-TOO_MANY_FETCHES = "You have opened as many sources as one can in an hour. Try again later."
-# MCP calls at once: each holds a worker thread, and the site's own questions need theirs.
-MCP_AT_ONCE = 4
-MCP_BUSY = "PermitNav is busy just now. Try again in a moment."
 GUEST_RATINGS = (10, 86400.0)
 # And all clicks without an account together: an address can be changed, the day's counts
 # of "helpful" must not be anybody's to fill.
@@ -530,72 +516,12 @@ def _guest(http: Request) -> str | None:
     return getattr(http.state, "guest", None)
 
 
-MCP_PATH = "/mcp"
-
-
 def mcp_enabled() -> bool:
-    """Whether the MCP tools are served at /mcp (MCP_ENABLED)."""
+    """Whether MCP is served at /mcp (MCP_ENABLED)."""
     value = os.environ.get("MCP_ENABLED", "").strip().lower()
-    if value in ("", "0", "false"):
-        return False
-    if value in ("1", "true"):
-        return True
-    raise RuntimeError(f"MCP_ENABLED must be 1, true, 0 or false: {value!r}")
-
-
-@dataclass(frozen=True)
-class McpCaller:
-    """Who an MCP request is: a signed-in person (an OAuth token, permitnav.mcp_oauth), the
-    access token, the maintainer's own token, or local use without tokens."""
-
-    maintainer: bool = False
-    user: User | None = None
-    token: bool = False  # API_TOKEN
-
-
-def _mcp_caller(request: Any) -> McpCaller:
-    """What `_McpGate` found for the request a tool call came in. No request (a call that
-    did not come over /mcp) is nobody: refused."""
-    found = getattr(getattr(request, "state", None), "mcp_caller", None)
-    if not isinstance(found, McpCaller):
-        from mcp.server.mcpserver.exceptions import ToolError
-
-        raise ToolError("not asked over /mcp")
-    return found
-
-
-def _mcp_security() -> Any:
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
-
-
-class _McpGate:
-    """The way in to /mcp: finds who the request is (`way_in`, or its refusal as JSON with
-    the status /ask would give), keeps it on the request for the tools, and hands the
-    request to the MCP server of this start."""
-
-    def __init__(self, way_in: Callable[[Request], McpCaller], state: dict[str, Any]) -> None:
-        self.way_in, self.state = way_in, state
-
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        from fastapi.responses import JSONResponse
-
-        served = self.state.get("mcp_app")
-        try:
-            if served is None:
-                raise HTTPException(status_code=503, detail="starting")
-            request = Request(scope, receive)
-            who = await anyio.to_thread.run_sync(self.way_in, request)  # a database look
-        except HTTPException as refused:
-            headers = refused.headers
-            if refused.status_code == 401 and not headers:
-                headers = {"WWW-Authenticate": "Bearer"}
-            reply = JSONResponse({"detail": refused.detail}, refused.status_code, headers)
-            await reply(scope, receive, send)
-            return
-        scope.setdefault("state", {})["mcp_caller"] = who
-        await served(scope, receive, send)
+    if value not in ("", "0", "false", "1", "true"):
+        raise RuntimeError(f"MCP_ENABLED must be 1, true, 0 or false: {value!r}")
+    return value in ("1", "true")
 
 
 def create_app(
@@ -631,8 +557,8 @@ def create_app(
     environment (the Langfuse keys) when accounts are, and on the production site only.
     `faq_review`: which FAQ entries are due for review because a source changed
     (permitnav.faq.Review); from the accounts' database on the production site, and none
-    (no marks) otherwise. `mcp`: serve the MCP tools at `/mcp` (permitnav.mcp_server);
-    from the environment (MCP_ENABLED) when not given, off by default."""
+    (no marks) otherwise. `mcp`: serve MCP at /mcp (permitnav.mcp_server); from the
+    environment (MCP_ENABLED) when not given."""
     # An empty token is no token, as in the environment: never one that an empty header matches.
     state: dict[str, Any] = {
         "service": service,
@@ -674,8 +600,6 @@ def create_app(
     exports = Limiter(*EXPORTS)
     guest_sources, guest_ratings = Limiter(*GUEST_SOURCES), Limiter(*GUEST_RATINGS)
     guest_ratings_all = Limiter(*GUEST_RATINGS_ALL)
-    mcp_searches, mcp_token_searches = Limiter(*MCP_SEARCHES), Limiter(*MCP_TOKEN_SEARCHES)
-    mcp_fetches = Limiter(*MCP_FETCHES)
 
     def within(limiter: Limiter, address: str) -> bool:
         """Count one event for a visitor's address if it is within the limit. A limiter
@@ -944,23 +868,8 @@ def create_app(
             # back. On a thread of its own: a sign-in service that does not answer must
             # not hold up the start.
             threading.Thread(target=_every, args=(stop, housekeeping), daemon=True).start()
-        async with AsyncExitStack() as running:
-            if mcp:
-                # A new MCP server for each start: its session manager runs once only.
-                from permitnav.mcp_server import create_server
-
-                state["mcp_busy"] = anyio.CapacityLimiter(MCP_AT_ONCE)
-                served = create_server(_InApp(), today=today)
-                state["mcp_app"] = served.streamable_http_app(
-                    streamable_http_path=MCP_PATH,
-                    json_response=True,  # one reply per call: nothing for Caddy to buffer
-                    stateless_http=True,  # no sessions to keep: each call says who it is
-                    # Origin is checked by `_McpGate`, Host by Caddy (one site block).
-                    transport_security=_mcp_security(),
-                )
-                await running.enter_async_context(served.session_manager.run())
+        async with hosted.running() if hosted is not None else nullcontext():
             yield
-            state.pop("mcp_app", None)
         stop.set()
         try:
             close = getattr(state["service"], "close", None)
@@ -1360,8 +1269,8 @@ def create_app(
         guest: str | None = None,
         via: str = "http",
     ) -> AskResponse:
-        """`via`: how the question came, http (the site, /ask) or mcp (an assistant).
-        `top`: the HTTP request's own span, the first row of the trace. It gets the
+        """`via`: http (the site) or mcp (an assistant, whose questions are not kept as
+        conversations). `top`: the HTTP request's own span, the first row of the trace. It gets the
         conversation and user as the other spans do, and, for the maintainer's own question
         only, the question and the answer, so a list of traces shows them. `user`: the
         signed-in person asking, if any: with a store, their conversation is kept. `guest`:
@@ -1374,7 +1283,6 @@ def create_app(
         # labelled and counted like any other question that got no answer.
         thread, refused = None, None
         try:
-            # An assistant's question is not one of the person's conversations on the site.
             thread = _thread(request, user) if via == "http" else None
         except HTTPException as error:
             refused = error
@@ -1649,195 +1557,32 @@ def create_app(
             _crashed(error)
             raise HTTPException(status_code=503, detail="try again in a moment") from None
 
-    if mcp is None:
-        mcp = mcp_enabled()
-    if mcp:
+    def mcp_ask(question: str, as_of: date | None, user: User | None, maintainer: bool) -> dict:
+        request = AskRequest(question=question, as_of=as_of)
+        return _traced_ask(request, maintainer, user=user, via="mcp").model_dump(mode="json")
+
+    def mcp_search(query: str, as_of: date) -> list[dict[str, Any]]:
+        from permitnav.spend import SpendCapReached
+
         try:
-            import mcp as _sdk  # noqa: F401  (the `mcp` extra)
-        except ImportError:
-            raise RuntimeError("MCP_ENABLED is set and the `mcp` extra is not installed") from None
+            return state["service"].search(query, as_of)
+        except SpendCapReached as reached:
+            log.error("search declined: %s", reached)
+            raise HTTPException(status_code=429, detail=SPEND_CAP_MESSAGE) from None
 
-    class _InApp:
-        """The MCP tools' Backend (permitnav.mcp_server) inside this app: the same answers,
-        sources, ways in and limits as `/ask` and `/source`. Who is asking is what
-        `_McpGate` found for the request the call came in. A signed-in person's questions
-        come out of their own day (USER_DAILY_QUESTIONS), as on the site.
+    hosted = None
+    if mcp if mcp is not None else mcp_enabled():
+        from permitnav.mcp_server import Hosted
 
-        Each call runs in a trace of its own (a new root, not the HTTP request's): the
-        sampler keeps question traces and drops other requests' (tracing.keep_trace), and
-        an MCP request says only once its body is read whether it is a question. At most
-        MCP_AT_ONCE calls run at once; one more is refused, not queued."""
-
-        async def _run(self, work: Callable[[], Any]) -> Any:
-            from mcp.server.mcpserver.exceptions import ToolError
-
-            busy: anyio.CapacityLimiter = state["mcp_busy"]
-            try:
-                busy.acquire_nowait()
-            except anyio.WouldBlock:
-                raise ToolError(MCP_BUSY) from None
-            try:
-                return await anyio.to_thread.run_sync(work)
-            finally:
-                busy.release()
-
-        def _within(self, who: McpCaller, limiter: Limiter, for_token: Limiter | None) -> bool:
-            """Counted per account, and for the access token's callers together; the
-            maintainer's own and local use are not."""
-            if who.user is not None and not who.maintainer:
-                return limiter.allow(f"user:{who.user.id}")
-            if who.token:
-                return (for_token or limiter).allow("token")
-            return True
-
-        async def ask(
-            self, question: str, as_of: date | None, caller: Any = None
-        ) -> dict[str, Any]:
-            from mcp.server.mcpserver.exceptions import ToolError
-            from pydantic import ValidationError
-
-            who = _mcp_caller(caller)
-            try:
-                request = AskRequest(question=question, as_of=as_of)
-            except ValidationError:
-                raise ToolError(f"a question is 1 to {MAX_QUESTION_CHARS} characters") from None
-
-            def work() -> AskResponse:
-                token = otel_context.attach(otel_context.Context())
-                try:
-                    return _traced_ask(
-                        request, who.maintainer, None, None, who.user, None, via="mcp"
-                    )
-                finally:
-                    otel_context.detach(token)
-
-            try:
-                response = await self._run(work)
-            except HTTPException as error:  # our own fixed wording, as /ask returns it
-                raise ToolError(str(error.detail)) from None
-            except ToolError:
-                raise
-            except Exception as error:
-                _crashed(error)
-                raise ToolError("the answer failed") from None
-            return response.model_dump(mode="json")
-
-        async def search(
-            self, query: str, as_of: date | None, caller: Any = None
-        ) -> list[dict[str, Any]]:
-            """The sources without the answer: no answer model, so not one of the day's
-            questions; limited by the hour instead (MCP_SEARCHES)."""
-            from mcp.server.mcpserver.exceptions import ToolError
-
-            from permitnav.spend import SpendCapReached
-
-            who = _mcp_caller(caller)
-            query = query.replace("\x00", "").strip()
-            if not query or len(query) > MAX_QUESTION_CHARS:
-                raise ToolError(f"a search is 1 to {MAX_QUESTION_CHARS} characters")
-            if not self._within(who, mcp_searches, mcp_token_searches):
-                raise ToolError(TOO_MANY_SEARCHES)
-            day = as_of or today()
-
-            def work() -> list[dict[str, Any]]:
-                token = otel_context.attach(otel_context.Context())
-                try:
-                    with tracing.request(full=who.maintainer, user=None, session=None):
-                        return state["service"].search(query, day)
-                finally:
-                    otel_context.detach(token)
-
-            try:
-                return await self._run(work)
-            except SpendCapReached as reached:
-                log.error("search declined: %s", reached)
-                raise ToolError(SPEND_CAP_MESSAGE) from None
-            except ToolError:
-                raise
-            except Exception as error:
-                _crashed(error)
-                raise ToolError("the search failed") from None
-
-        async def source(self, version_id: int, caller: Any = None) -> dict[str, Any]:
-            from mcp.server.mcpserver.exceptions import ToolError
-
-            who = _mcp_caller(caller)
-            if not self._within(who, mcp_fetches, None):
-                raise ToolError(TOO_MANY_FETCHES)
-            try:
-                found = await self._run(lambda: state["service"].source(version_id))
-            except ToolError:
-                raise
-            except Exception as error:
-                _crashed(error)
-                raise ToolError("the source failed") from None
-            if found is None:
-                raise ToolError("no such source")
-            return SourceOut(**found).model_dump()
-
-    grants = None  # OAuth for MCP: where there are accounts to sign in to
-    if mcp and auth is not None:
-        from permitnav.mcp_oauth import Grants
-
-        grants = Grants(auth)
-
-    def mcp_way_in(http: Request) -> McpCaller:
-        """Who an MCP request is, or the refusal.
-
-        First, a request a browser sent from another site is refused, token or not (MCP's
-        transport rule: Origin is validated on every request, against DNS rebinding); an
-        assistant's own requests carry no Origin. Then a token: API_TOKEN or
-        MAINTAINER_TOKEN as everywhere, or an assistant's OAuth token for a signed-in
-        person (permitnav.mcp_oauth). Without one, a 401 that says where to sign in
-        (RFC 9728), which is what makes an assistant start the sign-in. Never a session
-        cookie: an assistant has none, and a cookie is what another site's page would
-        spend."""
-        origin = http.headers.get("origin")
-        ours = auth.origin if auth is not None else None
-        if origin is not None and origin != ours:
-            raise HTTPException(status_code=403, detail="not from this site")
-        scheme, _, given = (http.headers.get("authorization") or "").strip().partition(" ")
-        given = given.strip() if scheme.lower() == "bearer" else ""
-        if given:
-            maintainer, expected = state["maintainer"], state["token"]
-            is_maintainer = maintainer is not None and hmac.compare_digest(
-                given.encode(), maintainer.encode()
-            )
-            is_user = expected is not None and hmac.compare_digest(
-                given.encode(), expected.encode()
-            )
-            if is_user or is_maintainer:
-                return McpCaller(maintainer=is_maintainer, token=is_user)
-            user = grants.user(given) if grants is not None else None
-            if user is not None:
-                return McpCaller(maintainer=user.maintainer, user=user)
-            raise _sign_in_first(invalid=True)
-        if auth is None and state["token"] is None and state["maintainer"] is None:
-            return McpCaller()  # local use without tokens, allowed at startup
-        raise _sign_in_first()
-
-    def _sign_in_first(invalid: bool = False) -> HTTPException:
-        challenge = grants.challenge(invalid) if grants is not None else "Bearer"
-        return HTTPException(
-            status_code=401,
-            detail="missing or wrong token",
-            headers={"WWW-Authenticate": challenge},
+        hosted = Hosted(
+            app,
+            auth,
+            ask=mcp_ask,
+            search=mcp_search,
+            source=lambda version_id: state["service"].source(version_id),
+            tokens=lambda: (state["token"], state["maintainer"]),
+            crashed=_crashed,
         )
-
-    if mcp:
-        from starlette.routing import Route
-
-        # The SDK says every call's start and end at INFO: nothing anybody reads.
-        if logging.getLogger("mcp").level == logging.NOTSET:
-            logging.getLogger("mcp").setLevel(logging.WARNING)
-
-        app.router.routes.append(
-            Route(MCP_PATH, _McpGate(mcp_way_in, state), methods=["GET", "POST", "DELETE"])
-        )
-        if grants is not None:
-            from permitnav import mcp_oauth
-
-            mcp_oauth.add_routes(app, grants)
 
     built = bool(web_dir) and os.path.isfile(os.path.join(web_dir or "", "index.html"))
     add_routes(
@@ -1851,7 +1596,7 @@ def create_app(
         maintainer_token=lambda: state["maintainer"] is not None,
         daily_questions=quota.daily if quota is not None else None,
         guest_questions=guests.daily if guests is not None else None,
-        mcp=bool(mcp),
+        mcp=hosted is not None,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so
