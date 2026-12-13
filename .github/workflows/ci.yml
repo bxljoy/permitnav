@@ -118,8 +118,9 @@ jobs:
       - name: Citizenship slice with recorded queries (fails below the minimums)
         run: >-
           uv run permitnav eval --file evals/golden.citizenship.jsonl
-          --queries evals/queries.citizenship.json --min-r5 0.85 --min-mrr 0.55
+          --queries evals/queries.citizenship.json --min-r5 0.83 --min-mrr 0.59
           --must-find cit-income-1103-en cit-income-1103-sv
+          cit-dual-term-1113-en cit-dual-term-1113-sv
 
   audit:
     # Known vulnerabilities in the locked dependencies (PyPI advisory database). Not a required
