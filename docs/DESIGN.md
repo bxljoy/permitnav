@@ -3312,3 +3312,27 @@ differs by exactly the two 2026:448 wordings, and the two conflicts are gone. In
 scratch copy of the citizenship corpus: two wordings added (logged `added`), a second ingest
 finds nothing new, and the drift check (citizenship items and the FAQ) finds nothing to review.
 Production takes them in at the first nightly refresh after the deploy.
+
+### Citizenship position papers from Lifos (2026-12-13)
+
+**Decision.** One Lifos position paper is added for citizenship: RS/014/2021 (version 2.0,
+revised 2026-06-12), the migration-law consequences of Sweden's recognition of Palestine. Its
+section 6 answers a question nothing else in the corpus does: the stateless applicant's
+advantages for citizenship (five years' residence, 11 a §) apply only to Palestinians without
+Palestinian citizenship. The maintainer chose it from a shortlist of the papers that are mainly
+about citizenship or have a section on it (searched in Lifos by title and by the subject
+"Medborgarskap", cross-checked against lagen.nu's index):
+
+- *RS/003/2023, assessing statelessness* (version 2.0, 2026-06-15): left out for now. It cites the
+  Citizenship Act's sections as they were numbered before 6 June 2026 (7 §, 8 §, 11 § 4 b), so
+  an answer could cite them wrongly, and it says it is not updated for the EU migration pact.
+- *RS/008/2023, waiting period after activity in an organisation guilty of grave abuses*: left
+  out. MIG 2019:11, MIG 2023:8 and Migrationsverket's page already cover it, and it cites the old
+  11 § 5.
+- *RS/003/2025, criminal-record searches*: left out. Its one citizenship point (a search is
+  always made from 15) is on Migrationsverket's page.
+
+**Checked.** The paper parses into eight sections; on a scratch corpus a Palestinian
+citizenship question, in English and in Swedish, finds section 6 at rank 8: the position
+papers' one slot, inside the eight sources an answer gets. Production fetches and ingests it at
+the first nightly refresh after the deploy.
