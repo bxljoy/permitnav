@@ -381,6 +381,36 @@ def test_a_wording_the_government_will_start_gets_no_in_force_date() -> None:
     assert (unit.pending, unit.valid_from) == ("starts", None)
 
 
+def test_two_undated_coming_wordings_from_different_acts_are_both_kept() -> None:
+    # Medborgarskapslagen 13 § as of December 2026: today's wording, one from 2026:448 that
+    # starts by 1 October 2027 at the latest, and one from 2026:449 on a day the government
+    # decides. Neither start is a date, but they are two wordings, not one read twice.
+    text = HEADER + (
+        "13 § /Upphör att gälla U:2027-10-01 eller den tidigare dag som regeringen bestämmer/\n"
+        "Nu. Lag (2026:447).\n\n"
+        "13 § /Träder i kraft I:2027-10-01 eller den tidigare dag som regeringen bestämmer/\n"
+        "Snart. Lag (2026:448).\n\n"
+        "13 § /Träder i kraft I:den dag som regeringen bestämmer/\n"
+        "Sedan. Lag (2026:449).\n"
+    )
+    parsed = parse_statute(text, url=URL)
+    now, soon, later = units(parsed, "sfs:2005:716/10kap/13§")
+    assert (now.amended_by, now.pending) == ("2026:447", "ends")
+    assert (soon.amended_by, soon.pending, soon.valid_from) == ("2026:448", "starts", None)
+    assert (later.amended_by, later.pending, later.valid_from) == ("2026:449", "starts", None)
+    assert parsed.conflicts == []
+
+
+def test_two_undated_coming_wordings_from_the_same_act_are_still_one() -> None:
+    text = HEADER + (
+        "8 § /Träder i kraft I:den dag som regeringen bestämmer/\nX. Lag (2026:1).\n\n"
+        "8 § /Träder i kraft I:den dag som regeringen bestämmer/\nY. Lag (2026:1).\n"
+    )
+    parsed = parse_statute(text, url=URL)
+    assert one(parsed, "sfs:2005:716/10kap/8§").text == "Y. Lag (2026:1)."
+    assert len(parsed.conflicts) == 1
+
+
 def test_a_removed_subheading_does_not_carry_over_to_the_new_wording() -> None:
     text = HEADER + (
         "/Rubriken upphör att gälla U:2028-01-01/\nGammal rubrik\n\n"
