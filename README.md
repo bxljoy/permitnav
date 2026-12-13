@@ -147,6 +147,26 @@ curl -X POST localhost:8000/ask \
 
 `POST /ask` takes `{"question": …, "as_of": "YYYY-MM-DD", "history": [earlier questions]}` (the date defaults to today; `history` is optional) and returns the answer kind, text, citations with dates and links, source credits, the AI notice and, for a follow-on, `understood_as` and `situation`; a failed model call or an unreadable reply is a 502. `POST /ask/stream` takes the same body and sends server-sent events: a `stage` event as each step starts (`understanding`, `searching`, `checking`, `writing`), then one `answer` (the same JSON as `/ask`) or one `error`. `POST /source` with `{"version_id": …}` (each citation carries its `version_id`) returns the exact wording an answer cited, older wordings included; it is a POST so which sources someone opens never appears in a URL or an access log. `GET /health` checks the database. Without accounts, everything except `/health` needs the `API_TOKEN` from `.env` (as in the `curl` above). With accounts on (`AUTH_ENABLED`), a signed-in session is the way in, and the token only where one is set.
 
+### Use it from an assistant (MCP)
+
+`permitnav-mcp` is an [MCP](https://modelcontextprotocol.io) server over the HTTP API above, so Claude, Cursor or another agent can ask PermitNav and open the sources it cited. It loads no model and needs no database: it only calls the API.
+
+```
+uv sync --extra mcp
+PERMITNAV_URL=http://localhost:8000 PERMITNAV_TOKEN=$API_TOKEN uv run permitnav-mcp   # stdio
+uv run permitnav-mcp --transport streamable-http --port 8765                          # or HTTP
+```
+
+In a client's MCP config (Claude Desktop, Cursor, …):
+
+```json
+{"mcpServers": {"permitnav": {
+  "command": "uv", "args": ["--directory", "/path/to/permitnav", "run", "permitnav-mcp"],
+  "env": {"PERMITNAV_URL": "http://localhost:8000", "PERMITNAV_TOKEN": "…"}}}}
+```
+
+Two tools: `ask` (`question`, optional `as_of` and `history`; the answer with its kind, cited sources, their dates, quotes and translations, and each citation's `version_id`) and `get_source` (a `version_id`: the full wording that was cited). `PERMITNAV_URL` defaults to `http://localhost:8000`; `PERMITNAV_TOKEN` is the API's `API_TOKEN` (leave it out for a local API started with `PERMITNAV_ALLOW_NO_AUTH=1`). The public site takes questions without an account from its own pages only, so the server needs a token to use it.
+
 ### Run the chat UI
 
 The image serves the built UI at `/`. Where accounts are on, the page asks for an email address or Google; where they are off (a local run), it asks for the access token. To work on it:
