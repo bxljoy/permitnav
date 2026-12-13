@@ -1,9 +1,12 @@
 """MCP at /mcp on the API (permitnav.mcp_server), spoken as an MCP client speaks it
-(JSON-RPC over Streamable HTTP, stateless): the tools listed, answers and sources relayed
-with their citations, the same ways in and limits as /ask, refusals as tool errors."""
+(JSON-RPC over Streamable HTTP, stateless): the tools listed, sources and answers relayed
+with their dates and links, the same ways in and limits as the site, refusals as tool
+errors."""
 
 from __future__ import annotations
 
+import json
+from datetime import date
 from typing import Any
 
 import pytest
@@ -12,8 +15,9 @@ pytest.importorskip("mcp")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from permitnav.api import GUEST_DAILY_LIMIT, create_app  # noqa: E402
+from permitnav.api import GUEST_DAILY_LIMIT, TOO_MANY_SEARCHES, create_app  # noqa: E402
 from permitnav.llm.port import LLMError  # noqa: E402
+from permitnav.spend import SpendCapReached  # noqa: E402
 from tests.test_api import AUTH, MAINTAINER, TOKEN, FakeService  # noqa: E402
 
 VERSION = "2025-06-18"
@@ -28,12 +32,18 @@ def rpc(client: TestClient, method: str, params: dict | None = None, /, **header
     return client.post("/mcp", json=body, headers={**WIRE, **headers})
 
 
-def asked(client: TestClient, question: str = "Hur hög lön?", /, **headers: str) -> dict:
-    reply = rpc(
-        client, "tools/call", {"name": "ask", "arguments": {"question": question}}, **headers
-    )
+def called(client: TestClient, tool: str, arguments: dict, /, **headers: str) -> dict:
+    reply = rpc(client, "tools/call", {"name": tool, "arguments": arguments}, **headers)
     assert reply.status_code == 200, reply.text
     return reply.json()["result"]
+
+
+def asked(client: TestClient, question: str = "Hur hög lön?", /, **headers: str) -> dict:
+    return called(client, "ask", {"question": question}, **headers)
+
+
+def text_of(result: dict) -> str:
+    return "".join(part.get("text", "") for part in result["content"])
 
 
 def hosted(service: FakeService | None = None, **kwargs: Any) -> TestClient:
@@ -44,9 +54,8 @@ def hosted(service: FakeService | None = None, **kwargs: Any) -> TestClient:
     )
 
 
-def test_an_assistant_connects_lists_the_tools_and_asks() -> None:
-    service = FakeService()
-    with hosted(service) as c:
+def test_an_assistant_connects_and_finds_three_tools() -> None:
+    with hosted() as c:
         hello = rpc(
             c,
             "initialize",
@@ -57,32 +66,77 @@ def test_an_assistant_connects_lists_the_tools_and_asks() -> None:
             },
             **AUTH,
         ).json()["result"]
-        assert "not legal advice" in hello["instructions"]
-        tools = rpc(c, "tools/list", **AUTH).json()["result"]["tools"]
-        assert sorted(t["name"] for t in tools) == ["ask", "get_source"]
-        ask = next(t for t in tools if t["name"] == "ask")
-        assert ask["inputSchema"]["required"] == ["question"]
-        assert "ctx" not in ask["inputSchema"]["properties"]
-        assert ask["annotations"]["readOnlyHint"] is True
+        tools = {t["name"]: t for t in rpc(c, "tools/list", **AUTH).json()["result"]["tools"]}
+    assert "not legal advice" in hello["instructions"]
+    assert sorted(tools) == ["ask", "fetch", "search"]
+    # ChatGPT's connectors and deep research: search(query) and fetch(id), with output schemas
+    assert tools["search"]["inputSchema"]["required"] == ["query"]
+    assert tools["fetch"]["inputSchema"]["required"] == ["id"]
+    assert "results" in tools["search"]["outputSchema"]["properties"]
+    assert {"id", "title", "text", "url", "metadata"} <= set(
+        tools["fetch"]["outputSchema"]["properties"]
+    )
+    assert tools["ask"]["inputSchema"]["required"] == ["question"]
+    assert "history" not in tools["ask"]["inputSchema"]["properties"]  # the assistant has it
+    for tool in tools.values():
+        assert "ctx" not in tool["inputSchema"]["properties"]
+        assert tool["annotations"]["readOnlyHint"] is True
 
+
+def test_search_gives_the_sources_without_an_answer() -> None:
+    service = FakeService()
+    with hosted(service) as c:
+        result = called(
+            c, "search", {"query": "salary for a work permit", "as_of": "2026-07-01"}, **AUTH
+        )
+    assert result["isError"] is False
+    found = result["structuredContent"]
+    assert found["as_of"] == "2026-07-01"
+    assert found["results"] == [
+        {
+            "id": "7",
+            "title": "6 kap. 2 §",
+            "url": "https://x",
+            "authority": "law",
+            "dates": "applies from 2026-06-01",
+            "role": "retrieved",
+            "text": "Arbetstillstånd får ges till en utlänning med ett erbjudande",
+        }
+    ]
+    assert json.loads(text_of(result)) == found  # the same, as JSON text (ChatGPT)
+    assert service.searched == [("salary for a work permit", date(2026, 7, 1))]
+    assert service.asked == []  # no answer was written: not one of the day's questions
+
+
+def test_fetch_reads_a_result_in_full() -> None:
+    with hosted() as c:
+        found = called(c, "fetch", {"id": "7"}, **AUTH)
+        missing = called(c, "fetch", {"id": "8"}, **AUTH)
+        nonsense = called(c, "fetch", {"id": "../7"}, **AUTH)
+    assert found["structuredContent"] == {
+        "id": "7",
+        "title": "6 kap. 2 §",
+        "text": "Arbetstillstånd får ges (older wording)",
+        "url": "https://x",
+        "metadata": {
+            "authority": "law",
+            "dates": "applies from 2026-06-01",
+            "unit": "sfs:2005:716/6kap/2§",
+        },
+    }
+    for refused in (missing, nonsense):
+        assert refused["isError"] and "no such source" in text_of(refused)
+
+
+def test_ask_gives_permitnavs_checked_answer() -> None:
+    service = FakeService()
+    with hosted(service) as c:
         result = asked(c, **AUTH)
     assert result["isError"] is False
     assert "structuredContent" not in result  # the text once, not twice
     out = text_of(result)
     assert "Svar [S1]." in out and "[S1] 6 kap. 2 §" in out and "Not legal advice" in out
     assert service.asked[0][0] == "Hur hög lön?"
-
-
-def test_get_source_over_mcp() -> None:
-    with hosted() as c:
-        found = rpc(c, "tools/call", {"name": "get_source", "arguments": {"version_id": 7}}, **AUTH)
-        missing = rpc(
-            c, "tools/call", {"name": "get_source", "arguments": {"version_id": 8}}, **AUTH
-        )
-    assert "6 kap. 2 §" in text_of(found.json()["result"])
-    assert missing.json()["result"]["isError"] and "no such source" in text_of(
-        missing.json()["result"]
-    )
 
 
 def test_mcp_needs_a_way_in_and_is_off_unless_asked_for() -> None:
@@ -97,6 +151,15 @@ def test_mcp_needs_a_way_in_and_is_off_unless_asked_for() -> None:
         assert rpc(c, "tools/list", **AUTH).status_code == 404
 
 
+def test_a_browser_on_another_site_is_refused_even_with_a_token() -> None:
+    """MCP's transport rule: Origin is validated on every request (DNS rebinding)."""
+    with hosted() as c:
+        refused = rpc(c, "tools/list", Origin="https://elsewhere.example", **AUTH)
+        plain = rpc(c, "tools/list", **AUTH)  # an assistant sends no Origin
+    assert refused.status_code == 403
+    assert plain.status_code == 200
+
+
 def test_mcp_enabled_is_read_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("MCP_ENABLED", "1")
     with TestClient(create_app(FakeService(), token=TOKEN)) as c:
@@ -106,12 +169,18 @@ def test_mcp_enabled_is_read_from_the_environment(monkeypatch) -> None:
         create_app(FakeService(), token=TOKEN)
 
 
-def test_a_failed_answer_is_a_tool_error_in_the_apis_words() -> None:
+def test_failures_are_tool_errors_in_the_apis_words() -> None:
     with hosted(FakeService(LLMError("provider said: account 123 over budget"))) as c:
-        result = asked(c, **AUTH)
-    assert result["isError"] is True
-    assert "model call failed" in text_of(result)
-    assert "account 123" not in text_of(result)  # the provider's words stay in the log
+        answer = asked(c, **AUTH)
+    assert answer["isError"] is True
+    assert "model call failed" in text_of(answer)
+    assert "account 123" not in text_of(answer)  # the provider's words stay in the log
+    with hosted(FakeService(SpendCapReached("cap"))) as c:
+        search = called(c, "search", {"query": "lön"}, **AUTH)
+    assert search["isError"] is True and "limit for today" in text_of(search)
+    with hosted() as c:
+        empty = called(c, "search", {"query": "   "}, **AUTH)
+    assert empty["isError"] is True
 
 
 def test_local_use_without_tokens_refuses_other_sites(monkeypatch) -> None:
@@ -123,11 +192,16 @@ def test_local_use_without_tokens_refuses_other_sites(monkeypatch) -> None:
         assert rpc(c, "tools/list", Origin="https://elsewhere.example").status_code == 403
 
 
-def text_of(result: dict) -> str:
-    return "".join(part.get("text", "") for part in result["content"])
+def test_an_mcp_question_is_traced_as_its_own_question(spans) -> None:
+    with hosted() as c:
+        asked(c, **AUTH)
+        rpc(c, "tools/list", **AUTH)
+    roots = [s for s in spans.get_finished_spans() if s.parent is None]
+    assert [s.name for s in roots] == ["ask"]  # not the HTTP request, and not tools/list
+    assert roots[0].attributes["permitnav.via"] == "mcp"
 
 
-# --- hosted, without an account (a real database) ---------------------------------------
+# --- without an account (a real database) -----------------------------------------------
 
 
 def guest_site(corpus: str, daily: int = 2):
@@ -152,16 +226,35 @@ def test_an_assistant_asks_without_an_account_counted_by_its_address(corpus: str
     with TestClient(app, base_url=SITE) as c:
         first = asked(c, **{"X-Forwarded-For": HOME})
         again = asked(c, **{"X-Forwarded-For": HOME})
+        searched = called(c, "search", {"query": "lön"}, **{"X-Forwarded-For": HOME})
         other = asked(c, **{"X-Forwarded-For": OFFICE, "Origin": SITE})
         elsewhere = rpc(c, "tools/list", Origin="https://elsewhere.example")
         cookie = rpc(c, "tools/list", Cookie="permitnav_session=whatever")
     assert first["isError"] is False
     assert "Questions left today without an account: 0" in text_of(first)
     assert again["isError"] is True and GUEST_DAILY_LIMIT in text_of(again)
+    assert searched["isError"] is False  # a search is not one of the day's questions
     assert other["isError"] is False
     assert elsewhere.status_code == 403  # another site's page cannot spend its visitors' questions
     assert cookie.status_code == 200  # a cookie is not a way in: still just a guest
     assert limit.asked() == 2
+
+
+@pytest.mark.db
+def test_searches_without_an_account_are_limited_per_address(corpus: str, monkeypatch) -> None:
+    from permitnav import api
+    from tests.test_guests import HOME, OFFICE
+
+    monkeypatch.setattr(api, "GUEST_SEARCHES", (2, 3600.0))
+    app, _ = guest_site(corpus)
+    with TestClient(app) as c:
+        results = [
+            called(c, "search", {"query": "lön"}, **{"X-Forwarded-For": HOME}) for _ in range(3)
+        ]
+        other = called(c, "search", {"query": "lön"}, **{"X-Forwarded-For": OFFICE})
+    assert [r["isError"] for r in results] == [False, False, True]
+    assert TOO_MANY_SEARCHES in text_of(results[2])
+    assert other["isError"] is False
 
 
 @pytest.mark.db

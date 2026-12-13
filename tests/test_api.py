@@ -75,6 +75,23 @@ class FakeService:
             "text": "Arbetstillstånd får ges (older wording)",
         }
 
+    def search(self, query: str, as_of: date) -> list[dict]:
+        self.searched = [*getattr(self, "searched", []), (query, as_of)]
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        return [
+            {
+                "version_id": 7,
+                "unit_id": "sfs:2005:716/6kap/2§",
+                "role": "retrieved",
+                "authority": "law",
+                "heading": "6 kap. 2 §",
+                "url": "https://x",
+                "dates": "applies from 2026-06-01",
+                "text": "Arbetstillstånd får ges till en utlänning med ett erbjudande",
+            }
+        ]
+
 
 CITATIONS = [
     Citation(

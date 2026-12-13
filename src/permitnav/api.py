@@ -114,6 +114,10 @@ GUEST_HEADER = "x-permitnav-guest"  # sent by a page that asks without an accoun
 # What an address may do without an account beside asking, in so many seconds: open the
 # sources of its answers, and click under them. Both cost a look in the database or less.
 GUEST_SOURCES = (120, 3600.0)
+# Searches over MCP without an account, in so many seconds: no answer model, but an
+# embedding on the server's CPU and, for an English one, a translation call.
+GUEST_SEARCHES = (60, 3600.0)
+TOO_MANY_SEARCHES = "You have searched as much as one can in an hour without an account."
 GUEST_RATINGS = (10, 86400.0)
 # And all clicks without an account together: an address can be changed, the day's counts
 # of "helpful" must not be anybody's to fill.
@@ -146,6 +150,7 @@ class Service(Protocol):
         progress: Callable[[str], None] | None = None,
     ) -> Answer: ...
     def source(self, version_id: int) -> dict[str, str] | None: ...
+    def search(self, query: str, as_of: date) -> list[dict[str, Any]]: ...
     def record(
         self, answer: Answer, question: str, history: list[str], trace_id: str | None
     ) -> str | None: ...
@@ -657,6 +662,7 @@ def create_app(
     exports = Limiter(*EXPORTS)
     guest_sources, guest_ratings = Limiter(*GUEST_SOURCES), Limiter(*GUEST_RATINGS)
     guest_ratings_all = Limiter(*GUEST_RATINGS_ALL)
+    guest_searches = Limiter(*GUEST_SEARCHES)
 
     def within(limiter: Limiter, address: str) -> bool:
         """Count one event for a visitor's address if it is within the limit. A limiter
@@ -930,7 +936,7 @@ def create_app(
                 # A new MCP server for each start: its session manager runs once only.
                 from permitnav.mcp_server import create_server
 
-                served = create_server(_InApp())
+                served = create_server(_InApp(), today=today)
                 state["mcp_app"] = served.streamable_http_app(
                     streamable_http_path=MCP_PATH,
                     json_response=True,  # one reply per call: nothing for Caddy to buffer
@@ -1338,8 +1344,10 @@ def create_app(
         top: Span | None = None,
         user: User | None = None,
         guest: str | None = None,
+        via: str = "http",
     ) -> AskResponse:
-        """`top`: the HTTP request's own span, the first row of the trace. It gets the
+        """`via`: how the question came, http (the site, /ask) or mcp (an assistant).
+        `top`: the HTTP request's own span, the first row of the trace. It gets the
         conversation and user as the other spans do, and, for the maintainer's own question
         only, the question and the answer, so a list of traces shows them. `user`: the
         signed-in person asking, if any: with a store, their conversation is kept. `guest`:
@@ -1402,6 +1410,7 @@ def create_app(
                         thread.history if thread is not None else request.history
                     ),
                     "permitnav.streamed": progress is not None,
+                    "permitnav.via": via,
                 },
             ) as current,
         ):
@@ -1634,31 +1643,32 @@ def create_app(
             raise RuntimeError("MCP_ENABLED is set and the `mcp` extra is not installed") from None
 
     class _InApp:
-        """The MCP tools' Backend (permitnav.mcp_server) inside this app: the same answer,
-        ways in, limits and traces as `/ask` and `/source`. Who is asking is what
-        `_McpGate` found for the request the call came in."""
+        """The MCP tools' Backend (permitnav.mcp_server) inside this app: the same answers,
+        sources, ways in and limits as `/ask` and `/source`. Who is asking is what
+        `_McpGate` found for the request the call came in.
+
+        Each call runs in a trace of its own (a new root, not the HTTP request's): the
+        sampler keeps question traces and drops other requests' (tracing.keep_trace), and
+        an MCP request says only once its body is read whether it is a question."""
 
         async def ask(
-            self, question: str, as_of: date | None, history: list[str], caller: Any = None
+            self, question: str, as_of: date | None, caller: Any = None
         ) -> dict[str, Any]:
             from mcp.server.mcpserver.exceptions import ToolError
             from pydantic import ValidationError
 
             who = _mcp_caller(caller)
             try:
-                request = AskRequest(question=question, as_of=as_of, history=history)
+                request = AskRequest(question=question, as_of=as_of)
             except ValidationError:
-                raise ToolError(
-                    f"a question is 1 to {MAX_QUESTION_CHARS} characters, with at most"
-                    f" {MAX_HISTORY_ACCEPTED} earlier questions"
-                ) from None
-            context = otel_context.get_current()
-            top = getattr(getattr(caller, "state", None), "request_span", None)
+                raise ToolError(f"a question is 1 to {MAX_QUESTION_CHARS} characters") from None
 
             def work() -> AskResponse:
-                token = otel_context.attach(context)
+                token = otel_context.attach(otel_context.Context())
                 try:
-                    return _traced_ask(request, who.maintainer, None, top, None, who.guest)
+                    return _traced_ask(
+                        request, who.maintainer, None, None, None, who.guest, via="mcp"
+                    )
                 finally:
                     otel_context.detach(token)
 
@@ -1670,6 +1680,40 @@ def create_app(
                 _crashed(error)
                 raise ToolError("the answer failed") from None
             return response.model_dump(mode="json")
+
+        async def search(
+            self, query: str, as_of: date | None, caller: Any = None
+        ) -> list[dict[str, Any]]:
+            """The sources without the answer: no answer model, so not one of the day's
+            questions; for somebody without an account, so many an hour per address."""
+            from mcp.server.mcpserver.exceptions import ToolError
+
+            from permitnav.spend import SpendCapReached
+
+            who = _mcp_caller(caller)
+            query = query.replace("\x00", "").strip()
+            if not query or len(query) > MAX_QUESTION_CHARS:
+                raise ToolError(f"a search is 1 to {MAX_QUESTION_CHARS} characters")
+            if who.guest is not None and not within(guest_searches, who.guest):
+                raise ToolError(TOO_MANY_SEARCHES)
+            day = as_of or today()
+
+            def work() -> list[dict[str, Any]]:
+                token = otel_context.attach(otel_context.Context())
+                try:
+                    with tracing.request(full=who.maintainer, user=None, session=None):
+                        return state["service"].search(query, day)
+                finally:
+                    otel_context.detach(token)
+
+            try:
+                return await anyio.to_thread.run_sync(work)
+            except SpendCapReached as reached:
+                log.error("search declined: %s", reached)
+                raise ToolError(SPEND_CAP_MESSAGE) from None
+            except Exception as error:
+                _crashed(error)
+                raise ToolError("the search failed") from None
 
         async def source(self, version_id: int, caller: Any = None) -> dict[str, Any]:
             from mcp.server.mcpserver.exceptions import ToolError
@@ -1687,12 +1731,18 @@ def create_app(
             return SourceOut(**found).model_dump()
 
     def mcp_way_in(http: Request) -> McpCaller:
-        """Who an MCP request is, or the refusal. A token, as everywhere: API_TOKEN or
+        """Who an MCP request is, or the refusal.
+
+        First, a request a browser sent from another site is refused, token or not (MCP's
+        transport rule: Origin is validated on every request, against DNS rebinding); an
+        assistant's own requests carry no Origin. Then a token, as everywhere: API_TOKEN or
         MAINTAINER_TOKEN. Without one, somebody without an account, where questions may be
         asked that way, counted by address as on the site. Never a session cookie: an
-        assistant has none, and a cookie is what another site's page would spend. And a
-        request a browser sent from another site is refused (MCP's DNS-rebinding rule),
-        or any page could spend its visitors' questions here."""
+        assistant has none, and a cookie is what another site's page would spend."""
+        origin = http.headers.get("origin")
+        ours = auth.origin if auth is not None else None
+        if origin is not None and origin != ours:
+            raise HTTPException(status_code=403, detail="not from this site")
         scheme, _, given = (http.headers.get("authorization") or "").strip().partition(" ")
         given = given.strip() if scheme.lower() == "bearer" else ""
         if given:
@@ -1706,14 +1756,9 @@ def create_app(
             if is_user or is_maintainer:
                 return McpCaller(maintainer=is_maintainer)
             raise HTTPException(status_code=401, detail="missing or wrong token")
-        origin = http.headers.get("origin")
         if guests is not None and auth is not None:
-            if origin is not None and origin != auth.origin:
-                raise HTTPException(status_code=403, detail="not from this site")
             return McpCaller(guest=_client(http))
         if auth is None and state["token"] is None and state["maintainer"] is None:
-            if origin is not None:
-                raise HTTPException(status_code=403, detail="not from this site")
             return McpCaller()  # local use without tokens, allowed at startup
         raise HTTPException(status_code=401, detail="missing or wrong token")
 

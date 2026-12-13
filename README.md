@@ -149,9 +149,21 @@ curl -X POST localhost:8000/ask \
 
 ### Use it from an assistant (MCP)
 
-PermitNav's two tools, `ask` and `get_source`, are served over [MCP](https://modelcontextprotocol.io), so Claude, Cursor or another agent can ask it and open the sources it cited. `ask` takes `question`, optional `as_of` and `history`, and returns the answer with its kind, the cited sources with their dates, quotes and translations, and each citation's `version_id`; `get_source` takes a `version_id` and returns the full wording that was cited.
+Where `MCP_ENABLED=1`, the API serves [MCP](https://modelcontextprotocol.io) at `/mcp` (Streamable HTTP, stateless, JSON replies), so Claude, ChatGPT, Cursor or another agent can use PermitNav's sources. The assistant is a language model already, so the main tools give it the sources and let it write the answer:
 
-The API serves them at `/mcp` where `MCP_ENABLED=1` (MCP's Streamable HTTP transport, stateless, JSON replies). The tools run the same code as `/ask` and `/source`, with the same ways in and limits: `Authorization: Bearer` with `API_TOKEN` or `MAINTAINER_TOKEN`, or, where `GUEST_DAILY_QUESTIONS` is set, without a token as a question without an account, counted by address like the site's. A session cookie is not a way in, and a request a browser sends from another site is refused (`Origin`). An MCP client needs only the address:
+- **`search(query, as_of?)`**: the sources an answer would be written from, with no answer model called: the same retrieval and context as `/ask` (the wordings that apply on the date, their transitional provisions, the sections they name), each with its id, title, url, authority, dates line, role and text.
+- **`fetch(id)`**: one source's full wording, by a result's id (as `/source`).
+- **`ask(question, as_of?)`**: PermitNav's own checked answer (as `/ask`), for when the user wants it rather than the assistant's. It is one of the day's questions.
+
+`search` and `fetch` have the shape ChatGPT's connectors and deep research ask for, as structured content and the same JSON in text. The server's instructions tell the assistant to cite each claim with its source and date, quote the Swedish with an unofficial translation, say when the sources do not settle a question, and say that this is not legal advice.
+
+Ways in and limits are the site's:
+
+- **Tokens:** `Authorization: Bearer` with `API_TOKEN` or `MAINTAINER_TOKEN`.
+- **Without a token:** where `GUEST_DAILY_QUESTIONS` is set, a caller counts as a guest by address. `ask` comes out of the same daily questions as the site; `search` is limited to 60 an hour.
+- **Refused:** a session cookie is not a way in, and a request a browser sends from another site (`Origin`) is refused, token or not.
+
+An MCP question or search is traced as its own trace (`permitnav.via: mcp`), metadata only. An MCP client needs only the address:
 
 ```json
 {"mcpServers": {"permitnav": {"url": "https://<the site>/mcp"}}}
@@ -161,7 +173,7 @@ The API serves them at `/mcp` where `MCP_ENABLED=1` (MCP's Streamable HTTP trans
 curl -X POST localhost:8000/mcp -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "MCP-Protocol-Version: 2025-06-18" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask","arguments":{"question":"What salary do I need for a Swedish work permit?"}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"What salary do I need for a Swedish work permit?"}}}'
 ```
 
 ### Run the chat UI
