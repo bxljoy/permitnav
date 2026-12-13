@@ -130,13 +130,19 @@ class Accounts:
         """Whose session this is; None when there is none, or it has ended."""
         if not session:
             return None
+        return self.user_for_hash(_hash(session))
+
+    def user_for_hash(self, id_hash: str) -> User | None:
+        """The same, by the session's stored hash: what an assistant's token names
+        (permitnav.mcp_oauth), so that the token is no use as a cookie and ends with the
+        session (signing out, signing out everywhere, deleting the account)."""
         now = self._now()
         with self._connect() as conn, conn.transaction():
             row = conn.execute(
                 "SELECT u.id, u.email, u.role, u.is_test, s.created_at, s.last_used_at"
                 " FROM user_session s JOIN app_user u ON u.id = s.user_id"
                 " WHERE s.id_hash = %s AND s.expires_at > %s",
-                (_hash(session), now),
+                (id_hash, now),
             ).fetchone()
             if row is None:
                 return None
@@ -144,7 +150,7 @@ class Accounts:
             if now - last_used >= TOUCH_EVERY:  # used: a week more, never past thirty days
                 conn.execute(
                     "UPDATE user_session SET last_used_at = %s, expires_at = %s WHERE id_hash = %s",
-                    (now, min(created + LONGEST, now + IDLE), _hash(session)),
+                    (now, min(created + LONGEST, now + IDLE), id_hash),
                 )
         return User(*row[:4])
 

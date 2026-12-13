@@ -153,3 +153,38 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
         ("changed", "t"),
         ("close",),
     ]
+
+
+@pytest.mark.db
+def test_a_search_gives_the_sources_an_answer_would_be_written_from(fresh_database_url) -> None:
+    """MCP's `search`: the answer's retrieval and context, without the answer model."""
+    import psycopg
+
+    from permitnav.corpus.indexing import build_chunks, embed_chunks
+    from tests.test_ingest import FIXTURE, ingest
+    from tests.test_retriever import FAKE
+
+    with psycopg.connect(fresh_database_url) as conn:
+        ingest(conn, FIXTURE, 20)
+        build_chunks(conn, "structure")
+        embed_chunks(conn, FAKE)
+        conn.commit()
+
+    class NeverCalled:
+        def complete(self, request):
+            raise AssertionError("a search writes no answer")
+
+    service = AnswerService(
+        model="m", embedder=FAKE, llm=NeverCalled(), config=RetrievalConfig(mode="hybrid"),
+        database_url=fresh_database_url,
+    )  # fmt: skip
+    found = service.search("Vad säger 6 kap. 3 § utlänningslagen?", date(2026, 11, 20))
+    assert found[0]["unit_id"] == "sfs:2005:716/6kap/3§"
+    assert found[0]["role"] == "retrieved"
+    assert len({s["version_id"] for s in found}) == len(found)
+    for source in found:
+        assert set(source) == {
+            "version_id", "unit_id", "role", "authority", "heading", "url", "dates", "text",
+        }  # fmt: skip
+        assert source["text"] and source["dates"]
+        assert service.source(source["version_id"]) is not None  # what `fetch` opens

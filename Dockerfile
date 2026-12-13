@@ -23,7 +23,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 # Dependencies first (cached while only the code changes). On Linux, torch is the CPU-only
 # build (pyproject.toml, [tool.uv.sources]).
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --locked --no-dev --extra embed --extra api --no-install-project
+RUN uv sync --locked --no-dev --extra embed --extra api --extra mcp --no-install-project
 
 COPY src ./src
 COPY migrations ./migrations
@@ -34,7 +34,7 @@ COPY evals/golden.dev.jsonl evals/golden.citizenship.jsonl evals/queries.dev.jso
 COPY curation/position_papers.csv ./curation/
 # The built chat UI; api.py serves it at / (PERMITNAV_WEB_DIR defaults to /app/web)
 COPY --from=web /web/dist ./web
-RUN uv sync --locked --no-dev --extra embed --extra api
+RUN uv sync --locked --no-dev --extra embed --extra api --extra mcp
 
 RUN useradd --create-home --uid 10001 app \
  && mkdir -p /models /app/data/raw \

@@ -354,6 +354,7 @@ export interface AuthConfig {
   daily_questions?: number; // questions one account may ask in a Stockholm day, where there is a limit
   guest_questions?: number; // questions one internet address may ask in a day without an account, where that is offered
   maintainer_token?: boolean; // ... and the maintainer's own token is one (its questions are recorded in full)
+  mcp?: boolean; // an AI assistant may be connected over MCP, signed in as the person
 }
 
 const UNREACHABLE = "PermitNav could not be reached just now. Try again in a moment.";

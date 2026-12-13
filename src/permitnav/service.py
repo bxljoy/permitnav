@@ -30,6 +30,7 @@ from permitnav.answering.answerer import BGE_M3_FLOOR, Answer, AnswerConfig, Ans
 from permitnav.retrieval.retriever import RetrievalConfig, Retriever
 
 HEALTH_CONNECT_TIMEOUT_S = 3
+SEARCH_K = 8  # as many hits as an answer is written from (AnswerConfig.k)
 
 
 def default_retrieval_config() -> RetrievalConfig:
@@ -108,18 +109,56 @@ class AnswerService:
         it, a question is searched and answered as asked, unless it rules something out:
         then the same call writes what to search with (see permitnav.agent.intake)."""
         translator = self._translator()
-        if self.spend_cap_usd is not None:
-            with db.connect(self.database_url) as conn:  # committed before the refusal is raised
-                over = spend.reached(conn, self.spend_cap_usd)
-            if over:
-                raise spend.SpendCapReached(
-                    f"today's model spend has reached the cap of ${self.spend_cap_usd:.2f}"
-                )
+        self._within_spend()
         with db.connect(self.database_url) as conn:
             retriever = Retriever(conn, self.embedder, self.config, translator, self.reranker)
             answer_config = AnswerConfig(model=self.model, min_score=BGE_M3_FLOOR)
             return Answerer(conn, retriever, self.llm, answer_config, intake=self._intake).answer(
                 question, as_of, history=history or [], progress=progress
+            )
+
+    def search(self, query: str, as_of: date, k: int = SEARCH_K) -> list[dict[str, Any]]:
+        """The sources an answer to `query` would be written from, without the answer
+        (MCP's `search`): the same retrieval and the same context (wordings that apply on
+        `as_of`, their transitional provisions, the sections they name), in the order the
+        answer model sees them. Empty when nothing reaches the relevance floor, where an
+        answer would say it is out of scope. No model call but the query's translation
+        (English to Swedish, for keyword search), which the spend cap covers."""
+        from permitnav.answering.answerer import _relevant
+        from permitnav.answering.context import build_context
+
+        translator = self._translator()
+        if translator is not None:
+            self._within_spend()
+        with db.connect(self.database_url) as conn:
+            retriever = Retriever(conn, self.embedder, self.config, translator, self.reranker)
+            hits = retriever.search(query, as_of=as_of, k=k)
+            if not _relevant(query, hits, BGE_M3_FLOOR):
+                return []
+            context = build_context(conn, hits, as_of)
+        return [
+            {
+                "version_id": s.version_id,
+                "unit_id": s.unit_id,
+                "role": s.role,
+                "authority": s.authority,
+                "heading": s.heading,
+                "url": s.url,
+                "dates": s.dates,
+                "text": s.text,
+            }
+            for s in context.sources
+        ]
+
+    def _within_spend(self) -> None:
+        """Refuse before a model is called when today's spend has reached the cap."""
+        if self.spend_cap_usd is None:
+            return
+        with db.connect(self.database_url) as conn:  # committed before the refusal is raised
+            over = spend.reached(conn, self.spend_cap_usd)
+        if over:
+            raise spend.SpendCapReached(
+                f"today's model spend has reached the cap of ${self.spend_cap_usd:.2f}"
             )
 
     def source(self, version_id: int) -> dict[str, str] | None:

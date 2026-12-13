@@ -15,6 +15,9 @@ sources an answer cites and click "Helpful?"; nothing else, and nothing of their
 MAINTAINER_TOKEN, when set, is a second token that is accepted everywhere API_TOKEN is. A
 question sent with it is the maintainer's own: its trace records the texts and is labelled
 "maintainer" (permitnav.tracing). Every other question is traced as metadata only.
+
+Where MCP_ENABLED is set, `/mcp` serves the same sources and answers to assistants over MCP
+(permitnav.mcp_server): with a token, or, with accounts on, signed in as the person.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ import threading
 import traceback
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
@@ -141,6 +144,7 @@ class Service(Protocol):
         progress: Callable[[str], None] | None = None,
     ) -> Answer: ...
     def source(self, version_id: int) -> dict[str, str] | None: ...
+    def search(self, query: str, as_of: date) -> list[dict[str, Any]]: ...
     def record(
         self, answer: Answer, question: str, history: list[str], trace_id: str | None
     ) -> str | None: ...
@@ -512,6 +516,14 @@ def _guest(http: Request) -> str | None:
     return getattr(http.state, "guest", None)
 
 
+def mcp_enabled() -> bool:
+    """Whether MCP is served at /mcp (MCP_ENABLED)."""
+    value = os.environ.get("MCP_ENABLED", "").strip().lower()
+    if value not in ("", "0", "false", "1", "true"):
+        raise RuntimeError(f"MCP_ENABLED must be 1, true, 0 or false: {value!r}")
+    return value in ("1", "true")
+
+
 def create_app(
     service: Service | None = None,
     token: str | None = None,
@@ -525,6 +537,7 @@ def create_app(
     ledger: ledgers.Ledger | None = None,
     keeper: Retention | None = None,
     faq_review: Callable[[list[faq.Entry]], dict[str, list[Drift]]] | None = None,
+    mcp: bool | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -544,7 +557,8 @@ def create_app(
     environment (the Langfuse keys) when accounts are, and on the production site only.
     `faq_review`: which FAQ entries are due for review because a source changed
     (permitnav.faq.Review); from the accounts' database on the production site, and none
-    (no marks) otherwise."""
+    (no marks) otherwise. `mcp`: serve MCP at /mcp (permitnav.mcp_server); from the
+    environment (MCP_ENABLED) when not given."""
     # An empty token is no token, as in the environment: never one that an empty header matches.
     state: dict[str, Any] = {
         "service": service,
@@ -854,7 +868,8 @@ def create_app(
             # back. On a thread of its own: a sign-in service that does not answer must
             # not hold up the start.
             threading.Thread(target=_every, args=(stop, housekeeping), daemon=True).start()
-        yield
+        async with hosted.running() if hosted is not None else nullcontext():
+            yield
         stop.set()
         try:
             close = getattr(state["service"], "close", None)
@@ -1252,8 +1267,10 @@ def create_app(
         top: Span | None = None,
         user: User | None = None,
         guest: str | None = None,
+        via: str = "http",
     ) -> AskResponse:
-        """`top`: the HTTP request's own span, the first row of the trace. It gets the
+        """`via`: http (the site) or mcp (an assistant, whose questions are not kept as
+        conversations). `top`: the HTTP request's own span, the first row of the trace. It gets the
         conversation and user as the other spans do, and, for the maintainer's own question
         only, the question and the answer, so a list of traces shows them. `user`: the
         signed-in person asking, if any: with a store, their conversation is kept. `guest`:
@@ -1266,7 +1283,7 @@ def create_app(
         # labelled and counted like any other question that got no answer.
         thread, refused = None, None
         try:
-            thread = _thread(request, user)
+            thread = _thread(request, user) if via == "http" else None
         except HTTPException as error:
             refused = error
         # Counted against the person's day before any model is called, and given back if
@@ -1316,6 +1333,7 @@ def create_app(
                         thread.history if thread is not None else request.history
                     ),
                     "permitnav.streamed": progress is not None,
+                    "permitnav.via": via,
                 },
             ) as current,
         ):
@@ -1539,6 +1557,33 @@ def create_app(
             _crashed(error)
             raise HTTPException(status_code=503, detail="try again in a moment") from None
 
+    def mcp_ask(question: str, as_of: date | None, user: User | None, maintainer: bool) -> dict:
+        request = AskRequest(question=question, as_of=as_of)
+        return _traced_ask(request, maintainer, user=user, via="mcp").model_dump(mode="json")
+
+    def mcp_search(query: str, as_of: date) -> list[dict[str, Any]]:
+        from permitnav.spend import SpendCapReached
+
+        try:
+            return state["service"].search(query, as_of)
+        except SpendCapReached as reached:
+            log.error("search declined: %s", reached)
+            raise HTTPException(status_code=429, detail=SPEND_CAP_MESSAGE) from None
+
+    hosted = None
+    if mcp if mcp is not None else mcp_enabled():
+        from permitnav.mcp_server import Hosted
+
+        hosted = Hosted(
+            app,
+            auth,
+            ask=mcp_ask,
+            search=mcp_search,
+            source=lambda version_id: state["service"].source(version_id),
+            tokens=lambda: (state["token"], state["maintainer"]),
+            crashed=_crashed,
+        )
+
     built = bool(web_dir) and os.path.isfile(os.path.join(web_dir or "", "index.html"))
     add_routes(
         app,
@@ -1551,6 +1596,7 @@ def create_app(
         maintainer_token=lambda: state["maintainer"] is not None,
         daily_questions=quota.daily if quota is not None else None,
         guest_questions=guests.daily if guests is not None else None,
+        mcp=hosted is not None,
     )
 
     # The chat UI (phase 6), when built: the page, its icon and /assets only, by GET, so

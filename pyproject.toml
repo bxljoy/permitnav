@@ -30,6 +30,10 @@ api = [
     # Accounts: verifying the identity provider's signed tokens (RS256).
     "pyjwt[crypto]>=2.9",
 ]
+# MCP at /mcp on the API (permitnav.mcp_server; MCP_ENABLED=1).
+mcp = [
+    "mcp>=2.3,<3",
+]
 
 [project.scripts]
 permitnav = "permitnav.cli:main"

@@ -13,9 +13,9 @@ import { authConfig, type Operator } from "./api";
 export type Told =
   | "loading"
   | "failed"
-  | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean };
+  | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean; mcp?: boolean };
 
-export const UPDATED = "12 December 2026";
+export const UPDATED = "13 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -56,6 +56,9 @@ export function Privacy({ told }: { told: Told }) {
   // Whether a visitor may ask here without an account. Not known: described as they may,
   // the case that tells a person more.
   const guests = known ? known.guests === true : true;
+  // Whether an AI assistant may be connected to PermitNav over MCP, signed in as you. Not
+  // known: described as it may, the case that tells a person more.
+  const mcp = known ? known.mcp === true : true;
   return (
     <main className="notice">
       <article>
@@ -227,6 +230,27 @@ export function Privacy({ told }: { told: Told }) {
               , unless you save an answer for review (the next section). The conversation is kept in your browser's own
               storage on your device, and "Delete conversation" or "Sign out" removes it. Your questions are still sent
               to the AI model providers below to be answered.
+            </p>
+          </>
+        )}
+
+        {mcp && (
+          <>
+            <h2>If you connect an AI assistant</h2>
+            <p>
+              You can connect an AI assistant (such as Claude or ChatGPT) to PermitNav with your account, once you
+              allow it on a page of ours while signed in. It can then search PermitNav's sources and ask PermitNav
+              questions for you. What it asks is treated like a question on this site: a question is answered by the AI
+              model providers below and counts against your questions for the day, and a technical record without any
+              text is made of each question and search. A search is sent to a provider only to translate an English
+              search into Swedish. Nothing it asks is saved with your conversations.
+            </p>
+            <p>
+              Our server stores nothing for the connection: the assistant holds a signed token that names the sign-in
+              you allowed it from. Signing out in that browser, signing out everywhere or deleting your account ends
+              its access; otherwise it ends at the latest 30 days after that sign-in. The assistant is another
+              company's service: what you type to it, and what PermitNav sends back to it, is handled by its provider
+              under its own terms, not under this notice.
             </p>
           </>
         )}
@@ -541,6 +565,7 @@ export default function PrivacyPage() {
           tokens: !config.enabled || config.tokens === true,
           maintainerToken: config.maintainer_token === true,
           guests: typeof config.guest_questions === "number" && config.guest_questions > 0,
+          mcp: config.mcp === true,
         }),
       () => setTold("failed"), // the rest of the page is still worth reading
     );
