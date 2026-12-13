@@ -82,8 +82,8 @@ jobs:
       DATABASE_URL: postgresql://permitnav:permitnav@localhost:5432/permitnav
       # The eval corpus (public source text with embeddings; evals/README.md). A new
       # snapshot means a new release, a new checksum and, if the numbers move, new minimums.
-      EVAL_CORPUS_TAG: eval-corpus-2026-12-06
-      EVAL_CORPUS_SHA256: 70d3d3729dedec744512d9d634108a0e444fae5da1da038029f2a1d2d03a439c
+      EVAL_CORPUS_TAG: eval-corpus-2026-12-13
+      EVAL_CORPUS_SHA256: 3bbd455a2f7e6ab9d2c8f3d4ba936611488448cd227588f658b103deb29e0b5a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -111,6 +111,15 @@ jobs:
         run: >-
           uv run permitnav eval --file evals/golden.versions.jsonl
           --queries evals/queries.versions.json --min-r5 0.74 --min-mrr 0.38
+      # Citizenship questions (the Citizenship Act and Migrationsverket's citizenship pages):
+      # in the corpus since eval-corpus-2026-12-13. Targets R@5 0.80, MRR 0.50 (citizenship
+      # step 3); the minimums sit just under what that snapshot gives (0.8542, 0.5565). The
+      # income items must find 11 b §, the target step 3 named.
+      - name: Citizenship slice with recorded queries (fails below the minimums)
+        run: >-
+          uv run permitnav eval --file evals/golden.citizenship.jsonl
+          --queries evals/queries.citizenship.json --min-r5 0.85 --min-mrr 0.55
+          --must-find cit-income-1103-en cit-income-1103-sv
 
   audit:
     # Known vulnerabilities in the locked dependencies (PyPI advisory database). Not a required
@@ -188,8 +197,8 @@ jobs:
           --health-retries 15
     env:
       DATABASE_URL: postgresql://permitnav:permitnav@localhost:5432/permitnav
-      EVAL_CORPUS_TAG: eval-corpus-2026-12-06
-      EVAL_CORPUS_SHA256: 70d3d3729dedec744512d9d634108a0e444fae5da1da038029f2a1d2d03a439c
+      EVAL_CORPUS_TAG: eval-corpus-2026-12-13
+      EVAL_CORPUS_SHA256: 3bbd455a2f7e6ab9d2c8f3d4ba936611488448cd227588f658b103deb29e0b5a
       ANSWER_MODEL: anthropic/claude-haiku-5.5
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:

@@ -3262,3 +3262,30 @@ anchor for every section linked.
 
 **Not yet.** No lawyer has reviewed these answers. The maintainer reads them before publication;
 the `reviewed` date moves to the day of that reading if it is later.
+
+### Citizenship retrieval in CI (2026-12-13)
+
+**Snapshot.** `eval-corpus-2026-12-13`, exported from production after that night's refresh
+(the export only reads; the file was removed from the server and the container), loaded into an
+empty local database and exported again on this branch: 4,843 units, 8,493 chunks, now with the
+Citizenship Act and Migrationsverket's citizenship pages. Production's citizenship headings and
+chunks were already rebuilt before that night (38 of 45 law chunks start with the new heading,
+as in the scratch database); the refresh reported no changes.
+
+**Numbers on it.** The dev slice and the version-dependent slice give what they gave on
+`eval-corpus-2026-12-06` (dev R@5 0.6181, MRR 0.4150, the four must-find items found; versions
+0.7500, 0.3889), so their minimums stay. The citizenship slice gives R@5 0.8542, MRR 0.5565, over
+the targets of step 3 (0.80, 0.50).
+
+**The gate.** A third step in the retrieval job: `permitnav eval --file
+evals/golden.citizenship.jsonl --queries evals/queries.citizenship.json --min-r5 0.85
+--min-mrr 0.55 --must-find cit-income-1103-en cit-income-1103-sv`: the minimums just under the
+snapshot's numbers, as for the other two, and the income items finding 11 b §, as step 3's
+targets ask (found by `/code-review high`; both pass on the snapshot). The citizenship queries
+were recorded again: the first recording was made while the items were drafts
+(`include_drafts`), which a CI run without that flag refuses. Same vectors, the translations
+asked again (12 calls, $0.0011); same numbers.
+
+**The smoke job** moves to the new snapshot too, and runs only on main, so it was run locally on
+the snapshot before the merge (found by the second `/code-review high`): the dev smoke slice
+12 of 12, the kinds slice (`golden.kinds.jsonl`, no failure allowed) 4 of 4, about $0.035.
