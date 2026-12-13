@@ -3285,3 +3285,7 @@ targets ask (found by `/code-review high`; both pass on the snapshot). The citiz
 were recorded again: the first recording was made while the items were drafts
 (`include_drafts`), which a CI run without that flag refuses. Same vectors, the translations
 asked again (12 calls, $0.0011); same numbers.
+
+**The smoke job** moves to the new snapshot too, and runs only on main, so it was run locally on
+the snapshot before the merge (found by the second `/code-review high`): the dev smoke slice
+12 of 12, the kinds slice (`golden.kinds.jsonl`, no failure allowed) 4 of 4, about $0.035.
