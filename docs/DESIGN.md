@@ -3279,7 +3279,9 @@ the targets of step 3 (0.80, 0.50).
 
 **The gate.** A third step in the retrieval job: `permitnav eval --file
 evals/golden.citizenship.jsonl --queries evals/queries.citizenship.json --min-r5 0.85
---min-mrr 0.55`, just under the snapshot's numbers, as for the other two. The citizenship queries
+--min-mrr 0.55 --must-find cit-income-1103-en cit-income-1103-sv`: the minimums just under the
+snapshot's numbers, as for the other two, and the income items finding 11 b §, as step 3's
+targets ask (found by `/code-review high`; both pass on the snapshot). The citizenship queries
 were recorded again: the first recording was made while the items were drafts
 (`include_drafts`), which a CI run without that flag refuses. Same vectors, the translations
 asked again (12 calls, $0.0011); same numbers.
