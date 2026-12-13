@@ -149,23 +149,20 @@ curl -X POST localhost:8000/ask \
 
 ### Use it from an assistant (MCP)
 
-`permitnav-mcp` is an [MCP](https://modelcontextprotocol.io) server over the HTTP API above, so Claude, Cursor or another agent can ask PermitNav and open the sources it cited. It loads no model and needs no database: it only calls the API.
+PermitNav's two tools, `ask` and `get_source`, are served over [MCP](https://modelcontextprotocol.io), so Claude, Cursor or another agent can ask it and open the sources it cited. `ask` takes `question`, optional `as_of` and `history`, and returns the answer with its kind, the cited sources with their dates, quotes and translations, and each citation's `version_id`; `get_source` takes a `version_id` and returns the full wording that was cited.
 
-```
-uv sync --extra mcp
-PERMITNAV_URL=http://localhost:8000 PERMITNAV_TOKEN=$API_TOKEN uv run permitnav-mcp   # stdio
-uv run permitnav-mcp --transport streamable-http --port 8765                          # or HTTP
-```
-
-In a client's MCP config (Claude Desktop, Cursor, …):
+The API serves them at `/mcp` where `MCP_ENABLED=1` (MCP's Streamable HTTP transport, stateless, JSON replies). The tools run the same code as `/ask` and `/source`, with the same ways in and limits: `Authorization: Bearer` with `API_TOKEN` or `MAINTAINER_TOKEN`, or, where `GUEST_DAILY_QUESTIONS` is set, without a token as a question without an account, counted by address like the site's. A session cookie is not a way in, and a request a browser sends from another site is refused (`Origin`). An MCP client needs only the address:
 
 ```json
-{"mcpServers": {"permitnav": {
-  "command": "uv", "args": ["--directory", "/path/to/permitnav", "run", "permitnav-mcp"],
-  "env": {"PERMITNAV_URL": "http://localhost:8000", "PERMITNAV_TOKEN": "…"}}}}
+{"mcpServers": {"permitnav": {"url": "https://<the site>/mcp"}}}
 ```
 
-Two tools: `ask` (`question`, optional `as_of` and `history`; the answer with its kind, cited sources, their dates, quotes and translations, and each citation's `version_id`) and `get_source` (a `version_id`: the full wording that was cited). `PERMITNAV_URL` defaults to `http://localhost:8000`; `PERMITNAV_TOKEN` is the API's `API_TOKEN` (leave it out for a local API started with `PERMITNAV_ALLOW_NO_AUTH=1`). The public site takes questions without an account from its own pages only, so the server needs a token to use it.
+```
+curl -X POST localhost:8000/mcp -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask","arguments":{"question":"What salary do I need for a Swedish work permit?"}}}'
+```
 
 ### Run the chat UI
 

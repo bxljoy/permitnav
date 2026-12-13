@@ -30,15 +30,13 @@ api = [
     # Accounts: verifying the identity provider's signed tokens (RS256).
     "pyjwt[crypto]>=2.9",
 ]
-# The MCP server (permitnav.mcp_server): `permitnav-mcp`, a thin client of the HTTP API.
+# MCP at /mcp on the API (permitnav.mcp_server; MCP_ENABLED=1).
 mcp = [
-    "httpx>=0.27",
     "mcp>=2.3,<3",
 ]
 
 [project.scripts]
 permitnav = "permitnav.cli:main"
-permitnav-mcp = "permitnav.mcp_server:main"
 
 [dependency-groups]
 dev = [

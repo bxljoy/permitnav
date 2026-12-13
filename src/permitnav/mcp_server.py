@@ -1,40 +1,21 @@
-"""PermitNav as an MCP server: `permitnav-mcp`, so an assistant (Claude, Cursor, an agent)
-can ask PermitNav and open the sources an answer cited.
+"""PermitNav's MCP tools, served by the API at `/mcp` (MCP's Streamable HTTP transport) where
+MCP_ENABLED=1; see permitnav.api. An assistant (Claude, Cursor, an agent) is configured with
+the site's address and nothing to install.
 
-It is a thin client of a PermitNav HTTP API (`permitnav.api`): it loads no model and needs
-no database, so it starts in a moment and needs only `uv sync --extra mcp`. Point it at a
-PermitNav you run (`docker compose up`, see the README) or one you have a token for:
-
-    PERMITNAV_URL      the API's address (default http://localhost:8000)
-    PERMITNAV_TOKEN    its API_TOKEN, sent as `Authorization: Bearer …` (none: a local API
-                       started with PERMITNAV_ALLOW_NO_AUTH=1)
-
-The public site answers its own pages only (it checks `Origin`): this server does not
-pretend to be one of them, so it needs a token for it, as any other client does.
-
-Two tools: `ask` (POST /ask) and `get_source` (POST /source, the exact wording a citation
-quoted, by its version id). Each answer carries the same notice the site shows: PermitNav is
-an AI and not legal advice.
+Two tools: `ask` (as POST /ask) and `get_source` (as POST /source: the exact wording a
+citation quoted, by its version id). They run the same code as those endpoints, behind the
+same ways in and limits (the API's Backend). Each answer carries the same notice the site
+shows: PermitNav is an AI and not legal advice.
 """
 
 from __future__ import annotations
 
-import argparse
-import os
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol
 
-import httpx
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver import Context, MCPServer
 from mcp_types import ToolAnnotations
 from pydantic import Field
-
-DEFAULT_URL = "http://localhost:8000"
-# An answer takes several model calls (intake, translation, the answer, sometimes a second
-# search): well under a minute normally, so this only stops a hung request.
-ASK_TIMEOUT_S = 180.0
-SOURCE_TIMEOUT_S = 30.0
 
 INSTRUCTIONS = """\
 PermitNav answers questions about Swedish work permits (incl. the EU Blue Card), family \
@@ -51,59 +32,16 @@ PermitNav does not cover it. PermitNav is an AI and not legal advice: say so and
 Migrationsverket (https://www.migrationsverket.se)."""
 
 
-class PermitNavClient:
-    """The two calls this server makes, over one HTTP client."""
+class Backend(Protocol):
+    """What the tools ask of PermitNav (the API's, in permitnav.api). `caller`: the HTTP
+    request the tool call came in (Starlette's), which says who is asking; None when the
+    call came some other way. Refusals are raised as the SDK's ToolError."""
 
-    def __init__(
-        self,
-        base_url: str = DEFAULT_URL,
-        token: str | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-    ) -> None:
-        headers = {"Accept": "application/json"}
-        token = (token or "").strip()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        self._http = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"), headers=headers, transport=transport
-        )
+    async def ask(
+        self, question: str, as_of: date | None, history: list[str], caller: Any = None
+    ) -> dict[str, Any]: ...
 
-    async def ask(self, question: str, as_of: date | None, history: list[str]) -> dict[str, Any]:
-        body: dict[str, Any] = {"question": question, "history": history}
-        if as_of is not None:
-            body["as_of"] = as_of.isoformat()
-        return await self._post("/ask", body, ASK_TIMEOUT_S)
-
-    async def source(self, version_id: int) -> dict[str, Any]:
-        return await self._post("/source", {"version_id": version_id}, SOURCE_TIMEOUT_S)
-
-    async def _post(self, path: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
-        try:
-            response = await self._http.post(path, json=body, timeout=timeout)
-        except httpx.HTTPError as error:
-            raise ToolError(
-                f"PermitNav at {self._http.base_url} did not answer: {type(error).__name__}"
-            ) from None
-        if response.status_code >= 400:
-            raise ToolError(_failure(response))
-        return response.json()
-
-    async def aclose(self) -> None:
-        await self._http.aclose()
-
-
-def _failure(response: httpx.Response) -> str:
-    try:
-        detail = response.json().get("detail")
-    except ValueError:
-        detail = None
-    if not isinstance(detail, str):
-        detail = response.reason_phrase or "request failed"
-    hint = {
-        401: " (set PERMITNAV_TOKEN to the API's API_TOKEN)",
-        403: " (this API takes questions from its own pages only; use a token)",
-    }.get(response.status_code, "")
-    return f"PermitNav refused ({response.status_code}): {detail}{hint}"
+    async def source(self, version_id: int, caller: Any = None) -> dict[str, Any]: ...
 
 
 def format_answer(answer: dict[str, Any]) -> str:
@@ -128,6 +66,8 @@ def format_answer(answer: dict[str, Any]) -> str:
             lines.append(f'    "{c["quote"]}"')
         if c.get("translation"):
             lines.append(f"    (unofficial translation: {c['translation']})")
+    if answer.get("guest_left") is not None:
+        lines += ["", f"Questions left today without an account: {answer['guest_left']}"]
     lines.append("")
     for credit in answer.get("credits") or []:
         lines.append(credit)
@@ -143,7 +83,15 @@ def format_source(source: dict[str, Any]) -> str:
     )
 
 
-def create_server(client: PermitNavClient) -> MCPServer:
+def _caller(ctx: Context) -> Any:
+    """The HTTP request a tool call came in, or None."""
+    try:
+        return ctx.request_context.request
+    except (ValueError, LookupError, RuntimeError):
+        return None
+
+
+def create_server(backend: Backend) -> MCPServer:
     server = MCPServer(
         name="permitnav",
         title="PermitNav",
@@ -153,8 +101,10 @@ def create_server(client: PermitNavClient) -> MCPServer:
     )
     read_only = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
-    @server.tool(title="Ask PermitNav", annotations=read_only)
+    # Text only: the same answer again as structured content would double every reply.
+    @server.tool(title="Ask PermitNav", annotations=read_only, structured_output=False)
     async def ask(
+        ctx: Context,
         question: Annotated[
             str, Field(description="The question, in English or Swedish.", min_length=1)
         ],
@@ -170,41 +120,19 @@ def create_server(client: PermitNavClient) -> MCPServer:
         """Answer a question about Swedish work permits, residence permits, permanent
         residence, EU long-term resident status or Swedish citizenship, with cited, dated
         sources (law, Migrationsverket, Migration Court of Appeal). Not legal advice."""
-        return format_answer(await client.ask(question, as_of, history or []))
+        caller = _caller(ctx)
+        return format_answer(await backend.ask(question, as_of, history or [], caller))
 
-    @server.tool(title="Open a cited source", annotations=read_only)
+    @server.tool(title="Open a cited source", annotations=read_only, structured_output=False)
     async def get_source(
+        ctx: Context,
         version_id: Annotated[
             int, Field(description="A citation's version_id, from an `ask` answer.", ge=1)
         ],
     ) -> str:
         """The full text of the exact wording an answer cited (a law section, a
         Migrationsverket page section or a court ruling part), with its dates."""
-        return format_source(await client.source(version_id))
+        caller = _caller(ctx)
+        return format_source(await backend.source(version_id, caller))
 
     return server
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        prog="permitnav-mcp", description="PermitNav as an MCP server."
-    )
-    parser.add_argument(
-        "--transport", choices=["stdio", "streamable-http"], default="stdio", help="default stdio"
-    )
-    parser.add_argument("--host", default="127.0.0.1", help="for streamable-http")
-    parser.add_argument("--port", type=int, default=8765, help="for streamable-http")
-    args = parser.parse_args(argv)
-    client = PermitNavClient(
-        os.environ.get("PERMITNAV_URL", "").strip() or DEFAULT_URL,
-        os.environ.get("PERMITNAV_TOKEN"),
-    )
-    server = create_server(client)
-    if args.transport == "stdio":
-        server.run("stdio")
-    else:
-        server.run("streamable-http", host=args.host, port=args.port)
-
-
-if __name__ == "__main__":
-    main()

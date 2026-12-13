@@ -15,6 +15,10 @@ sources an answer cites and click "Helpful?"; nothing else, and nothing of their
 MAINTAINER_TOKEN, when set, is a second token that is accepted everywhere API_TOKEN is. A
 question sent with it is the maintainer's own: its trace records the texts and is labelled
 "maintainer" (permitnav.tracing). Every other question is traced as metadata only.
+
+Where MCP_ENABLED is set, `/mcp` serves the same answers to assistants over MCP (Streamable
+HTTP; permitnav.mcp_server), with the same ways in and limits: a token, or without one a
+question without an account where those are allowed. Never a session cookie.
 """
 
 from __future__ import annotations
@@ -27,7 +31,8 @@ import threading
 import traceback
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
@@ -512,6 +517,70 @@ def _guest(http: Request) -> str | None:
     return getattr(http.state, "guest", None)
 
 
+MCP_PATH = "/mcp"
+
+
+def mcp_enabled() -> bool:
+    """Whether the MCP tools are served at /mcp (MCP_ENABLED)."""
+    value = os.environ.get("MCP_ENABLED", "").strip().lower()
+    if value in ("", "0", "false"):
+        return False
+    if value in ("1", "true"):
+        return True
+    raise RuntimeError(f"MCP_ENABLED must be 1, true, 0 or false: {value!r}")
+
+
+@dataclass(frozen=True)
+class McpCaller:
+    """Who an MCP request is: the maintainer's own token, or the address of somebody
+    without an account (None: a token, or local use)."""
+
+    maintainer: bool = False
+    guest: str | None = None
+
+
+def _mcp_caller(request: Any) -> McpCaller:
+    """What `_McpGate` found for the request a tool call came in. No request (a call that
+    did not come over /mcp) is nobody: refused."""
+    found = getattr(getattr(request, "state", None), "mcp_caller", None)
+    if not isinstance(found, McpCaller):
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        raise ToolError("not asked over /mcp")
+    return found
+
+
+def _mcp_security() -> Any:
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+
+class _McpGate:
+    """The way in to /mcp: finds who the request is (`way_in`, or its refusal as JSON with
+    the status /ask would give), keeps it on the request for the tools, and hands the
+    request to the MCP server of this start."""
+
+    def __init__(self, way_in: Callable[[Request], McpCaller], state: dict[str, Any]) -> None:
+        self.way_in, self.state = way_in, state
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        from fastapi.responses import JSONResponse
+
+        served = self.state.get("mcp_app")
+        try:
+            if served is None:
+                raise HTTPException(status_code=503, detail="starting")
+            who = self.way_in(Request(scope, receive))
+        except HTTPException as refused:
+            headers = {"WWW-Authenticate": "Bearer"} if refused.status_code == 401 else None
+            reply = JSONResponse({"detail": refused.detail}, refused.status_code, headers)
+            await reply(scope, receive, send)
+            return
+        scope.setdefault("state", {})["mcp_caller"] = who
+        await served(scope, receive, send)
+
+
 def create_app(
     service: Service | None = None,
     token: str | None = None,
@@ -525,6 +594,7 @@ def create_app(
     ledger: ledgers.Ledger | None = None,
     keeper: Retention | None = None,
     faq_review: Callable[[list[faq.Entry]], dict[str, list[Drift]]] | None = None,
+    mcp: bool | None = None,
 ) -> FastAPI:
     """The app. Tests pass a fake service and a token; production builds both from the
     environment at startup (loading bge-m3 takes a few seconds). `auth`: accounts (sign-in
@@ -544,7 +614,8 @@ def create_app(
     environment (the Langfuse keys) when accounts are, and on the production site only.
     `faq_review`: which FAQ entries are due for review because a source changed
     (permitnav.faq.Review); from the accounts' database on the production site, and none
-    (no marks) otherwise."""
+    (no marks) otherwise. `mcp`: serve the MCP tools at `/mcp` (permitnav.mcp_server);
+    from the environment (MCP_ENABLED) when not given, off by default."""
     # An empty token is no token, as in the environment: never one that an empty header matches.
     state: dict[str, Any] = {
         "service": service,
@@ -854,7 +925,22 @@ def create_app(
             # back. On a thread of its own: a sign-in service that does not answer must
             # not hold up the start.
             threading.Thread(target=_every, args=(stop, housekeeping), daemon=True).start()
-        yield
+        async with AsyncExitStack() as running:
+            if mcp:
+                # A new MCP server for each start: its session manager runs once only.
+                from permitnav.mcp_server import create_server
+
+                served = create_server(_InApp())
+                state["mcp_app"] = served.streamable_http_app(
+                    streamable_http_path=MCP_PATH,
+                    json_response=True,  # one reply per call: nothing for Caddy to buffer
+                    stateless_http=True,  # no sessions to keep: each call says who it is
+                    # Origin is checked by `_McpGate`, Host by Caddy (one site block).
+                    transport_security=_mcp_security(),
+                )
+                await running.enter_async_context(served.session_manager.run())
+            yield
+            state.pop("mcp_app", None)
         stop.set()
         try:
             close = getattr(state["service"], "close", None)
@@ -1538,6 +1624,109 @@ def create_app(
         except Exception as error:
             _crashed(error)
             raise HTTPException(status_code=503, detail="try again in a moment") from None
+
+    if mcp is None:
+        mcp = mcp_enabled()
+    if mcp:
+        try:
+            import mcp as _sdk  # noqa: F401  (the `mcp` extra)
+        except ImportError:
+            raise RuntimeError("MCP_ENABLED is set and the `mcp` extra is not installed") from None
+
+    class _InApp:
+        """The MCP tools' Backend (permitnav.mcp_server) inside this app: the same answer,
+        ways in, limits and traces as `/ask` and `/source`. Who is asking is what
+        `_McpGate` found for the request the call came in."""
+
+        async def ask(
+            self, question: str, as_of: date | None, history: list[str], caller: Any = None
+        ) -> dict[str, Any]:
+            from mcp.server.mcpserver.exceptions import ToolError
+            from pydantic import ValidationError
+
+            who = _mcp_caller(caller)
+            try:
+                request = AskRequest(question=question, as_of=as_of, history=history)
+            except ValidationError:
+                raise ToolError(
+                    f"a question is 1 to {MAX_QUESTION_CHARS} characters, with at most"
+                    f" {MAX_HISTORY_ACCEPTED} earlier questions"
+                ) from None
+            context = otel_context.get_current()
+            top = getattr(getattr(caller, "state", None), "request_span", None)
+
+            def work() -> AskResponse:
+                token = otel_context.attach(context)
+                try:
+                    return _traced_ask(request, who.maintainer, None, top, None, who.guest)
+                finally:
+                    otel_context.detach(token)
+
+            try:
+                response = await anyio.to_thread.run_sync(work)
+            except HTTPException as error:  # our own fixed wording, as /ask returns it
+                raise ToolError(str(error.detail)) from None
+            except Exception as error:
+                _crashed(error)
+                raise ToolError("the answer failed") from None
+            return response.model_dump(mode="json")
+
+        async def source(self, version_id: int, caller: Any = None) -> dict[str, Any]:
+            from mcp.server.mcpserver.exceptions import ToolError
+
+            who = _mcp_caller(caller)
+            if who.guest is not None and not within(guest_sources, who.guest):
+                raise ToolError("too many sources opened")
+            try:
+                found = await anyio.to_thread.run_sync(state["service"].source, version_id)
+            except Exception as error:
+                _crashed(error)
+                raise ToolError("the source failed") from None
+            if found is None:
+                raise ToolError("no such source")
+            return SourceOut(**found).model_dump()
+
+    def mcp_way_in(http: Request) -> McpCaller:
+        """Who an MCP request is, or the refusal. A token, as everywhere: API_TOKEN or
+        MAINTAINER_TOKEN. Without one, somebody without an account, where questions may be
+        asked that way, counted by address as on the site. Never a session cookie: an
+        assistant has none, and a cookie is what another site's page would spend. And a
+        request a browser sent from another site is refused (MCP's DNS-rebinding rule),
+        or any page could spend its visitors' questions here."""
+        scheme, _, given = (http.headers.get("authorization") or "").strip().partition(" ")
+        given = given.strip() if scheme.lower() == "bearer" else ""
+        if given:
+            maintainer, expected = state["maintainer"], state["token"]
+            is_maintainer = maintainer is not None and hmac.compare_digest(
+                given.encode(), maintainer.encode()
+            )
+            is_user = expected is not None and hmac.compare_digest(
+                given.encode(), expected.encode()
+            )
+            if is_user or is_maintainer:
+                return McpCaller(maintainer=is_maintainer)
+            raise HTTPException(status_code=401, detail="missing or wrong token")
+        origin = http.headers.get("origin")
+        if guests is not None and auth is not None:
+            if origin is not None and origin != auth.origin:
+                raise HTTPException(status_code=403, detail="not from this site")
+            return McpCaller(guest=_client(http))
+        if auth is None and state["token"] is None and state["maintainer"] is None:
+            if origin is not None:
+                raise HTTPException(status_code=403, detail="not from this site")
+            return McpCaller()  # local use without tokens, allowed at startup
+        raise HTTPException(status_code=401, detail="missing or wrong token")
+
+    if mcp:
+        from starlette.routing import Route
+
+        # The SDK says every call's start and end at INFO: nothing anybody reads.
+        if logging.getLogger("mcp").level == logging.NOTSET:
+            logging.getLogger("mcp").setLevel(logging.WARNING)
+
+        app.router.routes.append(
+            Route(MCP_PATH, _McpGate(mcp_way_in, state), methods=["GET", "POST", "DELETE"])
+        )
 
     built = bool(web_dir) and os.path.isfile(os.path.join(web_dir or "", "index.html"))
     add_routes(
