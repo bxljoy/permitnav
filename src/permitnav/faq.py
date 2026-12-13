@@ -1,5 +1,6 @@
-"""The public FAQ (/faq): five questions answered by a person, each against the sources it
-links and dated by that review (src/permitnav/faq.json). See docs/DESIGN.md, "A public FAQ".
+"""The public FAQ (/faq): questions about work permits and citizenship, answered by a person,
+each against the sources it links and dated by that review (src/permitnav/faq.json). See
+docs/DESIGN.md, "A public FAQ".
 
 Nothing on the page is generated, and nothing here writes an answer: an answer changes only
 by an edit to faq.json, which is a change a person makes and reviews. What this module adds
@@ -29,13 +30,16 @@ from permitnav.evals.golden import GoldenItem
 log = logging.getLogger(__name__)
 
 PATH = "/faq"
-TITLE = "Swedish work permit questions, answered with sources · PermitNav"
-HEADING = "Common questions about Swedish work permits"
+TITLE = "Swedish work permit and citizenship questions, answered with sources · PermitNav"
+HEADING = "Common questions about Swedish work permits and citizenship"
 DESCRIPTION = (
-    "Five common questions about Swedish work permits: the salary requirement, losing or"
-    " changing a job, family members and permanent residence. Each answer links the law and"
-    " Migrationsverket's guidance and says when it was last checked against them. Not legal advice."
+    "Common questions about Swedish work permits (salary, losing or changing a job, family,"
+    " permanent residence) and Swedish citizenship (residence time, income, language and"
+    " society, dual citizenship, children). Each answer links the law and Migrationsverket's"
+    " guidance and says when it was last checked against them. Not legal advice."
 )
+# The page's topics, in order, with their headings: each entry names one (faq.json).
+TOPICS = {"work-permits": "Work permits", "citizenship": "Swedish citizenship"}
 ID_PREFIX = "faq:"  # how an entry is named in the drift report, beside the golden items
 
 
@@ -49,6 +53,7 @@ class Source:
 @dataclass(frozen=True)
 class Entry:
     id: str
+    topic: str  # a key of TOPICS
     question: str
     answer: str
     details: tuple[str, ...]
@@ -62,6 +67,7 @@ def load() -> list[Entry]:
     entries = [
         Entry(
             id=e["id"],
+            topic=e["topic"],
             question=e["question"],
             answer=e["answer"],
             details=tuple(e["details"]),
@@ -73,6 +79,8 @@ def load() -> list[Entry]:
     ]
     if len({e.id for e in entries}) != len(entries):
         raise ValueError("faq.json: an id appears twice")
+    if unknown := {e.topic for e in entries} - set(TOPICS):
+        raise ValueError(f"faq.json: unknown topic {sorted(unknown)}")
     return entries
 
 
@@ -143,51 +151,62 @@ def _day(d: date) -> str:
 def body(entries: list[Entry], marked: dict[str, list[Drift]]) -> str:
     """The page's content, as HTML that needs no script."""
     e = html.escape
+    groups = [(k, h, [x for x in entries if x.topic == k]) for k, h in TOPICS.items()]
+    groups = [g for g in groups if g[2]]
     out = [
         '<main class="notice faq"><article>',
         '<p class="notice-back"><a href="/">← PermitNav</a></p>',
         f"<h1>{e(HEADING)}</h1>",
-        "<p>Short answers to five questions people often ask, each with the law and"
-        " Migrationsverket's guidance it rests on. They describe the general rules for an"
-        " employee with an ordinary work permit. They are not legal advice: your own case can"
-        " turn on details these answers leave out, so check with Migrationsverket before you"
-        " act.</p>",
-        '<nav aria-label="Questions"><ul class="faq-index">',
-        *(f'<li><a href="#{e(x.id)}">{e(x.question)}</a></li>' for x in entries),
-        "</ul></nav>",
+        "<p>Short answers to questions people often ask, each with the law and"
+        " Migrationsverket's guidance it rests on. The work-permit answers describe the general"
+        " rules for an employee with an ordinary work permit, and the citizenship answers the"
+        " general rules for adults who apply. They are not legal advice: your own case can turn"
+        " on details these answers leave out, so check with Migrationsverket before you act.</p>",
+        '<nav aria-label="Questions">',
     ]
-    for x in entries:
+    for key, heading, xs in groups:
         out += [
-            f'<section class="faq-entry" id="{e(x.id)}">',
-            f"<h2>{e(x.question)}</h2>",
-            f'<p class="faq-answer">{e(x.answer)}</p>',
-        ]
-        if x.id in marked:
-            out.append(
-                '<p class="notice-gap faq-due">A source this answer relies on has changed since'
-                f" it was last checked on {e(_day(x.reviewed))}. Until it is checked again,"
-                " read the sources below before relying on it.</p>"
-            )
-        out += [
-            "<ul>",
-            *(f"<li>{e(d)}</li>" for d in x.details),
+            f'<p class="faq-index-topic"><a href="#{e(key)}">{e(heading)}</a></p>',
+            '<ul class="faq-index">',
+            *(f'<li><a href="#{e(x.id)}">{e(x.question)}</a></li>' for x in xs),
             "</ul>",
-            "<h3>Sources</h3>",
-            '<ul class="faq-sources">',
-            *(
-                f'<li><a href="{e(s.url)}" rel="noopener noreferrer">{e(s.label)}</a></li>'
-                for s in x.sources
-            ),
-            "</ul>",
-            '<p class="muted small">Last checked against official sources:'
-            f" {e(_day(x.reviewed))}. Describes the rules in force on that date.</p>",
-            "</section>",
         ]
+    out.append("</nav>")
+    for key, heading, xs in groups:
+        out.append(f'<h2 class="faq-topic" id="{e(key)}">{e(heading)}</h2>')
+        for x in xs:
+            out += [
+                f'<section class="faq-entry" id="{e(x.id)}">',
+                f"<h3>{e(x.question)}</h3>",
+                f'<p class="faq-answer">{e(x.answer)}</p>',
+            ]
+            if x.id in marked:
+                out.append(
+                    '<p class="notice-gap faq-due">A source this answer relies on has changed'
+                    f" since it was last checked on {e(_day(x.reviewed))}. Until it is checked"
+                    " again, read the sources below before relying on it.</p>"
+                )
+            out += [
+                "<ul>",
+                *(f"<li>{e(d)}</li>" for d in x.details),
+                "</ul>",
+                "<h4>Sources</h4>",
+                '<ul class="faq-sources">',
+                *(
+                    f'<li><a href="{e(s.url)}" rel="noopener noreferrer">{e(s.label)}</a></li>'
+                    for s in x.sources
+                ),
+                "</ul>",
+                '<p class="muted small">Last checked against official sources:'
+                f" {e(_day(x.reviewed))}. Describes the rules in force on that date.</p>",
+                "</section>",
+            ]
     out += [
         '<section class="faq-entry">',
         "<h2>Your own situation</h2>",
         "<p>Details change answers: when your permit was granted, when you apply, your"
-        ' occupation, your family. <a href="/">Ask PermitNav</a> about your own case and see'
+        " occupation, your family, your time in Sweden and your citizenships."
+        ' <a href="/">Ask PermitNav</a> about your own case and see'
         " the law and Migrationsverket's guidance behind the answer, for today or for a date"
         " you choose. PermitNav is an AI and can be wrong; it is not legal advice.</p>",
         "<h2>How these answers are kept up to date</h2>",

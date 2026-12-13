@@ -361,7 +361,9 @@ button:disabled { cursor: default; opacity: 0.55; }
 /* The FAQ (/faq): the notice's page, served without the app's script. */
 .faq-index { padding-left: 1.2rem; }
 .faq-entry { border-top: 1px solid var(--line); margin-top: 2rem; }
-.faq-entry h2 { margin-top: 1.4rem; }
+.faq-entry h2, .faq-entry h3 { margin-top: 1.4rem; }
+.faq-topic { margin-top: 2.6rem; }
+.faq-index-topic { margin: 1rem 0 0.3rem; font-weight: 600; }
 .faq-answer { font-size: 1.05rem; }
 .faq-sources { font-size: 0.95rem; }
 .faq-sources a { overflow-wrap: anywhere; }
