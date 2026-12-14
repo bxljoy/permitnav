@@ -341,13 +341,14 @@ describe("the privacy notice", () => {
     expect(words).toContain("These are Google's statements; we cannot check them.");
     expect(words).toContain("your own Google Account may also keep a record of signing in to this site, under Google's own terms");
     expect(words).not.toContain("Google's to decide");
-    // The application's own log (docker json-file on the VM): kept until the next deploy, not 30 days
-    expect(words).toContain("Our application's log: deleting does not reach it. It is replaced, and the old one removed, only when a new version of the service is installed, so there is no fixed period.");
-    expect(words).toContain("It holds no internet address (only that of our own web server)");
-    // An unexpected error reaches uvicorn with its message: said, not promised away
-    expect(words).toContain("An unexpected error is logged with its technical message");
-    expect(words).not.toContain("never what you typed or were answered. It is replaced");
-    expect(words).not.toContain("Our application's log: at most 30 days");
+    // The containers' logs are bounded by size (deploy/compose.prod.yml), errors logged without
+    // their text (api.textless_errors; Postgres terse, no statement): a stated period, not "none"
+    expect(words).toContain("Our application's and database's logs: kept up to a fixed size, then removed oldest first: about a month at today's use, less when the service is busier.");
+    expect(words).toContain("They hold no internet address (only that of our own web server)");
+    expect(words).toContain("An error is logged only by its kind and where in the code it happened, never its message");
+    expect(words).toContain("without the row or the statement involved");
+    expect(words).not.toContain("so there is no fixed period");
+    expect(words).not.toContain("An unexpected error is logged with its technical message");
     expect(words).toContain("Everything in our database about you can be downloaded as one file, under Account");
     expect(words).toContain("It does not hold the records kept outside the database");
     expect(words).toContain("If you cannot sign in, write to privacy@example.org");

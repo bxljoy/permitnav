@@ -363,12 +363,12 @@ export function Privacy({ told }: { told: Told }) {
           and each is removed within 30 days.
         </p>
         <p>
-          Behind it, our application keeps its own log on the same server: the path and result of each request, and
-          errors. It holds no internet address (only that of our own web server). Errors we expect are logged only by
-          their kind and where in the code they happened. An unexpected error is logged with its technical message,
-          which is not meant to hold what you typed or were answered but, rarely, can repeat part of it. The log is
-          replaced, and the old one removed, each time a new version of the service is installed, so there is no
-          fixed period.
+          Behind it, our application and our database each keep their own log on the same server: the path and
+          result of each request, and errors. They hold no internet address (only that of our own web server). An
+          error is logged only by its kind and where in the code it happened, never its message, and the database
+          logs only an error's one-line description, without the row or the statement involved. Each log is kept up
+          to a fixed size and then removed, oldest first: at today's use that is about a month, and less when the
+          service is busier.
         </p>
 
         <h2>Deleting: what goes at once, and what does not</h2>
@@ -413,6 +413,11 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>The web server's log:</strong> at most 30 days. It holds the internet address, path and time of
             each request, never what you typed.
+          </li>
+          <li>
+            <strong>Our application's and database's logs:</strong> kept up to a fixed size, then removed oldest
+            first: about a month at today's use, less when the service is busier. They hold no internet address and
+            never what you typed; see "Server logs".
           </li>
           <li>
             <strong>Google's own records of sign-ins:</strong> Google states, for Firebase Authentication,
@@ -482,11 +487,6 @@ export function Privacy({ told }: { told: Told }) {
 
         <h3>Not removed</h3>
         <ul>
-          <li>
-            <strong>Our application's log:</strong> deleting does not reach it. It is replaced, and the old one
-            removed, only when a new version of the service is installed, so there is no fixed period. It holds the
-            path and result of each request and errors, with no internet address; see "Server logs".
-          </li>
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
             address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.

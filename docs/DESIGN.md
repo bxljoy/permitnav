@@ -3366,3 +3366,40 @@ first three and is a must-find in CI.
 beside the text, would cover other gaps of this kind, at the cost of a model call per section
 and a new ranking to measure; not built until a second gap shows the pattern. A hand-written
 term is the first of its kind here: add another only with a golden item that misses without it.
+
+### Bounded container logs (2026-12-14)
+
+**Problem.** The API's and Postgres's logs were Docker's json-file logs with no limit. The API's
+was removed only when a deploy recreated its container, and Postgres's never, since its
+container is not recreated. Both could hold text: uvicorn logs an unexpected error ("Exception in
+ASGI application") with its message and traceback, and Postgres logs each error's DETAIL (the
+values of a failing row or key) and the failing statement, most of which carry their values
+inline (1 of 803 logged statements used bind parameters). A read-only check found no email
+address in either log. 777 of the 803 database errors were refresh conflicts on public legal text.
+
+**Decision.**
+- *Size caps* in `deploy/compose.prod.yml`, because Docker cannot remove by age. The sizes come
+  from the measured volume, to hold about a month:
+  - API: 4 × 5 MB. It writes about 620 KB a day even when idle, from its health checks, so it
+    cannot keep more than about 32 days; it keeps less when busy.
+  - Postgres: 2 × 512 KB, about 40 KB a day, so about 27 days.
+  - Caddy: 2 × 1 MB, startup lines only; access logs go to files (30 days, above).
+- *No text in an error.* `api.textless_errors` installs a log record factory once per process.
+  Every record that carries an exception, whoever logs it, keeps its logger's own message plus
+  the exception's type, the types it came from and `_place` (file:line through our code). The
+  message and traceback are dropped. This is `_crashed`'s rule made general.
+- *Postgres terse.* `log_error_verbosity=terse` drops DETAIL, HINT and CONTEXT, and
+  `log_min_error_statement=panic` drops the statement. The one-line message still names the
+  constraint or the problem.
+- The notice and the Account page give the period: "about a month at today's use, less when the
+  service is busier".
+
+**Considered.**
+- The journald driver with a journald retention by age gives an exact period, but it needs host
+  configuration through the startup script and a Terraform apply.
+- A sidecar or a log service is more infrastructure than the problem needs.
+- Disclosing "no fixed period" was the first version (PR #170). It is replaced here, because a
+  bound is cheap.
+
+**Cost.** The first deploy recreates the Postgres container, for a few seconds. Its data is on
+the `pgdata` volume, and the old unbounded log goes with the container.

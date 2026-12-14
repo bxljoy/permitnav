@@ -451,6 +451,44 @@ def _place(error: BaseException) -> str:
     return path if ours[-1] == last else f"{path} > {last}"
 
 
+def _chain(error: BaseException) -> str:
+    """The types of the exceptions an error was raised from (`raise … from`, or during
+    handling), outermost first: the kind of the root cause, without its text."""
+    seen: list[str] = []
+    cause = error.__cause__ or error.__context__
+    while cause is not None and len(seen) < 4:
+        seen.append(type(cause).__name__)
+        cause = cause.__cause__ or cause.__context__
+    return "".join(f" from {name}" for name in seen)
+
+
+def textless_errors() -> None:
+    """Make every log record that carries an exception say only its type, the types it came
+    from and where it was raised (`_place`), whoever logs it: uvicorn's "Exception in ASGI
+    application", the MCP SDK, a library's `log.exception`. `_crashed` does this by hand
+    where a request is answered; this covers the rest (an export stream that fails midway,
+    startup tasks), whose message or traceback could repeat a question, an answer or a
+    database row. The record's own message is kept: it is the logger's fixed wording.
+    Installed once per process, as a record factory, so no handler or logger can miss it."""
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "textless", False):
+        return
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        error = record.exc_info[1] if record.exc_info else None
+        if error is not None:
+            said = f"{type(error).__name__}{_chain(error)} at {_place(error)}"
+            record.msg = f"{record.getMessage().rstrip()} [{said}]"
+            record.args = None
+            record.exc_info = None
+            record.exc_text = None
+        return record
+
+    factory.textless = True  # type: ignore[attr-defined]
+    logging.setLogRecordFactory(factory)
+
+
 WEB_DIR = os.environ.get("PERMITNAV_WEB_DIR", "/app/web")  # the built chat UI (phase 6)
 
 
@@ -884,6 +922,7 @@ def create_app(
     app.add_middleware(_RequestSpan)
     app.add_middleware(_DocsNoindex)
     quiet_access_log()
+    textless_errors()
 
     def authorised(http: Request, authorization: Annotated[str | None, Header()] = None) -> bool:
         """Lets the request through, and says whether it is the maintainer's own (sent with
