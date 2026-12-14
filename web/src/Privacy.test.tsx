@@ -343,10 +343,10 @@ describe("the privacy notice", () => {
     expect(words).not.toContain("Google's to decide");
     // The containers' logs are bounded by size (deploy/compose.prod.yml), errors logged without
     // their text (api.textless_errors; Postgres terse, no statement): a stated period, not "none"
-    expect(words).toContain("Our application's and database's logs: kept up to a fixed size, then removed oldest first: about a month at today's use, less when the service is busier.");
-    expect(words).toContain("They hold no internet address (only that of our own web server)");
-    expect(words).toContain("An error is logged only by its kind and where in the code it happened, never its message");
-    expect(words).toContain("without the row or the statement involved");
+    expect(words).toContain("Our application's log: kept up to a fixed size, then removed oldest first: at most about a month, less when the service is busier.");
+    expect(words).toContain("It holds no internet address (only that of our own web server)");
+    expect(words).toContain("An error is logged by its kind and where in the code it happened, not by its message");
+    expect(words).toContain("Our database's own log records only its starting, stopping and maintenance, nothing from requests.");
     expect(words).not.toContain("so there is no fixed period");
     expect(words).not.toContain("An unexpected error is logged with its technical message");
     expect(words).toContain("Everything in our database about you can be downloaded as one file, under Account");

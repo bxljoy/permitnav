@@ -363,12 +363,11 @@ export function Privacy({ told }: { told: Told }) {
           and each is removed within 30 days.
         </p>
         <p>
-          Behind it, our application and our database each keep their own log on the same server: the path and
-          result of each request, and errors. They hold no internet address (only that of our own web server). An
-          error is logged only by its kind and where in the code it happened, never its message, and the database
-          logs only an error's one-line description, without the row or the statement involved. Each log is kept up
-          to a fixed size and then removed, oldest first: at today's use that is about a month, and less when the
-          service is busier.
+          Behind it, our application keeps its own log on the same server: the path and result of each request,
+          and errors. It holds no internet address (only that of our own web server). An error is logged by its kind
+          and where in the code it happened, not by its message. The log is kept up to a fixed size and then
+          removed, oldest first: at most about a month, less when the service is busier. Our database's own log
+          records only its starting, stopping and maintenance, nothing from requests.
         </p>
 
         <h2>Deleting: what goes at once, and what does not</h2>
@@ -415,9 +414,9 @@ export function Privacy({ told }: { told: Told }) {
             each request, never what you typed.
           </li>
           <li>
-            <strong>Our application's and database's logs:</strong> kept up to a fixed size, then removed oldest
-            first: about a month at today's use, less when the service is busier. They hold no internet address and
-            never what you typed; see "Server logs".
+            <strong>Our application's log:</strong> kept up to a fixed size, then removed oldest first: at most
+            about a month, less when the service is busier. It holds no internet address and not what you typed; see
+            "Server logs".
           </li>
           <li>
             <strong>Google's own records of sign-ins:</strong> Google states, for Firebase Authentication,

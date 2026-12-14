@@ -3371,35 +3371,46 @@ term is the first of its kind here: add another only with a golden item that mis
 
 **Problem.** The API's and Postgres's logs were Docker's json-file logs with no limit. The API's
 was removed only when a deploy recreated its container, and Postgres's never, since its
-container is not recreated. Both could hold text: uvicorn logs an unexpected error ("Exception in
-ASGI application") with its message and traceback, and Postgres logs each error's DETAIL (the
-values of a failing row or key) and the failing statement, most of which carry their values
-inline (1 of 803 logged statements used bind parameters). A read-only check found no email
-address in either log. 777 of the 803 database errors were refresh conflicts on public legal text.
+container is not recreated. Both could hold text:
+- uvicorn logs an unexpected error ("Exception in ASGI application", a failed startup or
+  shutdown) with its message and traceback, and asyncio and crashed threads print their
+  exception's text;
+- Postgres logged each client error's message (which can quote an input value), its DETAIL
+  (a failing row or key) and the statement, and most of ours carry their values inline (1 of
+  803 logged statements used bind parameters).
+
+A read-only check found no email address in either log. 777 of the 803 database errors were
+refresh conflicts on public legal text.
 
 **Decision.**
-- *Size caps* in `deploy/compose.prod.yml`, because Docker cannot remove by age. The sizes come
-  from the measured volume, to hold about a month:
-  - API: 4 × 5 MB. It writes about 620 KB a day even when idle, from its health checks, so it
-    cannot keep more than about 32 days; it keeps less when busy.
-  - Postgres: 2 × 512 KB, about 40 KB a day, so about 27 days.
+- *Postgres logs nothing from requests:* `log_min_messages=log`. Client errors (ERROR) are not
+  logged; its start, stop, checkpoints and anything FATAL still are. The API already logs each
+  database error by type and place, which is what a fault needs to be found. Tried locally:
+  a duplicate key, a bad uuid and a syntax error, each quoting a value, left no line.
+- *The API logs no error text:* `api.textless_errors` installs a log record factory once per
+  process.
+  - A record carrying an exception keeps the first line of its logger's template (never its
+    arguments), plus the exception's type, the types it came from and `_place`.
+  - A record whose text is a traceback (uvicorn's startup and shutdown failures) keeps its type
+    and frames.
+  - Threads' uncaught errors are routed into logging, so they pass through it too.
+  - It formats nothing, so a bad template fails in the handler, as before, not in the caller.
+  - This is `_crashed`'s rule made general.
+- *Size caps* in `deploy/compose.prod.yml`, because Docker cannot remove by age.
+  - API: 4 × 5 MB. It writes about 620 KB a day even when idle (health checks), so the cap
+    holds at most about a month, and less when busy.
+  - Postgres: 2 × 512 KB, of its own lines only.
   - Caddy: 2 × 1 MB, startup lines only; access logs go to files (30 days, above).
-- *No text in an error.* `api.textless_errors` installs a log record factory once per process.
-  Every record that carries an exception, whoever logs it, keeps its logger's own message plus
-  the exception's type, the types it came from and `_place` (file:line through our code). The
-  message and traceback are dropped. This is `_crashed`'s rule made general.
-- *Postgres terse.* `log_error_verbosity=terse` drops DETAIL, HINT and CONTEXT, and
-  `log_min_error_statement=panic` drops the statement. The one-line message still names the
-  constraint or the problem.
-- The notice and the Account page give the period: "about a month at today's use, less when the
-  service is busier".
+- The notice and the Account page say: the application's log "at most about a month, less when
+  the service is busier"; the database's log "nothing from requests".
 
 **Considered.**
-- The journald driver with a journald retention by age gives an exact period, but it needs host
+- The journald driver with retention by age gives an exact period, but it needs host
   configuration through the startup script and a Terraform apply.
+- Postgres `terse` with no statement logging: the one-line message can still quote a value.
 - A sidecar or a log service is more infrastructure than the problem needs.
-- Disclosing "no fixed period" was the first version (PR #170). It is replaced here, because a
-  bound is cheap.
+- Disclosing "no fixed period" (PR #170) is replaced here, because a bound is cheap.
 
 **Cost.** The first deploy recreates the Postgres container, for a few seconds. Its data is on
-the `pgdata` volume, and the old unbounded log goes with the container.
+the `pgdata` volume, and the old log goes with the container. A database error is found from the
+API's line (type and place) rather than Postgres's.

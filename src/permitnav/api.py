@@ -26,6 +26,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import traceback
 import uuid
@@ -462,14 +463,37 @@ def _chain(error: BaseException) -> str:
     return "".join(f" from {name}" for name in seen)
 
 
+_TRACEBACK = "Traceback (most recent call last)"
+_FRAME = re.compile(r'File "([^"]+)", line (\d+)')
+
+
+def _traceback_said(text: str) -> str:
+    """A traceback that reached a log as plain text (uvicorn logs a failed startup or
+    shutdown that way): its exception's type and the frames' files and lines, nothing else."""
+    frames = [
+        f"{'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{line}"
+        for path, line in _FRAME.findall(text)
+    ]
+    last = next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
+    kind = last.split(":", 1)[0].split(".")[-1] if last else "unknown"
+    return f"{kind} at {' > '.join(frames[-6:]) or 'unknown'}"
+
+
 def textless_errors() -> None:
-    """Make every log record that carries an exception say only its type, the types it came
-    from and where it was raised (`_place`), whoever logs it: uvicorn's "Exception in ASGI
-    application", the MCP SDK, a library's `log.exception`. `_crashed` does this by hand
-    where a request is answered; this covers the rest (an export stream that fails midway,
-    startup tasks), whose message or traceback could repeat a question, an answer or a
-    database row. The record's own message is kept: it is the logger's fixed wording.
-    Installed once per process, as a record factory, so no handler or logger can miss it."""
+    """Make every log record about a failure say only what kind it was and where, whoever
+    logs it: uvicorn's "Exception in ASGI application" and failed startup or shutdown,
+    asyncio's "Task exception was never retrieved", the MCP SDK, a library's
+    `log.exception`, a crashed thread. `_crashed` does this by hand where a request is
+    answered; this covers the rest, whose message, arguments or traceback could repeat a
+    question, an answer or a database row.
+
+    A record that carries an exception keeps the first line of its logger's own wording
+    (the template, never its arguments: a library's "failed for %s" is filled from data),
+    plus the exception's type, the types it came from and `_place`. A record whose text is
+    itself a traceback keeps its type and frames. Nothing is formatted here, so a record
+    that cannot be formatted fails where it always did, in the handler, not in the caller.
+    Installed once per process, as a record factory, so no handler or logger can miss it;
+    threads' uncaught errors are routed into logging so that they pass through it too."""
     previous = logging.getLogRecordFactory()
     if getattr(previous, "textless", False):
         return
@@ -477,16 +501,29 @@ def textless_errors() -> None:
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = previous(*args, **kwargs)
         error = record.exc_info[1] if record.exc_info else None
+        text = record.msg if isinstance(record.msg, str) else ""
         if error is not None:
+            wording = (text.strip().splitlines() or [type(error).__name__])[0]
             said = f"{type(error).__name__}{_chain(error)} at {_place(error)}"
-            record.msg = f"{record.getMessage().rstrip()} [{said}]"
+            record.msg, record.args = f"{wording} [{said}]", None
+            record.exc_info, record.exc_text = None, None
+        elif _TRACEBACK in text:
+            wording = text.split(_TRACEBACK, 1)[0].strip().splitlines()
+            record.msg = f"{wording[0] if wording else 'failed'} [{_traceback_said(text)}]"
             record.args = None
-            record.exc_info = None
-            record.exc_text = None
         return record
 
     factory.textless = True  # type: ignore[attr-defined]
     logging.setLogRecordFactory(factory)
+
+    def thread_crashed(crash: threading.ExceptHookArgs) -> None:
+        if crash.exc_value is not None:
+            logging.getLogger("permitnav.thread").error(
+                "a background thread crashed",
+                exc_info=(crash.exc_type, crash.exc_value, crash.exc_traceback),
+            )
+
+    threading.excepthook = thread_crashed
 
 
 WEB_DIR = os.environ.get("PERMITNAV_WEB_DIR", "/app/web")  # the built chat UI (phase 6)
