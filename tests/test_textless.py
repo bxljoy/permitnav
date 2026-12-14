@@ -79,3 +79,26 @@ def test_the_cli_installs_it_before_anything_runs(monkeypatch) -> None:
     with contextlib.suppress(SystemExit):
         cli.main(["--help"])
     assert seen == [True]
+
+
+def test_a_message_line_shaped_like_a_type_is_never_taken_for_one() -> None:
+    for message in ("bad input\nAnna_Svensson", "duplicate key\nDETAIL:  Key (email)=(a@b.se)"):
+        said = textless.traceback_said(_traceback_of(ValueError(message)))
+        assert said.startswith("ValueError at "), said
+        assert "Anna" not in said and "DETAIL" not in said and "a@b.se" not in said
+
+
+def test_an_exception_as_the_message_or_inside_a_container_is_said_by_its_kind(caplog) -> None:
+    textless.install()
+    try:
+        raise RuntimeError(SECRET)
+    except RuntimeError as error:
+        log = logging.getLogger("lib")
+        log.warning(error)
+        log.error("%(a)s", {"a": error})
+        log.error("fail: %s", [error])
+    as_msg, as_mapping, in_list = [r.getMessage() for r in caplog.records[-3:]]
+    assert as_msg.startswith("RuntimeError at tests/test_textless.py:")
+    assert as_mapping.startswith("RuntimeError at tests/test_textless.py:")
+    assert in_list.startswith("fail: ['RuntimeError at tests/test_textless.py:")
+    assert SECRET not in caplog.text and "Anna" not in caplog.text

@@ -3385,7 +3385,8 @@ refresh conflicts on public legal text.
 **Decision.**
 - *Postgres logs nothing from requests:* `log_min_messages=log`. Client errors (ERROR) are not
   logged; its start, stop, checkpoints and anything FATAL still are, and `log_error_verbosity=terse`
-  drops their DETAIL (for a crashed backend, the statement it was running). The API already logs each
+  drops their DETAIL (for a crashed backend, the statement it was running), and
+  `log_min_error_statement=panic` drops the STATEMENT line of a FATAL that ends a running query. The API already logs each
   database error by type and place, which is what a fault needs to be found. Tried locally:
   a duplicate key, a bad uuid and a syntax error, each quoting a value, left no line.
 - *No error text in the API's or the CLI's log:* `permitnav.textless.install` sets a log record
@@ -3395,7 +3396,9 @@ refresh conflicts on public legal text.
     arguments), plus the exception's type, the types it came from and `_place`.
   - A record whose text is a traceback (uvicorn's startup and shutdown failures) keeps its type
     and frames.
-  - An argument that is an exception or a traceback is replaced by its type and place.
+  - An exception or a traceback as the message, as an argument, or inside a list, tuple or dict
+    argument, is replaced by its type and place. A traceback's type is read only from its header
+    line, never from the message lines after it.
   - Uncaught errors in the main thread or another thread, and "unraisable" ones, are routed into
     logging (`sys.excepthook`, `threading.excepthook`, `sys.unraisablehook`), so they pass
     through it too.

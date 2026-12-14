@@ -31,8 +31,10 @@ services:
     # logs each database error by its type and place (api.textless_errors), which is what a
     # fault needs to be found. Postgres keeps logging its own start, stop, checkpoints and
     # anything FATAL, tersely: no DETAIL, which for a crashed backend is the statement it
-    # was running ("Failed process was running: …").
-    command: ["postgres", "-c", "log_min_messages=log", "-c", "log_error_verbosity=terse"]
+    # was running ("Failed process was running: …"), and no STATEMENT line for a FATAL that
+    # ends a running query (a stop, a terminated backend).
+    command: ["postgres", "-c", "log_min_messages=log", "-c", "log_error_verbosity=terse",
+              "-c", "log_min_error_statement=panic"]
     logging: *db-log
     restart: unless-stopped
 

@@ -59,28 +59,35 @@ def said(error: BaseException) -> str:
 
 def traceback_said(text: str) -> str:
     """A traceback that reached a log as text (uvicorn logs a failed startup or shutdown that
-    way): the type from its last header line and the frames' files and lines. A message that
-    runs over several lines is never taken for the type: only an unindented `Type: …` or
-    `Type` line counts, and none found is "unknown"."""
+    way): the type from its header and the frames' files and lines. The header is the first
+    unindented line after the last frame and its (indented) source lines; every line after it
+    is the exception's message and is never read. One that is not `Type` or `Type: …` gives
+    "unknown"."""
     frames = []
     for path, line in _FRAME.findall(text):
         frames.append(f"{'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{line}")
-    kind = "unknown"
-    after = text.rsplit(TRACEBACK, 1)[-1]
-    for line in after.splitlines():
-        found = _HEADER.match(line)  # unindented: frames and source lines are indented
-        if found and line == line.lstrip():
-            kind = found.group(1).split(".")[-1]
+    lines = text.rsplit(TRACEBACK, 1)[-1].splitlines()
+    last_frame = max(
+        (n for n, ln in enumerate(lines) if ln.lstrip().startswith('File "')), default=-1
+    )
+    header = next((ln for ln in lines[last_frame + 1 :] if ln.strip() and ln == ln.lstrip()), "")
+    found = _HEADER.match(header)
+    kind = found.group(1).split(".")[-1] if found else "unknown"
     return f"{kind} at {' > '.join(frames[-6:]) or 'unknown'}"
 
 
-def _plain(value: Any) -> Any:
+def _plain(value: Any, depth: int = 0) -> Any:
     """An argument as it may be logged: an exception by what it was and where, a traceback's
-    text by its type and frames, anything else as it is."""
+    text by its type and frames, the same inside a list, tuple, set or dict (two levels
+    down), anything else as it is."""
     if isinstance(value, BaseException):
         return said(value)
     if isinstance(value, str) and TRACEBACK in value:
         return traceback_said(value)
+    if depth < 2 and isinstance(value, (list, tuple, set, frozenset)):
+        return type(value)(_plain(v, depth + 1) for v in value)
+    if depth < 2 and isinstance(value, dict):
+        return {k: _plain(v, depth + 1) for k, v in value.items()}
     return value
 
 
@@ -111,8 +118,10 @@ def install() -> None:
             wording = text.split(TRACEBACK, 1)[0].strip().splitlines()
             record.msg = f"{wording[0] if wording else 'failed'} [{traceback_said(text)}]"
             record.args = None
-        elif isinstance(record.args, tuple) and record.args:
-            record.args = tuple(_plain(a) for a in record.args)
+        elif isinstance(record.msg, BaseException):  # logger.warning(error)
+            record.msg, record.args = said(record.msg), None
+        elif record.args:  # a tuple, or the one mapping of "%(name)s" formatting
+            record.args = _plain(record.args)
         return record
 
     factory.textless = True  # type: ignore[attr-defined]
