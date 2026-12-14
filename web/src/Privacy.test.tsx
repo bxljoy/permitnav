@@ -343,6 +343,9 @@ describe("the privacy notice", () => {
     // The application's own log (docker json-file on the VM): kept until the next deploy, not 30 days
     expect(words).toContain("Our application's log: deleting does not reach it. It is replaced, and the old one removed, only when a new version of the service is installed, so there is no fixed period.");
     expect(words).toContain("It holds no internet address (only that of our own web server)");
+    // An unexpected error reaches uvicorn with its message: said, not promised away
+    expect(words).toContain("An unexpected error is logged with its technical message");
+    expect(words).not.toContain("never what you typed or were answered. It is replaced");
     expect(words).not.toContain("Our application's log: at most 30 days");
     expect(words).toContain("Everything in our database about you can be downloaded as one file, under Account");
     expect(words).toContain("It does not hold the records kept outside the database");

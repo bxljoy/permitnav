@@ -40,7 +40,7 @@ describe("the account page", () => {
       "The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days",
       "keeps the internet addresses of sign-ins for a few weeks",
       "removed from Google's live and backup systems within 180 days. These are Google's statements; we cannot check them.",
-      "Our application's log (the path and result of each request, never an internet address or what you typed): it is replaced only when a new version of the service is installed, so there is no fixed period.",
+      "Our application's log (the path and result of each request, and errors; no internet address): it is replaced only when a new version of the service is installed, so there is no fixed period.",
       "the record of that reading (which conversation, when and why): one year",
       "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",

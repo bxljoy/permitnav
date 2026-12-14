@@ -180,7 +180,7 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
       <h3>Not removed</h3>
       <ul>
         <li>
-          Our application's log (the path and result of each request, never an internet address or what you typed):
+          Our application's log (the path and result of each request, and errors; no internet address):
           it is replaced only when a new version of the service is installed, so there is no fixed period.
         </li>
         <li>Answers you saved for review: they are stored without your account. Withdraw them first, from the answer, if you want them gone.</li>

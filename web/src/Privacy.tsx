@@ -364,9 +364,11 @@ export function Privacy({ told }: { told: Told }) {
         </p>
         <p>
           Behind it, our application keeps its own log on the same server: the path and result of each request, and
-          any error by its kind and where in the code it happened. It holds no internet address (only that of our own
-          web server) and never what you typed or were answered. It is replaced, and the old one removed, each time a
-          new version of the service is installed, so there is no fixed period.
+          errors. It holds no internet address (only that of our own web server). Errors we expect are logged only by
+          their kind and where in the code they happened. An unexpected error is logged with its technical message,
+          which is not meant to hold what you typed or were answered but, rarely, can repeat part of it. The log is
+          replaced, and the old one removed, each time a new version of the service is installed, so there is no
+          fixed period.
         </p>
 
         <h2>Deleting: what goes at once, and what does not</h2>
@@ -481,7 +483,7 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>Our application's log:</strong> deleting does not reach it. It is replaced, and the old one
             removed, only when a new version of the service is installed, so there is no fixed period. It holds the
-            path and result of each request, never an internet address or what you typed.
+            path and result of each request and errors, with no internet address; see "Server logs".
           </li>
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
