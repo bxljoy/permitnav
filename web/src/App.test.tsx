@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, FinishScreen, GuestNote, NoticeLinks, Sidebar, SignInScreen, SourcePanel, swedishDay, TRY, UNSAVED_NOTE } from "./App";
+import { Answer, ASK_PRIVACY, Composer, FeedbackForm, FinishScreen, LEAVE_OUT, GuestNote, NoticeLinks, Sidebar, SignInScreen, SourcePanel, swedishDay, TRY, UNSAVED_NOTE } from "./App";
 import type { AuthConfig } from "./api";
 
 const LAW: Citation = {
@@ -389,5 +389,27 @@ describe("asking without an account", () => {
     expect(html).toContain("Helpful?");
     expect(html).toContain("Copy answer");
     expect(card(response())).toContain("Report a problem"); // with a way in, as before
+  });
+});
+
+describe("what to leave out of a question", () => {
+  const SENSITIVE = ["names", "personal identity", "case numbers", "health", "religion", "ethnicity", "criminal record"];
+
+  it("is said under the question box, about the asker and anyone else, and read out with it", () => {
+    const html = renderToStaticMarkup(
+      <Composer disabled={false} onSend={() => {}} asOf="" onAsOf={() => {}} restore={null} onRestored={() => {}} />,
+    );
+    for (const word of SENSITIVE) expect(ASK_PRIVACY).toContain(word);
+    expect(ASK_PRIVACY).toContain("yours or anyone else's");
+    expect(html).toContain(`<p class="composer-privacy" id="question-privacy">${ASK_PRIVACY.replace("'", "&#x27;")}</p>`);
+    expect(html).toContain('aria-describedby="question-privacy"');
+  });
+
+  it("is said again, in full, before a question and answer are saved for review", () => {
+    const html = renderToStaticMarkup(
+      <FeedbackForm question="Q?" response={response()} onSave={async () => {}} onDiscard={async () => {}} onDone={() => {}} onSignedOut={() => {}} />,
+    );
+    for (const word of SENSITIVE) expect(LEAVE_OUT).toContain(word);
+    expect(html).toContain(`Edit out anything personal first, about you or anyone else: dates that could identify someone, ${LEAVE_OUT}.`);
   });
 });

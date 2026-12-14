@@ -262,6 +262,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 .composer-box textarea { font: inherit; resize: none; border: 0; outline: 0; background: none; color: var(--fg); padding: 0.25rem 0; min-height: 1.6em; max-height: 33vh; overflow-y: auto; }
 .composer-row { display: flex; align-items: center; gap: 0.6rem; }
 .composer-hint { margin: 0 auto; font-size: 0.75rem; color: var(--muted); text-align: center; }
+.composer-privacy { margin: 0 auto; font-size: 0.75rem; line-height: 1.35; color: var(--muted); text-align: center; text-wrap: balance; }
 .send { margin-left: auto; width: 2.2rem; height: 2.2rem; border-radius: 50%; border: 0; background: var(--accent); color: var(--surface); display: grid; place-items: center; flex: none; }
 .send:disabled { background: var(--line); color: var(--muted); opacity: 1; }
 
