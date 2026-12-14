@@ -3348,9 +3348,10 @@ production model both questions were answered "the sources do not say", one afte
 search. The section's own text is not the cause: without its part on risks it scored 0.01
 higher at most. Asked by name ("dubbelt medborgarskap", "dual citizenship") it ranks first.
 
-**Decision.** A search term the question implies (retrieval/terms.py): when a question names a
-current, old, previous or home country's citizenship and Sweden or becoming Swedish, and does
-not already say dual or multiple, the first search adds "(dubbelt medborgarskap)" to a Swedish
+**Decision.** A search term the question implies (retrieval/terms.py): when a question names its
+own current, old or previous citizenship ("mitt nuvarande medborgarskap", "my old
+citizenship", not "the current citizenship requirements" or one's former Swedish one) or its
+home country's, and Sweden or becoming Swedish, and does not already say dual or multiple, the first search adds "(dubbelt medborgarskap)" to a Swedish
 question and "(dual citizenship)" to an English one. Only the search sees it: the question the
 answer model reads, the trace and a tool's own search (`search_types`, a query the model wrote)
 are unchanged.
