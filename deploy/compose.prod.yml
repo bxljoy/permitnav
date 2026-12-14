@@ -28,7 +28,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /opt/permitnav/.env}
     # No client error is logged: an ERROR's message, DETAIL and statement can quote a row,
     # a key or an input value (most of our statements carry their values inline). The API
-    # logs each database error by its type and place (api.textless_errors), which is what a
+    # logs each database error by its type and place (permitnav.textless), which is what a
     # fault needs to be found. Postgres keeps logging its own start, stop, checkpoints and
     # anything FATAL, tersely: no DETAIL, which for a crashed backend is the statement it
     # was running ("Failed process was running: …"), and no STATEMENT line for a FATAL that
