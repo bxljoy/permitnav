@@ -339,6 +339,7 @@ describe("the privacy notice", () => {
     expect(words).toContain("keeps the internet addresses of sign-ins for a few weeks");
     expect(words).toContain("removed from Google's live and backup systems within 180 days");
     expect(words).toContain("These are Google's statements; we cannot check them.");
+    expect(words).toContain("your own Google Account may also keep a record of signing in to this site, under Google's own terms");
     expect(words).not.toContain("Google's to decide");
     // The application's own log (docker json-file on the VM): kept until the next deploy, not 30 days
     expect(words).toContain("Our application's log: deleting does not reach it. It is replaced, and the old one removed, only when a new version of the service is installed, so there is no fixed period.");

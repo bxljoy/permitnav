@@ -418,7 +418,9 @@ export function Privacy({ told }: { told: Told }) {
             <strong>Google's own records of sign-ins:</strong> Google states, for Firebase Authentication,
             which runs on Identity Platform, the service we use, that it keeps the internet addresses of
             sign-ins for a few weeks, and that once an account is deleted it is removed from Google's live and backup
-            systems within 180 days. These are Google's statements; we cannot check them.
+            systems within 180 days. These are Google's statements; we cannot check them. If you sign in with Google,
+            your own Google Account may also keep a record of signing in to this site, under Google's own terms, which
+            we do not control.
           </li>
           <li>
             <strong>The technical records at Langfuse:</strong>{" "}
