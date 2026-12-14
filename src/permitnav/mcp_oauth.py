@@ -50,6 +50,11 @@ from permitnav.auth.sessions import _hash
 
 log = logging.getLogger(__name__)
 
+
+class SignInsAway(AuthenticationError):
+    """A token's sign-in cannot be checked just now (the database away, sign-ins paused)."""
+
+
 SCOPE = "mcp"
 AWAY = "PermitNav cannot check sign-ins just now. Try again in a moment."
 CONSENT_PATH = "/oauth/consent"
@@ -261,10 +266,10 @@ class Grants:
             user = await anyio.to_thread.run_sync(self._user_of_session, str(payload.get("sh")))
         except HTTPException as away:
             # Checked in the SDK's authentication middleware, outside any exception handler:
-            # an HTTPException would be a 500 with its traceback. An AuthenticationError is
-            # the middleware's own refusal (400, these words), and not "invalid token" (401),
-            # which would send the assistant to sign in again.
-            raise AuthenticationError(str(away.detail)) from None
+            # an HTTPException would be a 500 with its traceback. SignInsAway is the
+            # middleware's own refusal, made a 503 (mcp_server._away_is_503), and not
+            # "invalid token" (401), which would send the assistant to sign in again.
+            raise SignInsAway(str(away.detail)) from None
         if user is None:
             return None
         said = {"id": str(user.id), "email": user.email, "role": user.role, "is_test": user.is_test}

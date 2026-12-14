@@ -417,10 +417,13 @@ def test_sign_ins_that_cannot_be_checked_are_said_plainly_not_a_crash(
         monkeypatch.undo()
         monkeypatch.setattr(signed.site.auth, "paused", lambda: True)
         paused = rpc(assistant, "tools/list", **bearer)
+        by_token = rpc(assistant, "tools/list", **AUTH)
         monkeypatch.undo()
         back = rpc(assistant, "tools/list", **bearer)
-    assert down.status_code == 400 and "Try again" in down.text  # not 401: still signed in
+    assert down.status_code == 503 and "Try again" in down.text  # not 401: still signed in
+    assert down.headers["retry-after"] == "30"
     assert refresh_down.status_code == 503
     assert paused.status_code == 503
+    assert by_token.status_code == 200  # a token needs no sign-in: not paused with them
     assert back.status_code == 200
     assert "OperationalError" in caplog.text and "10.0.0.5" not in caplog.text

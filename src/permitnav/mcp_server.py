@@ -125,6 +125,27 @@ class _Static:
         return self.check(token)
 
 
+def _away_is_503(app: Any) -> None:
+    """The SDK's authentication middleware answers every AuthenticationError with a 400.
+    Sign-ins that cannot be checked just now (mcp_oauth.SignInsAway: the database away,
+    sign-ins paused) are a 503 instead, which a client retries, instead of a client error
+    that could make it drop the connector. Set before the app's first request builds its
+    middleware."""
+    from starlette.middleware.authentication import AuthenticationMiddleware
+    from starlette.responses import PlainTextResponse
+
+    from permitnav.mcp_oauth import SignInsAway
+
+    def on_error(conn: Any, error: Exception) -> Any:
+        if isinstance(error, SignInsAway):
+            return PlainTextResponse(str(error), 503, {"Retry-After": "30"})
+        return AuthenticationMiddleware.default_on_error(conn, error)
+
+    for middleware in getattr(app, "user_middleware", []):
+        if middleware.cls is AuthenticationMiddleware:
+            middleware.kwargs["on_error"] = on_error
+
+
 class _Delegate:
     """A route of the API handing the request to this start's MCP app."""
 
@@ -135,9 +156,6 @@ class _Delegate:
         served = self.hosted.served
         if served is None:
             raise HTTPException(status_code=503, detail="starting")
-        auth = self.hosted.auth
-        if auth is not None and auth.paused():  # sign-ins cannot be checked (a restore)
-            raise HTTPException(status_code=503, detail="try again in a moment")
         await served(scope, receive, send)
 
 
@@ -322,6 +340,7 @@ class Hosted:
             stateless_http=True,  # no sessions to keep: each call says who it is
             transport_security=security,
         )
+        _away_is_503(self.served)
         async with server.session_manager.run():
             yield
         self.served = None
