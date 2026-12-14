@@ -102,3 +102,39 @@ def test_an_exception_as_the_message_or_inside_a_container_is_said_by_its_kind(c
     assert as_mapping.startswith("RuntimeError at tests/test_textless.py:")
     assert in_list.startswith("fail: ['RuntimeError at tests/test_textless.py:")
     assert SECRET not in caplog.text and "Anna" not in caplog.text
+
+
+def test_frames_and_a_header_written_inside_a_message_are_never_read() -> None:
+    message = f'outer\n  File "/x/Anna_Svensson", line 7\nAnna_Svensson\n{SECRET}'
+    said = textless.traceback_said(_traceback_of(ValueError(message)))
+    assert said.startswith("ValueError at tests/test_textless.py:"), said
+    assert "Anna" not in said and "x/Anna" not in said
+
+
+def test_a_namedtuple_argument_is_left_alone(caplog) -> None:
+    from collections import namedtuple
+
+    textless.install()
+    point = namedtuple("Point", "x y")(1, 2)
+    logging.getLogger("lib").warning("at %s", point)  # used to raise in the caller
+    assert caplog.records[-1].getMessage() == "at Point(x=1, y=2)"
+
+
+def test_fixed_wording_is_kept_for_plain_types_only(caplog) -> None:
+    from permitnav.account import Unfinished
+
+    textless.install()
+    try:
+        raise textless.Misconfigured("DATABASE_URL is not set; copy .env.example to .env")
+    except textless.Misconfigured as error:
+        logging.getLogger("x").error("start failed", exc_info=error)
+        text = _traceback_of(error)
+    logging.getLogger("uvicorn.error").error(text)  # a failed startup, as uvicorn logs it
+    logging.getLogger("x").error("not finished: %s", Unfinished("unconfirmed"))
+    hooked, as_text, reason = [r.getMessage() for r in caplog.records[-3:]]
+    assert "Misconfigured: DATABASE_URL is not set; copy .env.example to .env at " in hooked
+    assert as_text.startswith("failed [Misconfigured: DATABASE_URL is not set")
+    assert reason.startswith("not finished: Unfinished: unconfirmed at ")
+    # anything not marked keeps only its kind, whatever its text
+    said = textless.traceback_said(_traceback_of(RuntimeError(SECRET)))
+    assert said.startswith("RuntimeError at ") and SECRET not in said

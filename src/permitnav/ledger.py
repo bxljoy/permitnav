@@ -84,6 +84,7 @@ import certifi
 import psycopg
 
 from permitnav import account, db
+from permitnav.textless import plain  # its message is fixed wording: kept in logs
 
 log = logging.getLogger("permitnav.ledger")
 
@@ -103,6 +104,7 @@ STORAGE = "https://storage.googleapis.com"
 TIMEOUT_S = 15
 
 
+@plain
 class LedgerError(Exception):
     """The list could not be written or read. The message is a fixed wording and a status:
     nothing of what is on the list. `status`: what the store answered, when it answered."""

@@ -31,6 +31,7 @@ import psycopg
 
 from permitnav import db
 from permitnav.auth.identity import UNCONFIRMED, IdentityError
+from permitnav.textless import plain  # its message is fixed wording: kept in logs
 
 FORMAT = 1  # the shape of the copy; raised when a field changes its meaning
 SPOOL_BYTES = 2_000_000  # a copy larger than this is written to a temporary file, not memory
@@ -62,12 +63,14 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=_plain, indent=1)
 
 
+@plain
 class Unfinished(Exception):
     """A deletion that was asked for and is not complete: the account is still here and
     marked, and `Account.finish_pending` will complete it. Its message is a fixed reason
     or the name of an error's type: nothing of the person."""
 
 
+@plain
 class Unsure(Exception):
     """A deletion was asked for and it is not known whether it was even written down (the
     database went away as the mark was being committed, and could not be asked again).

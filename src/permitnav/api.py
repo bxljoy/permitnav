@@ -74,6 +74,7 @@ from permitnav.retention import Retention, RetentionError
 from permitnav.retention import for_service as retention_for_service
 from permitnav.retention import sweep as retention_sweep
 from permitnav.review import Review
+from permitnav.textless import Misconfigured
 from permitnav.textless import install as textless_errors
 from permitnav.textless import place as _place
 
@@ -411,7 +412,7 @@ def _has_kept_a_list(connect: Callable[[], Any]) -> bool:
     except psycopg.errors.UndefinedTable:
         return False
     except Exception as error:
-        raise RuntimeError(
+        raise Misconfigured(
             f"whether this database kept a list of deletions is not known ({type(error).__name__})"
         ) from None
 
@@ -498,7 +499,7 @@ def mcp_enabled() -> bool:
     """Whether MCP is served at /mcp (MCP_ENABLED)."""
     value = os.environ.get("MCP_ENABLED", "").strip().lower()
     if value not in ("", "0", "false", "1", "true"):
-        raise RuntimeError(f"MCP_ENABLED must be 1, true, 0 or false: {value!r}")
+        raise Misconfigured(f"MCP_ENABLED must be 1, true, 0 or false: {value!r}")
     return value in ("1", "true")
 
 
@@ -552,15 +553,15 @@ def create_app(
             guests = quotas.guests_from_environment(auth.secret)
         if auth is None and quotas.guests_wanted():
             # Without accounts there is no way past the limit, and no site to be a guest of.
-            raise RuntimeError("GUEST_DAILY_QUESTIONS is set and AUTH_ENABLED is not")
+            raise Misconfigured("GUEST_DAILY_QUESTIONS is set and AUTH_ENABLED is not")
     if guests is not None and auth is None:
-        raise RuntimeError("questions without an account go beside accounts: there are none")
+        raise Misconfigured("questions without an account go beside accounts: there are none")
     if store is None and conversations.enabled():
         if auth is None:
-            raise RuntimeError("CONVERSATION_STORE is set and AUTH_ENABLED is not")
+            raise Misconfigured("CONVERSATION_STORE is set and AUTH_ENABLED is not")
         store = Conversations()
     if store is not None and auth is None:
-        raise RuntimeError("conversations are kept for accounts: there are none")
+        raise Misconfigured("conversations are kept for accounts: there are none")
     if ours and auth is not None and ledger is None:
         ledger = ledgers.from_environment(auth.accounts.connect)
     if ours and auth is not None and keeper is None:
@@ -627,7 +628,7 @@ def create_app(
                 state["end_answered"] = True
         except ledgers.LedgerError as error:
             if starting and error.misconfigured:
-                raise RuntimeError(f"DELETION_LEDGER cannot be used: {error}") from None
+                raise Misconfigured(f"DELETION_LEDGER cannot be used: {error}") from None
             log.error("the deletion list was not applied: %s", _said(error))
             return False
         except Exception as error:
@@ -769,7 +770,7 @@ def create_app(
             and auth is None
             and os.environ.get("PERMITNAV_ALLOW_NO_AUTH") != "1"
         ):
-            raise RuntimeError("API_TOKEN is not set (PERMITNAV_ALLOW_NO_AUTH=1 for local use)")
+            raise Misconfigured("API_TOKEN is not set (PERMITNAV_ALLOW_NO_AUTH=1 for local use)")
         if state["token"] is not None and auth is not None:
             log.warning(
                 "API_TOKEN is set beside accounts: a request sent with it is let in without an"
@@ -780,9 +781,9 @@ def create_app(
         if state["maintainer"] is not None:
             # It decides whose text is recorded, so it must be a secret of its own.
             if state["maintainer"] == state["token"]:
-                raise RuntimeError("MAINTAINER_TOKEN must differ from API_TOKEN")
+                raise Misconfigured("MAINTAINER_TOKEN must differ from API_TOKEN")
             if len(state["maintainer"]) < MIN_MAINTAINER_TOKEN_CHARS:
-                raise RuntimeError(
+                raise Misconfigured(
                     f"MAINTAINER_TOKEN must be at least {MIN_MAINTAINER_TOKEN_CHARS} characters"
                 )
         tracing.configure("permitnav-api", content="metadata")  # always: users' questions
@@ -826,7 +827,7 @@ def create_app(
             # settings were written again without it): not served as if nothing were
             # missing. Leaving the list behind on purpose is said: DELETION_LEDGER=off.
             if not ledgers.switched_off() and _has_kept_a_list(auth.accounts.connect):
-                raise RuntimeError(
+                raise Misconfigured(
                     "this database has kept a list of deletions and DELETION_LEDGER is not set"
                     " (set it, or DELETION_LEDGER=off to do without)"
                 )

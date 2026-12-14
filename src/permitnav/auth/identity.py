@@ -30,6 +30,8 @@ from typing import Any
 
 import certifi
 
+from permitnav.textless import plain  # its message is fixed wording: kept in logs
+
 TOOLKIT = "https://identitytoolkit.googleapis.com/v1"
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"  # noqa: S105  (an address, not a secret)
@@ -57,6 +59,7 @@ UNCONFIRMED = "the identity provider did not say whether it removed the account"
 METADATA_TOKEN = "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"  # noqa: S105
 
 
+@plain
 class IdentityError(Exception):
     """A sign-in that did not happen. `reason` is one of the fixed wordings above."""
 

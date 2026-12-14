@@ -3399,6 +3399,9 @@ refresh conflicts on public legal text.
   - An exception or a traceback as the message, as an argument, or inside a list, tuple or dict
     argument, is replaced by its type and place. A traceback's type is read only from its header
     line, never from the message lines after it.
+  - Exceptions whose message is fixed wording (`@textless.plain`: `Misconfigured` for settings,
+    the ledger's, the spend cap's, sign-in's and account deletion's reasons) keep that wording,
+    because the operator needs it; every other kind keeps only its type.
   - Uncaught errors in the main thread or another thread, and "unraisable" ones, are routed into
     logging (`sys.excepthook`, `threading.excepthook`, `sys.unraisablehook`), so they pass
     through it too.

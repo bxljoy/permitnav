@@ -20,7 +20,23 @@ from typing import Any
 
 TRACEBACK = "Traceback (most recent call last)"
 _FRAME = re.compile(r'File "([^"]+)", line (\d+)')
-_HEADER = re.compile(r"^([A-Za-z_][\w.]*)(?::|$)")  # "psycopg.errors.UniqueViolation: …"
+_HEADER = re.compile(r"^([A-Za-z_][\w.]*)(?::\s?(.*)|$)")  # "psycopg.errors.UniqueViolation: …"
+_PLAIN: set[str] = set()  # names of the exception types whose message is fixed wording
+
+
+def plain[E: type[BaseException]](kind: E) -> E:
+    """Mark an exception type whose message is only fixed wording (a reason, a status, a
+    setting's name), never data: its message is kept wherever it is logged, because it is
+    what an operator needs (account deletion's "unconfirmed", the spend cap, a setting
+    that is wrong)."""
+    kind.plain = True  # type: ignore[attr-defined]
+    _PLAIN.add(kind.__name__)
+    return kind
+
+
+@plain
+class Misconfigured(RuntimeError):
+    """A setting that is missing or wrong, said in fixed wording: the service will not start."""
 
 
 def place(error: BaseException) -> str:
@@ -54,26 +70,36 @@ def said(error: BaseException) -> str:
     while cause is not None and len(chain) < 4:
         chain.append(type(cause).__name__)
         cause = cause.__cause__ or cause.__context__
-    return f"{type(error).__name__}{''.join(f' from {c}' for c in chain)} at {place(error)}"
+    first = (str(error).splitlines() or [""])[0]
+    wording = f": {first}" if getattr(error, "plain", False) and first else ""
+    causes = "".join(f" from {c}" for c in chain)
+    return f"{type(error).__name__}{wording}{causes} at {place(error)}"
 
 
 def traceback_said(text: str) -> str:
     """A traceback that reached a log as text (uvicorn logs a failed startup or shutdown that
-    way): the type from its header and the frames' files and lines. The header is the first
-    unindented line after the last frame and its (indented) source lines; every line after it
-    is the exception's message and is never read. One that is not `Type` or `Type: …` gives
-    "unknown"."""
-    frames = []
-    for path, line in _FRAME.findall(text):
-        frames.append(f"{'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{line}")
-    lines = text.rsplit(TRACEBACK, 1)[-1].splitlines()
-    last_frame = max(
-        (n for n, ln in enumerate(lines) if ln.lstrip().startswith('File "')), default=-1
-    )
-    header = next((ln for ln in lines[last_frame + 1 :] if ln.strip() and ln == ln.lstrip()), "")
+    way), read only as far as its header: the indented block after the last "Traceback"
+    line gives the frames, the first unindented line after it is the header, and nothing
+    after the header (the exception's message) is read. A header that is not `Type` or
+    `Type: …` gives "unknown". The header's wording is kept only for a `plain` type."""
+    block = text.rsplit(TRACEBACK, 1)[-1].splitlines()[1:]
+    frames: list[str] = []
+    header = ""
+    for line in block:
+        if not line.strip():
+            continue
+        if line != line.lstrip():  # a frame, its source line, or a caret line
+            found = _FRAME.match(line.strip())
+            if found:
+                path, number = found.groups()
+                frames.append(f"{'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{number}")
+            continue
+        header = line
+        break
     found = _HEADER.match(header)
     kind = found.group(1).split(".")[-1] if found else "unknown"
-    return f"{kind} at {' > '.join(frames[-6:]) or 'unknown'}"
+    wording = f": {found.group(2)}" if found and kind in _PLAIN and found.group(2) else ""
+    return f"{kind}{wording} at {' > '.join(frames[-6:]) or 'unknown'}"
 
 
 def _plain(value: Any, depth: int = 0) -> Any:
@@ -84,10 +110,15 @@ def _plain(value: Any, depth: int = 0) -> Any:
         return said(value)
     if isinstance(value, str) and TRACEBACK in value:
         return traceback_said(value)
-    if depth < 2 and isinstance(value, (list, tuple, set, frozenset)):
-        return type(value)(_plain(v, depth + 1) for v in value)
-    if depth < 2 and isinstance(value, dict):
-        return {k: _plain(v, depth + 1) for k, v in value.items()}
+    if depth < 2:  # only these exact types are rebuilt: a namedtuple is left as it is
+        if type(value) is list:
+            return [_plain(v, depth + 1) for v in value]
+        if type(value) is tuple:
+            return tuple(_plain(v, depth + 1) for v in value)
+        if type(value) in (set, frozenset):
+            return type(value)(_plain(v, depth + 1) for v in value)
+        if type(value) is dict:
+            return {k: _plain(v, depth + 1) for k, v in value.items()}
     return value
 
 

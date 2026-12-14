@@ -23,6 +23,7 @@ import psycopg
 
 from permitnav import db
 from permitnav.llm.port import LLM, Completion, CompletionRequest, LLMError, LLMNotRouted
+from permitnav.textless import plain  # its message is fixed wording: kept in logs
 
 log = logging.getLogger("permitnav.spend")
 
@@ -36,6 +37,7 @@ FAILED_ESTIMATE_USD = 3 * UNPRICED_ESTIMATE_USD
 TODAY = "(now() AT TIME ZONE 'Europe/Stockholm')::date"
 
 
+@plain
 class SpendCapReached(RuntimeError):
     """Today's total has reached the cap: no further model calls until the next day."""
 
