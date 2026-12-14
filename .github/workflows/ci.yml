@@ -113,14 +113,16 @@ jobs:
           --queries evals/queries.versions.json --min-r5 0.74 --min-mrr 0.38
       # Citizenship questions (the Citizenship Act and Migrationsverket's citizenship pages):
       # in the corpus since eval-corpus-2026-12-13. Targets R@5 0.80, MRR 0.50 (citizenship
-      # step 3); the minimums sit just under what that snapshot gives (0.8542, 0.5565). The
-      # income items must find 11 b §, the target step 3 named.
+      # step 3); the minimums sit just under what that snapshot gives (0.8906, 0.6611, with
+      # the dual-citizenship search term). The income items must find 11 b §, the target step
+      # 3 named, and every dual-citizenship phrasing Migrationsverket's section (terms.py).
       - name: Citizenship slice with recorded queries (fails below the minimums)
         run: >-
           uv run permitnav eval --file evals/golden.citizenship.jsonl
-          --queries evals/queries.citizenship.json --min-r5 0.83 --min-mrr 0.59
+          --queries evals/queries.citizenship.json --min-r5 0.88 --min-mrr 0.66
           --must-find cit-income-1103-en cit-income-1103-sv
-          cit-dual-term-1113-en cit-dual-term-1113-sv
+          cit-dual-1108-en cit-dual-1108-sv cit-dual-term-1113-en cit-dual-term-1113-sv
+          cit-dual-keep-1115-en cit-dual-keep-1115-sv cit-dual-home-1116-en cit-dual-home-1116-sv
 
   audit:
     # Known vulnerabilities in the locked dependencies (PyPI advisory database). Not a required

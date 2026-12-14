@@ -22,6 +22,9 @@ kind 'point', corpus/chunking.py), in both of the law's rankings; the hit is sti
 section, with the section's own text. With `meaning_lead`, the law section that leads the
 ranking by meaning clearly is kept among the law's first two after fusion.
 
+A question that implies a term without using it (retrieval/terms.py: keeping one's current
+citizenship on becoming Swedish is dual citizenship) is searched with the term added.
+
 Returns citable units, not chunks: when several chunks of one unit match, the best one
 represents the unit (D2). Only wordings that apply on `as_of` are searched (D8, D5):
 wordings waiting for a government decision, and withdrawn ones, never are.
@@ -42,6 +45,7 @@ from permitnav.embedding.port import Embedder
 from permitnav.negation import rules_out
 from permitnav.parsing.references import CHAPTERLESS, named_units
 from permitnav.reranking.port import Reranker
+from permitnav.retrieval.terms import with_terms
 from permitnav.retrieval.translate import Translator, is_swedish
 from permitnav.retrieval.variants import collapse_variants, preferred_siblings, with_siblings
 
@@ -241,7 +245,8 @@ class Retriever:
         ) as current:
             tracing.text(current, input=query)
             self._lead_kept = False
-            hits = self._search_all(query, as_of, k)
+            # Terms the question implies (retrieval/terms.py); not for a tool's own search.
+            hits = self._search_all(with_terms(query), as_of, k)
             tracing.set_attributes(
                 current,
                 **{

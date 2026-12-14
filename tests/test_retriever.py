@@ -812,3 +812,30 @@ def test_a_negative_lead_is_refused_before_any_model_is_loaded() -> None:
         cli.main(["eval", "--meaning-lead", "-0.02"])
     with pytest.raises(SystemExit, match="--meaning-lead must be at least 0"):
         cli.main(["eval", "--mode", "vector", "--meaning-lead", "-1"])
+
+
+class _Seen(FakeEmbedder):
+    """The fake embedder, keeping the texts it was asked to embed as questions."""
+
+    def __init__(self) -> None:
+        super().__init__(dims=1024, model_id="BAAI/bge-m3")
+        self.queries: list[str] = []
+
+    def embed_query(self, text: str) -> list[float]:
+        self.queries.append(text)
+        return super().embed_query(text)
+
+
+def test_search_adds_the_term_a_question_implies_but_a_tools_search_does_not(
+    conn: psycopg.Connection,
+) -> None:
+    ingest(conn, FIXTURE, 20)
+    build_chunks(conn, "structure")
+    embed_chunks(conn, FAKE)
+    seen = _Seen()
+    retriever = Retriever(conn, seen)
+    question = "Får jag behålla mitt gamla medborgarskap om jag blir svensk?"
+    retriever.search(question, as_of=date(2026, 11, 20))
+    assert seen.queries == [f"{question} (dubbelt medborgarskap)"]
+    retriever.search_types(question, date(2026, 11, 20), 5, ("statute",))
+    assert seen.queries[-1] == question
