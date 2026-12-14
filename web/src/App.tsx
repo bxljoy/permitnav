@@ -1185,6 +1185,11 @@ function Question({ text, asOf }: { text: string; asOf: string | null }) {
 }
 
 const RATE_KEPT = "Saves your click with this answer in your account.";
+/** What the answer never needs, about the person asking or anyone else; said where text is typed and where it is saved. */
+export const LEAVE_OUT =
+  "names, personal identity or case numbers, and details of health, religion, ethnicity or a criminal record";
+/** Under the question box, on every screen: phones hide the keyboard hint, never this. */
+export const ASK_PRIVACY = `Ask about the rule, not about a person. Leave out ${LEAVE_OUT}, yours or anyone else's.`;
 export const UNSAVED_NOTE =
   "This answer could not be saved to your account. It is shown here until you leave or reload the page; your next question will not build on it.";
 
@@ -1394,7 +1399,7 @@ interface FeedbackFormProps {
 }
 
 /** Shows everything that would be saved; nothing is sent before "Save for review". */
-function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept }: FeedbackFormProps) {
+export function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept }: FeedbackFormProps) {
   const [asked, setAsked] = useState(() => clip(question, MAX_QUESTION_CHARS));
   const [answer, setAnswer] = useState(() => answerForReview(response));
   const [comment, setComment] = useState("");
@@ -1448,8 +1453,8 @@ function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedO
         {kept
           ? "This copy has not been sent. If you save, what is shown below is stored for the maintainer to review, apart from your account. Nothing else: not"
           : "Nothing has been sent. If you save, what is shown below is stored for the maintainer to review. Nothing else: not"}{" "}
-        who you are, and not the rest of this conversation. Edit out anything personal first: no names, case numbers, or
-        dates that could identify you.
+        who you are, and not the rest of this conversation. Edit out anything personal first, about you or anyone else:{" "}
+        dates that could identify someone, {LEAVE_OUT}.
       </p>
       <label>
         <span>The question you asked</span>
@@ -1571,7 +1576,7 @@ function Pending({ started, stages, followOn }: { started: number; stages: Stage
   );
 }
 
-function Composer({ disabled, onSend, asOf, onAsOf, restore, onRestored }: { disabled: boolean; onSend: (q: string) => void; asOf: string; onAsOf: (d: string) => void; restore: string | null; onRestored: () => void }) {
+export function Composer({ disabled, onSend, asOf, onAsOf, restore, onRestored }: { disabled: boolean; onSend: (q: string) => void; asOf: string; onAsOf: (d: string) => void; restore: string | null; onRestored: () => void }) {
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -1604,6 +1609,7 @@ function Composer({ disabled, onSend, asOf, onAsOf, restore, onRestored }: { dis
           ref={box}
           id="question"
           aria-label="Your question"
+          aria-describedby="question-privacy"
           rows={1}
           placeholder="Ask a question, or follow up…"
           value={text}
@@ -1626,6 +1632,7 @@ function Composer({ disabled, onSend, asOf, onAsOf, restore, onRestored }: { dis
           </button>
         </div>
       </div>
+      <p className="composer-privacy" id="question-privacy">{ASK_PRIVACY}</p>
       <p className="composer-hint">Enter to ask · Shift+Enter for a new line</p>
     </form>
   );

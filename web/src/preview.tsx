@@ -3,7 +3,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AskResponse, Citation, Source } from "./api";
-import { Answer, FinishScreen, Sidebar, SignInScreen, SourcePanel } from "./App";
+import { Answer, Composer, FeedbackForm, FinishScreen, Sidebar, SignInScreen, SourcePanel } from "./App";
 import "./styles.css";
 
 const LAW: Citation = {
@@ -123,8 +123,12 @@ function Preview() {
         </div>
         <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" kept={kept} unsaved={params.get("unsaved") === "1"} onRate={nothing} onReport={nothing} onWithdraw={nothing}
           onDiscard={nothing} onSignedOut={() => {}} onOpen={setOpen} active={open ?? undefined} />
+        {params.get("report") === "1" && (
+          <FeedbackForm question="Can Migrationsverket refuse my seasonal work permit?" response={response} kept={kept} onSave={async () => {}}
+            onDiscard={async () => {}} onDone={() => {}} onSignedOut={() => {}} />
+        )}
       </main>
-      <div />
+      <Composer disabled={false} onSend={() => {}} asOf="" onAsOf={() => {}} restore={null} onRestored={() => {}} />
       {open && <SourcePanel key={open.marker} token="preview" citation={open} onClose={() => setOpen(null)} onSignedOut={() => {}} />}
     </div>
   );
