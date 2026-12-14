@@ -26,9 +26,7 @@ import hmac
 import json
 import logging
 import os
-import re
 import threading
-import traceback
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
@@ -76,6 +74,8 @@ from permitnav.retention import Retention, RetentionError
 from permitnav.retention import for_service as retention_for_service
 from permitnav.retention import sweep as retention_sweep
 from permitnav.review import Review
+from permitnav.textless import install as textless_errors
+from permitnav.textless import place as _place
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
 CREDITS = {
@@ -86,6 +86,7 @@ CREDITS = {
     "position_paper": "Källa: Migrationsverket",
 }
 log = logging.getLogger("permitnav.api")
+textless_errors()  # before anything else can fail: create_app, a migration (textless.py)
 
 
 MIN_MAINTAINER_TOKEN_CHARS = 32
@@ -426,104 +427,6 @@ def _crashed(error: BaseException) -> None:
     message or a traceback: an exception's text can repeat what it was working on (a
     question in a database error, a reply in a parsing error)."""
     log.error("request crashed: %s at %s", type(error).__name__, _place(error))
-
-
-def _place(error: BaseException) -> str:
-    """Where an exception was raised, as file and line numbers only: the frames in this
-    package (the path through our own code), then the innermost frame when it is a
-    library's. No source line, no local value, no message."""
-    frames = traceback.extract_tb(error.__traceback__) if error.__traceback__ else []
-    if not frames:
-        return "unknown"
-
-    def name(frame: traceback.FrameSummary) -> str:
-        parts = frame.filename.replace("\\", "/").split("/")
-        return f"{'/'.join(parts[-2:])}:{frame.lineno}"
-
-    def own(frame: traceback.FrameSummary) -> bool:  # this package, wherever it is installed
-        path = frame.filename.replace("\\", "/")
-        return "/src/permitnav/" in path or "/site-packages/permitnav/" in path
-
-    ours = [name(f) for f in frames if own(f)]
-    path = " > ".join(ours[-6:])
-    last = name(frames[-1])
-    if not ours:
-        return last
-    return path if ours[-1] == last else f"{path} > {last}"
-
-
-def _chain(error: BaseException) -> str:
-    """The types of the exceptions an error was raised from (`raise … from`, or during
-    handling), outermost first: the kind of the root cause, without its text."""
-    seen: list[str] = []
-    cause = error.__cause__ or error.__context__
-    while cause is not None and len(seen) < 4:
-        seen.append(type(cause).__name__)
-        cause = cause.__cause__ or cause.__context__
-    return "".join(f" from {name}" for name in seen)
-
-
-_TRACEBACK = "Traceback (most recent call last)"
-_FRAME = re.compile(r'File "([^"]+)", line (\d+)')
-
-
-def _traceback_said(text: str) -> str:
-    """A traceback that reached a log as plain text (uvicorn logs a failed startup or
-    shutdown that way): its exception's type and the frames' files and lines, nothing else."""
-    frames = [
-        f"{'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{line}"
-        for path, line in _FRAME.findall(text)
-    ]
-    last = next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
-    kind = last.split(":", 1)[0].split(".")[-1] if last else "unknown"
-    return f"{kind} at {' > '.join(frames[-6:]) or 'unknown'}"
-
-
-def textless_errors() -> None:
-    """Make every log record about a failure say only what kind it was and where, whoever
-    logs it: uvicorn's "Exception in ASGI application" and failed startup or shutdown,
-    asyncio's "Task exception was never retrieved", the MCP SDK, a library's
-    `log.exception`, a crashed thread. `_crashed` does this by hand where a request is
-    answered; this covers the rest, whose message, arguments or traceback could repeat a
-    question, an answer or a database row.
-
-    A record that carries an exception keeps the first line of its logger's own wording
-    (the template, never its arguments: a library's "failed for %s" is filled from data),
-    plus the exception's type, the types it came from and `_place`. A record whose text is
-    itself a traceback keeps its type and frames. Nothing is formatted here, so a record
-    that cannot be formatted fails where it always did, in the handler, not in the caller.
-    Installed once per process, as a record factory, so no handler or logger can miss it;
-    threads' uncaught errors are routed into logging so that they pass through it too."""
-    previous = logging.getLogRecordFactory()
-    if getattr(previous, "textless", False):
-        return
-
-    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
-        record = previous(*args, **kwargs)
-        error = record.exc_info[1] if record.exc_info else None
-        text = record.msg if isinstance(record.msg, str) else ""
-        if error is not None:
-            wording = (text.strip().splitlines() or [type(error).__name__])[0]
-            said = f"{type(error).__name__}{_chain(error)} at {_place(error)}"
-            record.msg, record.args = f"{wording} [{said}]", None
-            record.exc_info, record.exc_text = None, None
-        elif _TRACEBACK in text:
-            wording = text.split(_TRACEBACK, 1)[0].strip().splitlines()
-            record.msg = f"{wording[0] if wording else 'failed'} [{_traceback_said(text)}]"
-            record.args = None
-        return record
-
-    factory.textless = True  # type: ignore[attr-defined]
-    logging.setLogRecordFactory(factory)
-
-    def thread_crashed(crash: threading.ExceptHookArgs) -> None:
-        if crash.exc_value is not None:
-            logging.getLogger("permitnav.thread").error(
-                "a background thread crashed",
-                exc_info=(crash.exc_type, crash.exc_value, crash.exc_traceback),
-            )
-
-    threading.excepthook = thread_crashed
 
 
 WEB_DIR = os.environ.get("PERMITNAV_WEB_DIR", "/app/web")  # the built chat UI (phase 6)

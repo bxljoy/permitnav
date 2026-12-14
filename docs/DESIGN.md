@@ -3384,16 +3384,23 @@ refresh conflicts on public legal text.
 
 **Decision.**
 - *Postgres logs nothing from requests:* `log_min_messages=log`. Client errors (ERROR) are not
-  logged; its start, stop, checkpoints and anything FATAL still are. The API already logs each
+  logged; its start, stop, checkpoints and anything FATAL still are, and `log_error_verbosity=terse`
+  drops their DETAIL (for a crashed backend, the statement it was running). The API already logs each
   database error by type and place, which is what a fault needs to be found. Tried locally:
   a duplicate key, a bad uuid and a syntax error, each quoting a value, left no line.
-- *The API logs no error text:* `api.textless_errors` installs a log record factory once per
-  process.
+- *No error text in the API's or the CLI's log:* `permitnav.textless.install` sets a log record
+  factory once per process, at the API's import and at the start of the CLI's `main` (the
+  container runs `permitnav migrate` before uvicorn).
   - A record carrying an exception keeps the first line of its logger's template (never its
     arguments), plus the exception's type, the types it came from and `_place`.
   - A record whose text is a traceback (uvicorn's startup and shutdown failures) keeps its type
     and frames.
-  - Threads' uncaught errors are routed into logging, so they pass through it too.
+  - An argument that is an exception or a traceback is replaced by its type and place.
+  - Uncaught errors in the main thread or another thread, and "unraisable" ones, are routed into
+    logging (`sys.excepthook`, `threading.excepthook`, `sys.unraisablehook`), so they pass
+    through it too.
+  - Not covered: a library that builds a message from an exception itself (an f-string) before
+    logging it. The notice says so.
   - It formats nothing, so a bad template fails in the handler, as before, not in the caller.
   - This is `_crashed`'s rule made general.
 - *Size caps* in `deploy/compose.prod.yml`, because Docker cannot remove by age.

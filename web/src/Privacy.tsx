@@ -364,8 +364,9 @@ export function Privacy({ told }: { told: Told }) {
         </p>
         <p>
           Behind it, our application keeps its own log on the same server: the path and result of each request,
-          and errors. It holds no internet address (only that of our own web server). An error is logged by its kind
-          and where in the code it happened, not by its message. The log is kept up to a fixed size and then
+          and errors. It holds no internet address (only that of our own web server). We remove the messages of
+          errors from it, logging only their kind and where in the code they happened; a third-party component
+          could, rarely, still write part of one. The log is kept up to a fixed size and then
           removed, oldest first: at most about a month, less when the service is busier. Our database's own log
           records only its starting, stopping and maintenance, nothing from requests.
         </p>
@@ -415,7 +416,7 @@ export function Privacy({ told }: { told: Told }) {
           </li>
           <li>
             <strong>Our application's log:</strong> kept up to a fixed size, then removed oldest first: at most
-            about a month, less when the service is busier. It holds no internet address and not what you typed; see
+            about a month, less when the service is busier. It holds no internet address, and error messages are removed; see
             "Server logs".
           </li>
           <li>

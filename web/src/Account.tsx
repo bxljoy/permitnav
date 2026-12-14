@@ -163,8 +163,8 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>
-          Our application's log (the path and result of each request, and errors by their kind; no internet
-          address, not what you typed): at most about a month, less when the service is busier, removed oldest
+          Our application's log (the path and result of each request, and errors by their kind, their messages
+          removed; no internet address): at most about a month, less when the service is busier, removed oldest
           first.
         </li>
         <li>

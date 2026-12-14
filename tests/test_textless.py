@@ -1,0 +1,81 @@
+"""Failures are logged by kind and place, never by their text (permitnav.textless)."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import sys
+import traceback
+from types import SimpleNamespace
+
+from permitnav import textless
+
+SECRET = "Failing row contains (Anna, Volvo)"
+
+
+def _traceback_of(error: BaseException) -> str:
+    try:
+        raise error
+    except BaseException:  # noqa: BLE001 - the text of any traceback
+        return traceback.format_exc()
+
+
+def test_a_message_over_several_lines_is_never_taken_for_the_type() -> None:
+    text = _traceback_of(ValueError(f"bad input\n{SECRET}"))
+    said = textless.traceback_said(text)
+    assert said.startswith("ValueError at ") and SECRET not in said and "Anna" not in said
+
+
+def test_a_dotted_type_in_a_traceback_is_said_by_its_last_name() -> None:
+    text = (
+        "Traceback (most recent call last):\n"
+        '  File "/x/a.py", line 3, in f\n'
+        "    g()\n"
+        "psycopg.errors.UniqueViolation: Key (email)=(anna@x.se)\n"
+    )
+    assert textless.traceback_said(text) == "UniqueViolation at x/a.py:3"
+
+
+def test_an_exception_or_a_traceback_passed_as_an_argument_is_said_by_its_kind(caplog) -> None:
+    textless.install()
+    try:
+        raise RuntimeError(SECRET)
+    except RuntimeError as error:
+        logging.getLogger("lib").error("received exception from stream: %s", error)
+        logging.getLogger("lib").error("%s", _traceback_of(KeyError(SECRET)))
+    stream, text = [r.getMessage() for r in caplog.records[-2:]]
+    assert stream.startswith(
+        "received exception from stream: RuntimeError at tests/test_textless.py:"
+    )
+    assert text.startswith("KeyError at tests/test_textless.py:")
+    assert SECRET not in caplog.text and "Anna" not in caplog.text
+
+
+def test_uncaught_and_unraisable_errors_go_through_logging(caplog) -> None:
+    textless.install()
+    try:
+        raise LookupError(SECRET)
+    except LookupError as error:
+        sys.excepthook(
+            type(error), error, error.__traceback__
+        )  # what a migration's failure reaches
+        hook = SimpleNamespace(
+            exc_type=type(error), exc_value=error, exc_traceback=error.__traceback__
+        )
+        sys.unraisablehook(hook)  # type: ignore[arg-type]
+    ended, unraisable = [r.getMessage() for r in caplog.records[-2:]]
+    assert ended.startswith(
+        "an uncaught error ended the program [LookupError at tests/test_textless.py:"
+    )
+    assert unraisable.startswith("an error could not be raised [LookupError at ")
+    assert SECRET not in caplog.text
+
+
+def test_the_cli_installs_it_before_anything_runs(monkeypatch) -> None:
+    from permitnav import cli
+
+    seen: list[bool] = []
+    monkeypatch.setattr(textless, "install", lambda: seen.append(True))
+    with contextlib.suppress(SystemExit):
+        cli.main(["--help"])
+    assert seen == [True]

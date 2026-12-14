@@ -345,7 +345,7 @@ describe("the privacy notice", () => {
     // their text (api.textless_errors; Postgres terse, no statement): a stated period, not "none"
     expect(words).toContain("Our application's log: kept up to a fixed size, then removed oldest first: at most about a month, less when the service is busier.");
     expect(words).toContain("It holds no internet address (only that of our own web server)");
-    expect(words).toContain("An error is logged by its kind and where in the code it happened, not by its message");
+    expect(words).toContain("We remove the messages of errors from it, logging only their kind and where in the code they happened; a third-party component could, rarely, still write part of one.");
     expect(words).toContain("Our database's own log records only its starting, stopping and maintenance, nothing from requests.");
     expect(words).not.toContain("so there is no fixed period");
     expect(words).not.toContain("An unexpected error is logged with its technical message");

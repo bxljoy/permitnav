@@ -30,8 +30,9 @@ services:
     # a key or an input value (most of our statements carry their values inline). The API
     # logs each database error by its type and place (api.textless_errors), which is what a
     # fault needs to be found. Postgres keeps logging its own start, stop, checkpoints and
-    # anything FATAL.
-    command: ["postgres", "-c", "log_min_messages=log"]
+    # anything FATAL, tersely: no DETAIL, which for a crashed backend is the statement it
+    # was running ("Failed process was running: …").
+    command: ["postgres", "-c", "log_min_messages=log", "-c", "log_error_verbosity=terse"]
     logging: *db-log
     restart: unless-stopped
 
