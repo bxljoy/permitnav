@@ -17,6 +17,7 @@ everywhere, deleting the account, or thirty days).
 from __future__ import annotations
 
 import html
+import logging
 import re
 import secrets
 import threading
@@ -41,12 +42,16 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl, ConfigDict, TypeAdapter, ValidationError
+from starlette.authentication import AuthenticationError
 
 from permitnav.auth import sealed
 from permitnav.auth.routes import SESSION, Auth
 from permitnav.auth.sessions import _hash
 
+log = logging.getLogger(__name__)
+
 SCOPE = "mcp"
+AWAY = "PermitNav cannot check sign-ins just now. Try again in a moment."
 CONSENT_PATH = "/oauth/consent"
 # The SDK's routes, which the API hands to the MCP app (permitnav.mcp_server).
 SDK_PATHS = [
@@ -252,7 +257,14 @@ class Grants:
         payload = sealed.unseal(self.auth.secret, ACCESS, token, self._now())
         if payload is None or payload.get("aud") != self.resource:  # RFC 8707: for us only
             return None
-        user = await anyio.to_thread.run_sync(self._user_of_session, str(payload.get("sh")))
+        try:
+            user = await anyio.to_thread.run_sync(self._user_of_session, str(payload.get("sh")))
+        except HTTPException as away:
+            # Checked in the SDK's authentication middleware, outside any exception handler:
+            # an HTTPException would be a 500 with its traceback. An AuthenticationError is
+            # the middleware's own refusal (400, these words), and not "invalid token" (401),
+            # which would send the assistant to sign in again.
+            raise AuthenticationError(str(away.detail)) from None
         if user is None:
             return None
         said = {"id": str(user.id), "email": user.email, "role": user.role, "is_test": user.is_test}
@@ -287,9 +299,15 @@ class Grants:
         )
 
     def _user_of_session(self, session_hash: str) -> Any:
+        """The session's person, or None. Sign-ins paused or the database away: a 503, the
+        error logged by its type only (as `Auth.user`)."""
         if self.auth.paused():
-            raise HTTPException(status_code=503, detail="try again in a moment")
-        return self.auth.accounts.user_for_hash(session_hash)
+            raise HTTPException(status_code=503, detail=AWAY)
+        try:
+            return self.auth.accounts.user_for_hash(session_hash)
+        except Exception as error:
+            log.error("session not looked up: %s", type(error).__name__)
+            raise HTTPException(status_code=503, detail=AWAY) from None
 
 
 # --- the routes --------------------------------------------------------------------------

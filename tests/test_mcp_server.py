@@ -356,3 +356,71 @@ def test_what_is_not_the_persons_own_is_refused(corpus: str) -> None:
     assert [r.status_code for r in bad_uris] == [400, 400]
     assert foreign_token.status_code == 401
     assert foreign_page.status_code == 403  # another site's page, even with a token
+
+
+# --- limits on searches, and failures said plainly (review of PR #164) ---------------------
+
+
+def test_searches_are_limited_by_the_day_per_caller_and_for_all(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "SEARCHES_PER_DAY", (2, 86400.0))
+    with hosted() as c:
+        own = [called(c, "search", {"query": "lön"}, **AUTH) for _ in range(3)]
+        opened = called(c, "fetch", {"id": "7"}, **AUTH)  # opening a source is not a search
+        maintainer = {"Authorization": f"Bearer {MAINTAINER}"}
+        theirs = called(c, "search", {"query": "lön"}, **maintainer)  # not limited
+    assert [s["isError"] for s in own] == [False, False, True]
+    assert mcp_server.TOO_MANY_TODAY in text_of(own[2])
+    assert opened["isError"] is False and theirs["isError"] is False
+
+    monkeypatch.setattr(mcp_server, "SEARCHES_PER_DAY", (200, 86400.0))
+    monkeypatch.setattr(mcp_server, "SEARCHES_ALL", (1, 86400.0))
+    with hosted() as c:
+        first, second = (called(c, "search", {"query": "lön"}, **AUTH) for _ in range(2))
+    assert first["isError"] is False
+    assert second["isError"] is True and mcp_server.ALL_USED in text_of(second)
+
+
+def test_a_failed_answer_is_a_crash_not_a_question_of_the_wrong_length() -> None:
+    from pydantic import BaseModel, ValidationError
+
+    class Shape(BaseModel):
+        n: int
+
+    with pytest.raises(ValidationError) as broken:
+        Shape(n="x")  # type: ignore[arg-type]
+    with hosted(FakeService(broken.value)) as c:
+        crashed = called(c, "ask", {"question": "Q"}, **AUTH)
+        too_long = called(c, "ask", {"question": "x" * 5000}, **AUTH)
+    assert crashed["isError"] is True and "the answer failed" in text_of(crashed)
+    assert "characters" not in text_of(crashed)
+    assert too_long["isError"] is True and "1 to" in text_of(too_long)
+
+
+@pytest.mark.db
+def test_sign_ins_that_cannot_be_checked_are_said_plainly_not_a_crash(
+    corpus: str, monkeypatch, caplog
+) -> None:
+    import psycopg
+
+    signed = Signed(corpus)
+    with signed.site.browser(ANNA) as anna, signed.assistant() as assistant:
+        tokens = signed.connect(anna, assistant)
+        bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+        accounts = signed.site.auth.accounts
+
+        def away(session_hash: str):
+            raise psycopg.OperationalError("connection to 10.0.0.5 refused")
+
+        monkeypatch.setattr(accounts, "user_for_hash", away)
+        down = rpc(assistant, "tools/list", **bearer)
+        refresh_down = signed.refresh(assistant, tokens)
+        monkeypatch.undo()
+        monkeypatch.setattr(signed.site.auth, "paused", lambda: True)
+        paused = rpc(assistant, "tools/list", **bearer)
+        monkeypatch.undo()
+        back = rpc(assistant, "tools/list", **bearer)
+    assert down.status_code == 400 and "Try again" in down.text  # not 401: still signed in
+    assert refresh_down.status_code == 503
+    assert paused.status_code == 503
+    assert back.status_code == 200
+    assert "OperationalError" in caplog.text and "10.0.0.5" not in caplog.text

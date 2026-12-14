@@ -30,7 +30,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from opentelemetry import context as otel_context
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from starlette.routing import Route
 
 from permitnav.agent.intake import MAX_QUESTION_CHARS
@@ -43,6 +43,14 @@ from permitnav.auth.sessions import User
 # but takes the server's CPU and, for an English one, a translation call.
 LOOKUPS = (300, 3600.0)
 TOO_MANY = "You have searched or opened as much as one can in an hour. Try again later."
+# Searches in a day, per account (and for the access token's callers together), and for all
+# of them together: each English search is a paid translation, and the day's spending cap is
+# the whole site's, so searches alone must never use it up (an hour's limit allows 7,200 a
+# day). At about $0.0001 a translation, the shared limit spends about $0.30 at most.
+SEARCHES_PER_DAY = (200, 86400.0)
+SEARCHES_ALL = (3000, 86400.0)
+TOO_MANY_TODAY = "You have searched as much as one can in a day. Try again tomorrow."
+ALL_USED = "PermitNav's searches for assistants are used up for today. Try again tomorrow."
 # MCP calls at once: each holds a worker thread, and the site's own questions need theirs.
 MCP_AT_ONCE = 4
 BUSY = "PermitNav is busy just now. Try again in a moment."
@@ -127,6 +135,9 @@ class _Delegate:
         served = self.hosted.served
         if served is None:
             raise HTTPException(status_code=503, detail="starting")
+        auth = self.hosted.auth
+        if auth is not None and auth.paused():  # sign-ins cannot be checked (a restore)
+            raise HTTPException(status_code=503, detail="try again in a moment")
         await served(scope, receive, send)
 
 
@@ -149,6 +160,8 @@ class Hosted:
         self.tokens, self.crashed = tokens, crashed
         self.served: Any = None
         self.lookups = Limiter(*LOOKUPS)
+        self.searches = Limiter(*SEARCHES_PER_DAY)
+        self.all_searches = Limiter(*SEARCHES_ALL)
         self.grants = None
         paths = ["/mcp"]
         if auth is not None:
@@ -219,19 +232,33 @@ class Hosted:
             return await anyio.to_thread.run_sync(traced)
         except HTTPException as refused:  # the API's own fixed wording
             raise ToolError(str(refused.detail)) from None
-        except ValidationError:
-            raise ToolError(f"a question is 1 to {MAX_QUESTION_CHARS} characters") from None
-        except Exception as error:
+        except Exception as error:  # a ValidationError too: the question was checked before
             self.crashed(error)
             raise ToolError(failed) from None
         finally:
             self.busy.release()
 
-    def _counted(self, key: str | None) -> None:
-        if key is not None and not self.lookups.allow(key):
+    def _counted(self, key: str | None, search: bool = False) -> None:
+        """Count a lookup by the hour, and a search also by the day, the caller's own and all
+        callers' together. Not counted (None): the maintainer."""
+        if key is None:
+            return
+        if not self.lookups.allow(key):
             raise ToolError(TOO_MANY)
+        if not search:
+            return
+        if self.all_searches.full("all"):  # looked at first: a refused search is not counted
+            raise ToolError(ALL_USED)
+        if not self.searches.allow(key):
+            raise ToolError(TOO_MANY_TODAY)
+        self.all_searches.allow("all")
 
     async def ask(self, ctx: Context, question: str, as_of: date | None) -> dict[str, Any]:
+        # Checked here as /ask's model checks it, so that a ValidationError from the answer
+        # itself is a crash (logged), not a question of the wrong length.
+        question = question.replace("\x00", "").strip()
+        if not question or len(question) > MAX_QUESTION_CHARS:
+            raise ToolError(f"a question is 1 to {MAX_QUESTION_CHARS} characters")
         user, maintainer, _ = self._who(ctx)
         return await self._run(
             lambda: self._ask(question, as_of, user, maintainer), "the answer failed"
@@ -241,7 +268,7 @@ class Hosted:
         query = query.replace("\x00", "").strip()
         if not query or len(query) > MAX_QUESTION_CHARS:
             raise ToolError(f"a search is 1 to {MAX_QUESTION_CHARS} characters")
-        self._counted(self._who(ctx)[2])
+        self._counted(self._who(ctx)[2], search=True)
         return await self._run(lambda: self._search(query, day), "the search failed")
 
     async def source(self, ctx: Context, version_id: int) -> dict[str, Any]:

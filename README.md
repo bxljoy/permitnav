@@ -161,7 +161,7 @@ Ways in and limits (the MCP SDK checks them):
 
 - **Signed in as a person (OAuth 2.1, as the MCP authorization spec asks).** A request without a token gets a 401 pointing to `/.well-known/oauth-protected-resource/mcp`. The assistant then registers (`/register`) and sends the person to `/authorize` (PKCE), and the person allows it on `/oauth/consent`, signed in on the site. The token is for `/mcp` here only. The person's questions come out of their own day (`USER_DAILY_QUESTIONS`), and are not kept with their conversations. Nothing is stored for this: a client's id is its signed metadata, and the tokens are signed and end with the browser session that allowed them (signing out there or everywhere, deleting the account, or 30 days).
 - **Tokens:** `Authorization: Bearer` with `API_TOKEN` or `MAINTAINER_TOKEN`.
-- **Limits:** searches and sources opened, 300 an hour per account and for the `API_TOKEN`'s callers together (the maintainer's own are not limited); at most 4 MCP calls at once, another refused as busy. With accounts, a request from another site's page (`Origin`) is refused, token or not.
+- **Limits:** searches and sources opened, 300 an hour per account and for the `API_TOKEN`'s callers together (the maintainer's own are not limited); searches also 200 a day per account and 3,000 a day for all assistants together, so that their translation calls can never use up the site's daily spending cap; at most 4 MCP calls at once, another refused as busy. With accounts, a request from another site's page (`Origin`) is refused, token or not.
 
 An MCP question or search is traced as its own trace (`permitnav.via: mcp`), metadata only. An MCP client needs only the address:
 
