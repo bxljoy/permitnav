@@ -37,6 +37,7 @@ from permitnav.answering.answerer import Answer
 from permitnav.evals.judge import Verdict
 from permitnav.online import judge_item
 from permitnav.retention import KEEP_DAYS
+from permitnav.textless import Misconfigured
 
 MAX_QUESTIONS = 100  # in one conversation; after that a new one is started
 # Conversations one account keeps. All of them are listed, so none is ever stored out of
@@ -145,7 +146,7 @@ def enabled() -> bool:
         return False
     if value in ("1", "true"):
         return True
-    raise RuntimeError(f"CONVERSATION_STORE must be 1, true, 0 or false: {value!r}")
+    raise Misconfigured(f"CONVERSATION_STORE must be 1, true, 0 or false: {value!r}")
 
 
 def title_of(question: str) -> str:

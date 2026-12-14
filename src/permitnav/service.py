@@ -28,6 +28,7 @@ import psycopg
 from permitnav import db, online, spend
 from permitnav.answering.answerer import BGE_M3_FLOOR, Answer, AnswerConfig, Answerer
 from permitnav.retrieval.retriever import RetrievalConfig, Retriever
+from permitnav.textless import Misconfigured
 
 HEALTH_CONNECT_TIMEOUT_S = 3
 SEARCH_K = 8  # as many hits as an answer is written from (AnswerConfig.k)
@@ -269,7 +270,7 @@ def build_service() -> AnswerService:
 
     model = os.environ.get("ANSWER_MODEL", "").strip()
     if not model:
-        raise RuntimeError("ANSWER_MODEL is not set; see .env.example")
+        raise Misconfigured("ANSWER_MODEL is not set; see .env.example")
     config = default_retrieval_config()
     answer_reasoning_effort()  # a mistyped setting stops the start, not every question
     answer_structured()

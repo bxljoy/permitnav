@@ -39,6 +39,12 @@ class Misconfigured(RuntimeError):
     """A setting that is missing or wrong, said in fixed wording: the service will not start."""
 
 
+@plain
+class Public(RuntimeError):
+    """A failure whose message holds only public facts: a public source's URL, an HTTP
+    status, a document's number (the nightly refresh's fetchers)."""
+
+
 def place(error: BaseException) -> str:
     """Where an exception was raised, as file and line numbers only: the frames in this
     package (the path through our own code), then the innermost frame when it is a

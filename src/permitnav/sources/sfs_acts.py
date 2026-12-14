@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from permitnav.textless import Public
 
 SFS_SITE = "https://svenskforfattningssamling.se/doc/{year}{number}.html"
 PRINTED = "https://rkrattsdb.gov.se/SFSdoc/{yy}/{yy}{number:04d}.PDF"
@@ -38,7 +39,7 @@ def fetch_act(http: Http, raw_dir: Path, sfs: str, now: datetime | None = None) 
         url = PRINTED.format(yy=f"{year % 100:02d}", number=number)
     response = http.get(url)
     if response.status != 200 or not response.content.startswith(b"%PDF"):
-        raise RuntimeError(f"SFS {sfs}: {url}: HTTP {response.status}, not a PDF")
+        raise Public(f"SFS {sfs}: {url}: HTTP {response.status}, not a PDF")
     return save_raw(act_folder(raw_dir, sfs), "sfs-act", url, response.content, 200, "pdf", now)
 
 

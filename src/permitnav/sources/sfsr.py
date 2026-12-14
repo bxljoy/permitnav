@@ -9,6 +9,7 @@ from pathlib import Path
 
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from permitnav.textless import Public
 
 REGISTER = "https://rkrattsbaser.gov.se/sfsr?bet={sfs}"
 FEED = "https://svenskforfattningssamling.se/regulations/rss.xml/rss.xml"
@@ -18,14 +19,14 @@ def fetch_register(http: Http, raw_dir: Path, sfs: str, now: datetime | None = N
     url = REGISTER.format(sfs=sfs)
     response = http.get(url)
     if response.status != 200 or b"result-inner-sub-box" not in response.content:
-        raise RuntimeError(f"{url}: HTTP {response.status}, not a register page")
+        raise Public(f"{url}: HTTP {response.status}, not a register page")
     return save_raw(_register_folder(raw_dir, sfs), "sfsr", url, response.content, 200, "html", now)
 
 
 def fetch_feed(http: Http, raw_dir: Path, now: datetime | None = None) -> RawFetch:
     response = http.get(FEED)
     if response.status != 200 or b"<rss" not in response.content[:500]:
-        raise RuntimeError(f"{FEED}: HTTP {response.status}, not an RSS feed")
+        raise Public(f"{FEED}: HTTP {response.status}, not an RSS feed")
     return save_raw(raw_dir / "sfs-feed", "sfs-feed", FEED, response.content, 200, "xml", now)
 
 

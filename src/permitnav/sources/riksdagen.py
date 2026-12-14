@@ -13,6 +13,7 @@ from pathlib import Path
 
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from permitnav.textless import Public
 
 __all__ = ["RawFetch", "fetch_statute", "latest_fetch", "statute_url"]
 
@@ -36,7 +37,7 @@ def fetch_statute(http: Http, sfs: str, raw_dir: Path, now: datetime | None = No
     url = statute_url(sfs)
     response = http.get(url)
     if response.status != 200 or not response.content.strip():
-        raise RuntimeError(f"{url}: HTTP {response.status}, {len(response.content)} bytes")
+        raise Public(f"{url}: HTTP {response.status}, {len(response.content)} bytes")
     folder = raw_dir / "riksdagen" / f"sfs-{sfs.replace(':', '-')}"
     return save_raw(folder, "riksdagen", url, response.content, response.status, "txt", now)
 

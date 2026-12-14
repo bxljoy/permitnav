@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from permitnav.textless import Public
 
 SITE = "https://www.migrationsverket.se"
 SITEMAP_INDEX = f"{SITE}/sitemapindex.xml"
@@ -109,7 +110,7 @@ def load_robots(http: Http) -> Robots:
         return Robots(response.content.decode("utf-8", errors="replace"))
     if 400 <= response.status < 500:
         return Robots("")
-    raise RuntimeError(f"{ROBOTS}: HTTP {response.status}; not crawling without its rules")
+    raise Public(f"{ROBOTS}: HTTP {response.status}; not crawling without its rules")
 
 
 class FetchError(RuntimeError):
@@ -133,12 +134,12 @@ def discover(http: Http) -> list[str]:
     """In-scope Swedish page URLs from the sitemap(s), sorted."""
     index = http.get(SITEMAP_INDEX)
     if index.status != 200:
-        raise RuntimeError(f"{SITEMAP_INDEX}: HTTP {index.status}")
+        raise Public(f"{SITEMAP_INDEX}: HTTP {index.status}")
     urls: set[str] = set()
     for sitemap in _locs(index.content.decode("utf-8")):
         response = http.get(sitemap)
         if response.status != 200:
-            raise RuntimeError(f"{sitemap}: HTTP {response.status}")
+            raise Public(f"{sitemap}: HTTP {response.status}")
         body = response.content
         if sitemap.endswith(".gz") or body[:2] == b"\x1f\x8b":
             body = gzip.decompress(body)

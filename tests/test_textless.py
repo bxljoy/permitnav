@@ -138,3 +138,15 @@ def test_fixed_wording_is_kept_for_plain_types_only(caplog) -> None:
     # anything not marked keeps only its kind, whatever its text
     said = textless.traceback_said(_traceback_of(RuntimeError(SECRET)))
     assert said.startswith("RuntimeError at ") and SECRET not in said
+
+
+def test_a_wrong_setting_anywhere_keeps_its_wording(caplog, monkeypatch) -> None:
+    from permitnav import quota
+
+    textless.install()
+    monkeypatch.setenv("USER_DAILY_QUESTIONS", "abc")
+    try:
+        quota.daily_from_environment()
+    except RuntimeError as error:  # Misconfigured is a RuntimeError: callers are unchanged
+        sys.excepthook(type(error), error, error.__traceback__)
+    assert "Misconfigured: USER_DAILY_QUESTIONS must be a whole number" in caplog.text
