@@ -3402,6 +3402,10 @@ refresh conflicts on public legal text.
   - Exceptions whose message is fixed wording (`@textless.plain`: `Misconfigured` for settings,
     the ledger's, the spend cap's, sign-in's and account deletion's reasons) keep that wording,
     because the operator needs it; every other kind keeps only its type.
+    Setting checks raise `Misconfigured` (a RuntimeError and a ValueError), the refresh's
+    fetchers `Public`. A traceback's header keeps its wording only for these, by full name.
+  - The factory never raises in the caller: if a record can't be made textless, it says so.
+  - Not covered either: an exception more than two containers deep, or in a namedtuple or deque.
   - Uncaught errors in the main thread or another thread, and "unraisable" ones, are routed into
     logging (`sys.excepthook`, `threading.excepthook`, `sys.unraisablehook`), so they pass
     through it too.

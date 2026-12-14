@@ -60,6 +60,7 @@ from permitnav.evals.judge import CalibrationItem, Judge, Verdict, asked_about
 from permitnav.llm.port import LLM
 from permitnav.retrieval.translate import language_of
 from permitnav.scores import Scores
+from permitnav.textless import Misconfigured
 
 log = logging.getLogger("permitnav.online")
 
@@ -120,7 +121,7 @@ def judge_share() -> float:
     except ValueError:
         share = -1.0
     if not 0 <= share <= 1:
-        raise ValueError(f"LIVE_JUDGE_SHARE must be a number from 0 to 1: {value!r}")
+        raise Misconfigured(f"LIVE_JUDGE_SHARE must be a number from 0 to 1: {value!r}")
     return share
 
 
@@ -134,7 +135,7 @@ def judge_settings() -> tuple[str, str | None] | None:
         raise ValueError("LIVE_JUDGE_SHARE is set but JUDGE_MODEL is not; see .env.example")
     effort = os.environ.get("JUDGE_REASONING_EFFORT", "").strip() or None
     if effort and effort not in ("low", "medium", "high"):
-        raise ValueError(f"JUDGE_REASONING_EFFORT must be low, medium or high, not {effort!r}")
+        raise Misconfigured(f"JUDGE_REASONING_EFFORT must be low, medium or high, not {effort!r}")
     return model, effort
 
 

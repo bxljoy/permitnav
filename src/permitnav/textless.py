@@ -30,13 +30,14 @@ def plain[E: type[BaseException]](kind: E) -> E:
     what an operator needs (account deletion's "unconfirmed", the spend cap, a setting
     that is wrong)."""
     kind.plain = True  # type: ignore[attr-defined]
-    _PLAIN.add(kind.__name__)
+    _PLAIN.add(f"{kind.__module__}.{kind.__qualname__}")
     return kind
 
 
 @plain
-class Misconfigured(RuntimeError):
-    """A setting that is missing or wrong, said in fixed wording: the service will not start."""
+class Misconfigured(RuntimeError, ValueError):
+    """A setting that is missing or wrong, said in fixed wording: the service will not start.
+    Both a RuntimeError and a ValueError, so that callers catching either are unchanged."""
 
 
 @plain
@@ -76,8 +77,10 @@ def said(error: BaseException) -> str:
     while cause is not None and len(chain) < 4:
         chain.append(type(cause).__name__)
         cause = cause.__cause__ or cause.__context__
-    first = (str(error).splitlines() or [""])[0]
-    wording = f": {first}" if getattr(error, "plain", False) and first else ""
+    wording = ""
+    if getattr(error, "plain", False):  # str() only for our own types: another's may raise
+        first = (str(error).splitlines() or [""])[0]
+        wording = f": {first}" if first else ""
     causes = "".join(f" from {c}" for c in chain)
     return f"{type(error).__name__}{wording}{causes} at {place(error)}"
 
@@ -102,9 +105,10 @@ def traceback_said(text: str) -> str:
             continue
         header = line
         break
-    found = _HEADER.match(header)
+    found = _HEADER.match(header) if frames else None  # no frame before it: not a header
     kind = found.group(1).split(".")[-1] if found else "unknown"
-    wording = f": {found.group(2)}" if found and kind in _PLAIN and found.group(2) else ""
+    ours = found is not None and found.group(1) in _PLAIN  # the full name, as Python prints it
+    wording = f": {found.group(2)}" if ours and found and found.group(2) else ""
     return f"{kind}{wording} at {' > '.join(frames[-6:]) or 'unknown'}"
 
 
@@ -137,14 +141,23 @@ def install() -> None:
     be formatted fails where it always did, in the handler, not in the caller.
 
     Not covered: a library that builds a message from an exception itself (an f-string)
-    before logging it. The notice says so ("a third-party component could, rarely, still
-    write part of one")."""
+    before logging it, and an exception nested more than two containers deep or inside a
+    container of another kind (a namedtuple, a deque). The notice says so ("a third-party
+    component could, rarely, still write part of one")."""
     previous = logging.getLogRecordFactory()
     if getattr(previous, "textless", False):
         return
 
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = previous(*args, **kwargs)
+        try:
+            return _textless(record)
+        except Exception:  # noqa: BLE001  logging must never raise in the caller
+            record.msg, record.args = "a log line could not be made textless", None
+            record.exc_info, record.exc_text = None, None
+            return record
+
+    def _textless(record: logging.LogRecord) -> logging.LogRecord:
         error = record.exc_info[1] if record.exc_info else None
         text = record.msg if isinstance(record.msg, str) else ""
         if error is not None:

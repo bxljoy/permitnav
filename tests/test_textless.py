@@ -150,3 +150,44 @@ def test_a_wrong_setting_anywhere_keeps_its_wording(caplog, monkeypatch) -> None
     except RuntimeError as error:  # Misconfigured is a RuntimeError: callers are unchanged
         sys.excepthook(type(error), error, error.__traceback__)
     assert "Misconfigured: USER_DAILY_QUESTIONS must be a whole number" in caplog.text
+
+
+def test_a_type_of_another_module_with_a_plain_name_keeps_no_wording() -> None:
+    text = _traceback_of(ValueError("x")).replace(
+        "ValueError: x", f"somelib.errors.Public: {SECRET}"
+    )
+    said = textless.traceback_said(text)
+    assert said.startswith("Public at ") and SECRET not in said
+
+
+def test_text_that_only_mentions_a_traceback_gives_no_type() -> None:
+    said = textless.traceback_said("see Traceback (most recent call last) below\nAnna: refused")
+    assert said == "unknown at unknown"
+
+
+def test_an_exception_whose_str_raises_never_breaks_the_logging_call(caplog) -> None:
+    class Broken(Exception):
+        def __str__(self) -> str:
+            raise AttributeError("no")
+
+    textless.install()
+    textless.plain(Broken)
+    try:
+        raise Broken()
+    except Broken as error:
+        logging.getLogger("x").error("failed", exc_info=error)  # must not raise
+    assert caplog.records[-1].getMessage() == "a log line could not be made textless"
+
+
+def test_a_setting_check_that_raised_valueerror_still_does_and_keeps_its_wording(
+    caplog, monkeypatch
+) -> None:
+    from permitnav import spend
+
+    textless.install()
+    monkeypatch.setenv("DAILY_SPEND_CAP_USD", "abc")
+    try:
+        spend.cap_usd()
+    except ValueError as error:
+        sys.excepthook(type(error), error, error.__traceback__)
+    assert "Misconfigured: DAILY_SPEND_CAP_USD must be a positive number" in caplog.text

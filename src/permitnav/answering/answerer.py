@@ -38,6 +38,7 @@ from permitnav.parsing.references import named_units
 from permitnav.prompting import load_prompt
 from permitnav.retrieval.retriever import Hit, Retriever
 from permitnav.retrieval.translate import clear_language, language_evidence, language_of
+from permitnav.textless import Misconfigured
 
 if TYPE_CHECKING:
     from permitnav.agent.intake import Intake, IntakeRewriter
@@ -227,7 +228,9 @@ def answer_reasoning_effort() -> str | None:
     if not value:
         return None
     if value not in REASONING_EFFORTS:
-        raise ValueError(f"ANSWER_REASONING_EFFORT must be one of {REASONING_EFFORTS}: {value!r}")
+        raise Misconfigured(
+            f"ANSWER_REASONING_EFFORT must be one of {REASONING_EFFORTS}: {value!r}"
+        )
     return value
 
 
@@ -240,7 +243,7 @@ def answer_structured() -> bool:
         return False
     if value in ("1", "true"):
         return True
-    raise ValueError(f"ANSWER_STRUCTURED must be 1, true, 0 or false: {value!r}")
+    raise Misconfigured(f"ANSWER_STRUCTURED must be 1, true, 0 or false: {value!r}")
 
 
 def answer_ruling_notes() -> bool:
@@ -253,7 +256,7 @@ def answer_ruling_notes() -> bool:
         return False
     if value in ("1", "true"):
         return True
-    raise ValueError(f"ANSWER_RULING_NOTES must be 1, true, 0 or false: {value!r}")
+    raise Misconfigured(f"ANSWER_RULING_NOTES must be 1, true, 0 or false: {value!r}")
 
 
 @dataclass(frozen=True)

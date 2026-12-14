@@ -30,7 +30,10 @@ from typing import Any
 
 import certifi
 
-from permitnav.textless import plain  # its message is fixed wording: kept in logs
+from permitnav.textless import (
+    Misconfigured,
+    plain,  # its message is fixed wording: kept in logs
+)
 
 TOOLKIT = "https://identitytoolkit.googleapis.com/v1"
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -363,7 +366,7 @@ def site_origin(public_url: str) -> str:
     parts = urllib.parse.urlsplit(public_url.strip())
     bare = not (parts.path.strip("/") or parts.query or parts.fragment or parts.username)
     if parts.scheme != "https" or not parts.hostname or not bare or parts.port == 443:
-        raise ValueError(
+        raise Misconfigured(
             "AUTH_PUBLIC_URL must be the site's https address alone, like https://example.org"
         )
     port = f":{parts.port}" if parts.port else ""

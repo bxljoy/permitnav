@@ -129,7 +129,9 @@ class Auth:
 
     def __post_init__(self) -> None:
         if len(self.secret) < sealed.MIN_SECRET_CHARS:
-            raise ValueError(f"AUTH_SECRET must be at least {sealed.MIN_SECRET_CHARS} characters")
+            raise Misconfigured(
+                f"AUTH_SECRET must be at least {sealed.MIN_SECRET_CHARS} characters"
+            )
 
     @property
     def origin(self) -> str:
