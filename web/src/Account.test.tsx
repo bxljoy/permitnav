@@ -38,7 +38,10 @@ describe("the account page", () => {
       "Nightly backups made before now: about 40 days",
       "under a key that does not name you: 35 days",
       "The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days",
-      "for a time that is Google's to decide",
+      "keeps the internet addresses of sign-ins for a few weeks",
+      "removed from Google's live and backup systems within 180 days. These are Google's statements; we cannot check them.",
+      "Our application's log (the path and result of each request, and errors; no internet address): it is replaced only when a new version of the service is installed, so there is no fixed period. An unexpected error is logged with its technical message, which can rarely repeat part of what you typed or were answered.",
+      "If you sign in with Google, your own Google Account may also keep a record of signing in to this site, under Google's own terms, which we do not control.",
       "the record of that reading (which conversation, when and why): one year",
       "Not removed",
       "Answers you saved for review: they are stored without your account. Withdraw them first",
@@ -66,6 +69,7 @@ describe("the account page", () => {
     expect(html).toContain("Delete all conversations");
     const off = text(page({ email: "anna@example.org", conversations: false, open: false }));
     expect(off).not.toContain("Delete all conversations");
+    expect(off).not.toContain("Google's to decide"); // the notice's figures, the same on both pages
     expect(off).toContain("It removes the account itself, and it cannot be undone.");
     expect(off).not.toContain("Every conversation in it");
     expect(off).not.toContain("not only what is in it");

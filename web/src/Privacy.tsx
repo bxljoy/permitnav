@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean; mcp?: boolean };
 
-export const UPDATED = "13 December 2026";
+export const UPDATED = "14 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -362,6 +362,14 @@ export function Privacy({ told }: { told: Told }) {
           answered. The addresses of sign-in links are left out of these logs. A new log file is started every night
           and each is removed within 30 days.
         </p>
+        <p>
+          Behind it, our application keeps its own log on the same server: the path and result of each request, and
+          errors. It holds no internet address (only that of our own web server). Errors we expect are logged only by
+          their kind and where in the code they happened. An unexpected error is logged with its technical message,
+          which is not meant to hold what you typed or were answered but, rarely, can repeat part of it. The log is
+          replaced, and the old one removed, each time a new version of the service is installed, so there is no
+          fixed period.
+        </p>
 
         <h2>Deleting: what goes at once, and what does not</h2>
         <p>
@@ -407,7 +415,12 @@ export function Privacy({ told }: { told: Told }) {
             each request, never what you typed.
           </li>
           <li>
-            <strong>Google's own records of sign-ins:</strong> for a time that is Google's to decide.
+            <strong>Google's own records of sign-ins:</strong> Google states, for Firebase Authentication,
+            which runs on Identity Platform, the service we use, that it keeps the internet addresses of
+            sign-ins for a few weeks, and that once an account is deleted it is removed from Google's live and backup
+            systems within 180 days. These are Google's statements; we cannot check them. If you sign in with Google,
+            your own Google Account may also keep a record of signing in to this site, under Google's own terms, which
+            we do not control.
           </li>
           <li>
             <strong>The technical records at Langfuse:</strong>{" "}
@@ -469,6 +482,11 @@ export function Privacy({ told }: { told: Told }) {
 
         <h3>Not removed</h3>
         <ul>
+          <li>
+            <strong>Our application's log:</strong> deleting does not reach it. It is replaced, and the old one
+            removed, only when a new version of the service is installed, so there is no fixed period. It holds the
+            path and result of each request and errors, with no internet address; see "Server logs".
+          </li>
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
             address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.
