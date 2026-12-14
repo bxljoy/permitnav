@@ -413,10 +413,6 @@ export function Privacy({ told }: { told: Told }) {
             each request, never what you typed.
           </li>
           <li>
-            <strong>Our application's log:</strong> until the next version of the service is installed, which
-            replaces it; there is no fixed period. It holds no internet address and never what you typed.
-          </li>
-          <li>
             <strong>Google's own records of sign-ins:</strong> Google states, for Firebase Authentication,
             which runs on Identity Platform, the service we use, that it keeps the internet addresses of
             sign-ins for a few weeks, and that once an account is deleted it is removed from Google's live and backup
@@ -482,6 +478,11 @@ export function Privacy({ told }: { told: Told }) {
 
         <h3>Not removed</h3>
         <ul>
+          <li>
+            <strong>Our application's log:</strong> deleting does not reach it. It is replaced, and the old one
+            removed, only when a new version of the service is installed, so there is no fixed period. It holds the
+            path and result of each request, never an internet address or what you typed.
+          </li>
           <li>
             <strong>A note that something was deleted:</strong> an identifier and the time, with no content and no
             address{replayed ? ", in the database and on the list described above (where it is kept some weeks longer than any backup that could still hold what was deleted)" : ""}.

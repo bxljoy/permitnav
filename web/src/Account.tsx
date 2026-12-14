@@ -162,7 +162,12 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>Nightly backups made before now: about 40 days.</li>
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
-        <li>Google's own records of sign-ins: for a time that is Google's to decide.</li>
+        <li>
+          Google's own records of sign-ins: Google states, for Firebase Authentication, which runs on Identity
+          Platform, the service we use, that it keeps the internet addresses of sign-ins for a few weeks, and that
+          once an account is deleted it is removed from Google's live and backup systems within 180 days.
+          These are Google's statements; we cannot check them.
+        </li>
         <li>
           Technical records of each question at Langfuse (timings, cost, which passages were found; no text, and
           nothing in them says whose they were):{" "}
@@ -174,6 +179,10 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
       </ul>
       <h3>Not removed</h3>
       <ul>
+        <li>
+          Our application's log (the path and result of each request, never an internet address or what you typed):
+          it is replaced only when a new version of the service is installed, so there is no fixed period.
+        </li>
         <li>Answers you saved for review: they are stored without your account. Withdraw them first, from the answer, if you want them gone.</li>
         <li>A note that an account was deleted (an identifier and the time), and the public legal text answers were built from.</li>
       </ul>

@@ -341,7 +341,7 @@ describe("the privacy notice", () => {
     expect(words).toContain("These are Google's statements; we cannot check them.");
     expect(words).not.toContain("Google's to decide");
     // The application's own log (docker json-file on the VM): kept until the next deploy, not 30 days
-    expect(words).toContain("Our application's log: until the next version of the service is installed");
+    expect(words).toContain("Our application's log: deleting does not reach it. It is replaced, and the old one removed, only when a new version of the service is installed, so there is no fixed period.");
     expect(words).toContain("It holds no internet address (only that of our own web server)");
     expect(words).not.toContain("Our application's log: at most 30 days");
     expect(words).toContain("Everything in our database about you can be downloaded as one file, under Account");
