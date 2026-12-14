@@ -3336,3 +3336,33 @@ about citizenship or have a section on it (searched in Lifos by title and by the
 citizenship question, in English and in Swedish, finds section 6 at rank 8: the position
 papers' one slot, inside the eight sources an answer gets. Production fetches and ingests it at
 the first nightly refresh after the deploy.
+
+### Dual citizenship without the word (2026-12-14)
+
+**Problem.** Asked without the term, as "Måste jag avsäga mig mitt nuvarande medborgarskap om
+jag blir svensk medborgare?" or "Can I keep my old citizenship if I become Swedish?", the
+question missed Migrationsverket's dual-citizenship section (rank 5 to 24, the answer gets 8):
+in meaning and in words it is close to the pages and sections on keeping or giving up
+*Swedish* citizenship (14 §, 15 §, the release pages), and those filled the places. With the
+production model both questions were answered "the sources do not say", one after a second
+search. The section's own text is not the cause: without its part on risks it scored 0.01
+higher at most. Asked by name ("dubbelt medborgarskap", "dual citizenship") it ranks first.
+
+**Decision.** A search term the question implies (retrieval/terms.py): when a question names its
+own current, old or previous citizenship ("mitt nuvarande medborgarskap", "my old
+citizenship", not "the current citizenship requirements" or one's former Swedish one) or its
+home country's, and Sweden or becoming Swedish, and does not already say dual or multiple, the first search adds "(dubbelt medborgarskap)" to a Swedish
+question and "(dual citizenship)" to an English one. Only the search sees it: the question the
+answer model reads, the trace and a tool's own search (`search_types`, a query the model wrote)
+are unchanged.
+
+**Measured** on `eval-corpus-2026-12-13`, citizenship slice with two new guard pairs
+(cit-dual-keep-1115, cit-dual-home-1116; 32 items): R@5 0.73 → 0.89, MRR 0.53 → 0.66. The term
+is added to the six dual-citizenship questions only, none of the other golden sets' questions,
+so every other item ranks as before. Every dual-citizenship item now has the section in its
+first three and is a must-find in CI.
+
+**Considered.** A general fix, likely questions generated for every page section and searched
+beside the text, would cover other gaps of this kind, at the cost of a model call per section
+and a new ranking to measure; not built until a second gap shows the pattern. A hand-written
+term is the first of its kind here: add another only with a golden item that misses without it.
