@@ -40,6 +40,7 @@ from permitnav import site
 from permitnav.auth import sealed
 from permitnav.auth.identity import NOT_ADMITTED, UNREACHABLE, IdentityError, IdentityPlatform
 from permitnav.auth.sessions import Accounts, NotAllowed, User
+from permitnav.textless import Misconfigured
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +129,9 @@ class Auth:
 
     def __post_init__(self) -> None:
         if len(self.secret) < sealed.MIN_SECRET_CHARS:
-            raise ValueError(f"AUTH_SECRET must be at least {sealed.MIN_SECRET_CHARS} characters")
+            raise Misconfigured(
+                f"AUTH_SECRET must be at least {sealed.MIN_SECRET_CHARS} characters"
+            )
 
     @property
     def origin(self) -> str:
@@ -157,7 +160,7 @@ def enabled() -> bool:
         return False
     if value in ("1", "true"):
         return True
-    raise RuntimeError(f"AUTH_ENABLED must be 1, true, 0 or false: {value!r}")
+    raise Misconfigured(f"AUTH_ENABLED must be 1, true, 0 or false: {value!r}")
 
 
 def from_environment() -> Auth | None:
@@ -169,7 +172,7 @@ def from_environment() -> Auth | None:
     def need(name: str) -> str:
         value = os.environ.get(name, "").strip()
         if not value:
-            raise RuntimeError(f"AUTH_ENABLED is set and {name} is not")
+            raise Misconfigured(f"AUTH_ENABLED is set and {name} is not")
         return value
 
     identity = IdentityPlatform(

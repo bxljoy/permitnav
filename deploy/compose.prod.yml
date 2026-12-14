@@ -3,11 +3,39 @@
 # The API image is the one CI built, named by digest in .env (PERMITNAV_IMAGE, set by
 # deploy/update.sh); only a brand-new VM builds it from the checkout (infra/startup.sh).
 # Only Caddy is reachable from outside (80/443, HTTPS); the API and Postgres are not.
+#
+# Container logs are bounded (docs/DESIGN.md, "Bounded container logs"). Docker's
+# json-file log keeps everything a container ever wrote until the container is recreated,
+# which for Postgres is never; here each is cut into files of a fixed size and the oldest is
+# removed. Docker cannot remove by age, so the API's size is chosen from its measured volume
+# (14 Dec 2026): it writes ~620 KB a day even when idle (its health checks), so 20 MB is at
+# most about a month, less when busy. Postgres logs nothing from requests (below), so its
+# small cap only keeps its own start, stop and checkpoint lines from growing.
+x-api-log: &api-log
+  driver: json-file
+  options: { max-size: "5m", max-file: "4" }   # 20 MB: ~32 days at the idle rate, less when busy
+x-db-log: &db-log
+  driver: json-file
+  options: { max-size: "512k", max-file: "2" } # 1 MB of start, stop and checkpoint lines
+x-caddy-log: &caddy-log
+  driver: json-file
+  options: { max-size: "1m", max-file: "2" }   # startup lines only: access logs go to files
+
 services:
   db:
     ports: !reset []          # no host port: only the API reaches Postgres
     environment:              # not the development password from the public repo
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /opt/permitnav/.env}
+    # No client error is logged: an ERROR's message, DETAIL and statement can quote a row,
+    # a key or an input value (most of our statements carry their values inline). The API
+    # logs each database error by its type and place (permitnav.textless), which is what a
+    # fault needs to be found. Postgres keeps logging its own start, stop, checkpoints and
+    # anything FATAL, tersely: no DETAIL, which for a crashed backend is the statement it
+    # was running ("Failed process was running: …"), and no STATEMENT line for a FATAL that
+    # ends a running query (a stop, a terminated backend).
+    command: ["postgres", "-c", "log_min_messages=log", "-c", "log_error_verbosity=terse",
+              "-c", "log_min_error_statement=panic"]
+    logging: *db-log
     restart: unless-stopped
 
   api:
@@ -23,6 +51,7 @@ services:
     # On a stop the API writes its last counts, scores and traces (a few seconds each,
     # bounded): more than Docker's default 10 seconds.
     stop_grace_period: 30s
+    logging: *api-log
     restart: unless-stopped
 
   caddy:
@@ -39,6 +68,7 @@ services:
       - caddy_logs:/var/log/caddy   # access logs: 30 days (deploy/Caddyfile)
     depends_on:
       - api
+    logging: *caddy-log
     restart: unless-stopped
 
 volumes:

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from permitnav.textless import Public
 
 API = "https://rattspraxis.etjanst.domstol.se/api/v1/publiceringar"
 PAGE_SIZE = 100
@@ -38,17 +39,17 @@ def fetch_rulings(
         url = f"{list_url(court)}&page={page}&pagesize={PAGE_SIZE}"
         response = http.get(url)
         if response.status != 200:
-            raise RuntimeError(f"{url}: HTTP {response.status}")
+            raise Public(f"{url}: HTTP {response.status}")
         batch = json.loads(response.content.decode("utf-8"))
         if not isinstance(batch, list):
-            raise RuntimeError(f"{url}: expected a JSON array")
+            raise Public(f"{url}: expected a JSON array")
         records += batch
         if len(batch) < PAGE_SIZE:
             break
     else:
-        raise RuntimeError(f"{list_url(court)}: more than {MAX_PAGES} pages; check the API")
+        raise Public(f"{list_url(court)}: more than {MAX_PAGES} pages; check the API")
     if not records:
-        raise RuntimeError(f"{list_url(court)}: no publications")
+        raise Public(f"{list_url(court)}: no publications")
     content = json.dumps(records, ensure_ascii=False).encode("utf-8")
     return save_raw(_folder(raw_dir, court), "domstol", list_url(court), content, 200, "txt", now)
 

@@ -13,13 +13,15 @@ from typing import LiteralString, cast
 
 import psycopg
 
+from permitnav.textless import Misconfigured
+
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 
 
 def database_url() -> str:
     url = os.environ.get("DATABASE_URL")
     if not url:
-        raise RuntimeError("DATABASE_URL is not set; copy .env.example to .env and load it.")
+        raise Misconfigured("DATABASE_URL is not set; copy .env.example to .env and load it.")
     return url
 
 

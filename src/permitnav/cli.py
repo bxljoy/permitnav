@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import psycopg
 
-from permitnav import db
+from permitnav import db, textless
 from permitnav.answering.answerer import AnswerConfig
 from permitnav.corpus.chunking import STRATEGIES
 from permitnav.retrieval.retriever import MODES, RetrievalConfig
@@ -3078,6 +3078,7 @@ def traces(args: argparse.Namespace) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    textless.install()  # a failure says its kind and place, never its text (textless.py)
     parser = argparse.ArgumentParser(prog="permitnav")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("migrate", help="apply database migrations").set_defaults(run=cmd_migrate)

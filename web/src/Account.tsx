@@ -163,6 +163,11 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
         <li>How many questions you asked each day, under a key that does not name you: 35 days. It is kept so that a new account does not start a new daily limit.</li>
         <li>The web server's log (the internet address, path and time of each request, never what you typed): at most 30 days.</li>
         <li>
+          Our application's log (the path and result of each request, and errors by their kind, their messages
+          removed; no internet address): at most about a month, less when the service is busier, removed oldest
+          first.
+        </li>
+        <li>
           Google's own records of sign-ins: Google states, for Firebase Authentication, which runs on Identity
           Platform, the service we use, that it keeps the internet addresses of sign-ins for a few weeks, and that
           once an account is deleted it is removed from Google's live and backup systems within 180 days.
@@ -180,12 +185,6 @@ function DeleteAccount({ email, conversations, open, doing, onDeleted, onPerhaps
       </ul>
       <h3>Not removed</h3>
       <ul>
-        <li>
-          Our application's log (the path and result of each request, and errors; no internet address):
-          it is replaced only when a new version of the service is installed, so there is no fixed period. An
-          unexpected error is logged with its technical message, which can rarely repeat part of what you typed or
-          were answered.
-        </li>
         <li>Answers you saved for review: they are stored without your account. Withdraw them first, from the answer, if you want them gone.</li>
         <li>A note that an account was deleted (an identifier and the time), and the public legal text answers were built from.</li>
       </ul>

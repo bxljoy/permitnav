@@ -46,6 +46,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
 from permitnav.llm.port import LLM, Completion, CompletionRequest
+from permitnav.textless import Misconfigured
 
 TRACER = trace.get_tracer("permitnav")
 LANGFUSE_EU = "https://cloud.langfuse.com"
@@ -226,7 +227,7 @@ def _exporters() -> list[Any]:
         if os.environ.get("PERMITNAV_ENV", "").strip() != "development":
             # A file of traces on a server is one more place to keep, back up and delete.
             # Said, not assumed: a server that sets no PERMITNAV_ENV is not a laptop.
-            raise RuntimeError(
+            raise Misconfigured(
                 "PERMITNAV_TRACE_FILE is for development only: set PERMITNAV_ENV=development"
                 " with it, or unset it"
             )

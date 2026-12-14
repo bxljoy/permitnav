@@ -30,6 +30,11 @@ from typing import Any
 
 import certifi
 
+from permitnav.textless import (
+    Misconfigured,
+    plain,  # its message is fixed wording: kept in logs
+)
+
 TOOLKIT = "https://identitytoolkit.googleapis.com/v1"
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"  # noqa: S105  (an address, not a secret)
@@ -57,6 +62,7 @@ UNCONFIRMED = "the identity provider did not say whether it removed the account"
 METADATA_TOKEN = "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"  # noqa: S105
 
 
+@plain
 class IdentityError(Exception):
     """A sign-in that did not happen. `reason` is one of the fixed wordings above."""
 
@@ -360,7 +366,7 @@ def site_origin(public_url: str) -> str:
     parts = urllib.parse.urlsplit(public_url.strip())
     bare = not (parts.path.strip("/") or parts.query or parts.fragment or parts.username)
     if parts.scheme != "https" or not parts.hostname or not bare or parts.port == 443:
-        raise ValueError(
+        raise Misconfigured(
             "AUTH_PUBLIC_URL must be the site's https address alone, like https://example.org"
         )
     port = f":{parts.port}" if parts.port else ""

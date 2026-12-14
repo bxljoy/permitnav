@@ -50,6 +50,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 
 from permitnav import db
+from permitnav.textless import Misconfigured
 
 if TYPE_CHECKING:
     # Only where a limit is made (below): reading the counts, as `permitnav stats` does,
@@ -93,7 +94,7 @@ def daily_from_environment() -> int | None:
     except ValueError:
         number = -1
     if number < 0:
-        raise RuntimeError(
+        raise Misconfigured(
             f"USER_DAILY_QUESTIONS must be a whole number, 0 for no limit: {value!r}"
         )
     return number or None
@@ -456,7 +457,7 @@ def _whole(name: str, default: int | None) -> int | None:
     except ValueError:
         number = -1
     if number < 0:
-        raise RuntimeError(f"{name} must be a whole number: {value!r}")
+        raise Misconfigured(f"{name} must be a whole number: {value!r}")
     return number
 
 
@@ -470,7 +471,7 @@ def guests_from_environment(secret: str) -> Guests | None:
         return None
     total = _whole("GUEST_DAILY_TOTAL", GUEST_DAILY_TOTAL)
     if not total:
-        raise RuntimeError("GUEST_DAILY_TOTAL must be at least 1 beside GUEST_DAILY_QUESTIONS")
+        raise Misconfigured("GUEST_DAILY_TOTAL must be at least 1 beside GUEST_DAILY_QUESTIONS")
     return Guests(secret, daily, total)
 
 

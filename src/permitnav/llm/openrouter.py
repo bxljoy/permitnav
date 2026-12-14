@@ -18,6 +18,13 @@ from collections.abc import Callable
 import certifi
 
 from permitnav.llm.port import Completion, CompletionRequest, LLMError, LLMNotRouted
+from permitnav.textless import Misconfigured, plain
+
+
+@plain
+class KeyMissing(LLMError):
+    """The provider's key is not set: fixed wording, kept in logs."""
+
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 RETRY_STATUSES = {408, 409, 429, 500, 502, 503, 504}
@@ -43,7 +50,7 @@ def data_policy_name(data_policy: str | None = None) -> str:
     policy = os.environ.get("OPENROUTER_DATA_POLICY", "") if data_policy is None else data_policy
     policy = policy.strip().lower()
     if policy not in DATA_POLICIES:
-        raise ValueError(f"OPENROUTER_DATA_POLICY must be empty or zdr: {policy!r}")
+        raise Misconfigured(f"OPENROUTER_DATA_POLICY must be empty or zdr: {policy!r}")
     return policy
 
 
@@ -58,7 +65,7 @@ class OpenRouterLLM:
         data_policy: str | None = None,
     ) -> None:
         if not api_key:
-            raise LLMError("OPENROUTER_API_KEY is not set")
+            raise KeyMissing("OPENROUTER_API_KEY is not set")
         self.data_policy = data_policy_name(data_policy)  # "" or "zdr": traced with each call
         self._provider = provider_preferences(self.data_policy)
         self._key = api_key

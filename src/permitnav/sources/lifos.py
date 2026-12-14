@@ -25,6 +25,7 @@ from pathlib import Path
 from permitnav.parsing.lifos import DOCUMENT_URL, RS, VERSION, _normal_version
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from permitnav.textless import Public
 
 FEED = (
     "https://lifos.migrationsverket.se/2.339945412c72922c2280000/12.39a9cd9514a346077211abc"
@@ -81,18 +82,18 @@ def fetch_paper(
         url = DOCUMENT_URL.format(id=document_id)
         response = http.get(url)
         if response.status != 200 or b"documentAttachmentId" not in response.content:
-            raise RuntimeError(f"{url}: HTTP {response.status}, not a Lifos document page")
+            raise Public(f"{url}: HTTP {response.status}, not a Lifos document page")
         page = save_raw(folder / "page", "lifos", url, response.content, 200, "html", now)
     pdf = latest_raw(folder / "pdf")
     if pdf is None:
         main = page.content.split(b"Huvuddokument", 1)  # the main document, not an appendix
         attachment = re.search(rb"documentAttachmentId=(\d+)", main[-1])
         if attachment is None:
-            raise RuntimeError(f"{page.url}: no main document (PDF) linked")
+            raise Public(f"{page.url}: no main document (PDF) linked")
         url = ATTACHMENT.format(id=attachment.group(1).decode())
         response = http.get(url)
         if response.status != 200 or not response.content.startswith(b"%PDF"):
-            raise RuntimeError(f"{url}: HTTP {response.status}, not a PDF")
+            raise Public(f"{url}: HTTP {response.status}, not a PDF")
         pdf = save_raw(folder / "pdf", "lifos", url, response.content, 200, "pdf", now)
     return page, pdf
 
@@ -109,7 +110,7 @@ def fetch_feed(http: Http) -> list[FeedItem]:
     """The legal department's latest announcements (about a month's worth)."""
     response = http.get(FEED)
     if response.status != 200 or b"<rss" not in response.content[:500]:
-        raise RuntimeError(f"Lifos feed: HTTP {response.status}, not an RSS feed")
+        raise Public(f"Lifos feed: HTTP {response.status}, not an RSS feed")
     items = []
     feed = response.content.decode("utf-8", errors="replace")
     for item in re.findall(r"<item>(.*?)</item>", feed, re.S):
@@ -136,7 +137,7 @@ def document_id_of(http: Http, announcement_url: str, rs: str, version: str) -> 
     whose own page names this RS number and version (a page can link others too)."""
     response = http.get(announcement_url)
     if response.status != 200:
-        raise RuntimeError(f"{announcement_url}: HTTP {response.status}")
+        raise Public(f"{announcement_url}: HTTP {response.status}")
     candidates = dict.fromkeys(
         int(n) for n in re.findall(rb"documentSummaryId=(\d+)", response.content)
     )
@@ -146,7 +147,7 @@ def document_id_of(http: Http, announcement_url: str, rs: str, version: str) -> 
         found = VERSION.search(title)
         if rs in title and found and _normal_version(found.group(1)) == version:
             return document_id
-    raise RuntimeError(f"{announcement_url}: no linked document is {rs} version {version}")
+    raise Public(f"{announcement_url}: no linked document is {rs} version {version}")
 
 
 def _page_title(page: str) -> str:

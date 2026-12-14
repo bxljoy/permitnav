@@ -22,6 +22,7 @@ import psycopg
 
 from permitnav import account, db
 from permitnav.auth.identity import Identity
+from permitnav.textless import Misconfigured
 
 IDLE = timedelta(days=7)
 LONGEST = timedelta(days=30)
@@ -60,7 +61,7 @@ class Accounts:
         connect: Callable[[], psycopg.Connection] | None = None,
     ) -> None:
         if registration not in REGISTRATION:
-            raise ValueError(f"AUTH_REGISTRATION must be closed or open: {registration!r}")
+            raise Misconfigured(f"AUTH_REGISTRATION must be closed or open: {registration!r}")
         self.registration = registration
         self._allowed = frozenset(a.strip().lower() for a in allowed if a.strip())
         self._now = now

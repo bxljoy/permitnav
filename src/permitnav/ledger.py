@@ -84,6 +84,10 @@ import certifi
 import psycopg
 
 from permitnav import account, db
+from permitnav.textless import (
+    Misconfigured,
+    plain,  # its message is fixed wording: kept in logs
+)
 
 log = logging.getLogger("permitnav.ledger")
 
@@ -103,6 +107,7 @@ STORAGE = "https://storage.googleapis.com"
 TIMEOUT_S = 15
 
 
+@plain
 class LedgerError(Exception):
     """The list could not be written or read. The message is a fixed wording and a status:
     nothing of what is on the list. `status`: what the store answered, when it answered."""
@@ -776,11 +781,11 @@ def store_from(where: str) -> Store:
     if where.startswith("gs://"):
         bucket, _, prefix = where[5:].partition("/")
         if not bucket:
-            raise RuntimeError(f"DELETION_LEDGER names no bucket: {where!r}")
+            raise Misconfigured(f"DELETION_LEDGER names no bucket: {where!r}")
         return Bucket(bucket, prefix)
     if where.startswith("/"):
         return Directory(where)
-    raise RuntimeError(f"DELETION_LEDGER must be gs://bucket/prefix or a directory: {where!r}")
+    raise Misconfigured(f"DELETION_LEDGER must be gs://bucket/prefix or a directory: {where!r}")
 
 
 OFF = "off"  # DELETION_LEDGER=off: no list, said on purpose (unset is not saying)

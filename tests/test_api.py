@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import threading
+import traceback
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -899,3 +902,86 @@ def test_a_crash_outside_answering_is_logged_without_its_message_too(caplog) -> 
     assert "feedback not saved: RuntimeError" in caplog.messages
     assert "feedback not withdrawn: RuntimeError" in caplog.messages
     assert any(m.startswith("request crashed: RuntimeError at ") for m in caplog.messages)
+
+
+def test_an_unexpected_error_anyone_logs_says_its_kind_and_place_never_its_text(caplog) -> None:
+    # Outside the handlers that call `_crashed`, an error reaches uvicorn ("Exception in ASGI
+    # application", with the traceback) or a library's log.exception; its text can repeat a
+    # row or a question. Once the app is made, every such record says only kind and place.
+    create_app(FakeService(), token=TOKEN)
+    secret = "Failing row contains (Anna, Volvo, dömd 2019)"
+
+    def store() -> None:
+        try:
+            raise ValueError(secret)
+        except ValueError as inner:
+            raise RuntimeError(f"export failed: {secret}") from inner
+
+    try:
+        store()
+    except RuntimeError as error:
+        logging.getLogger("uvicorn.error").error("Exception in ASGI application\n", exc_info=error)
+    try:
+        store()
+    except RuntimeError:
+        logging.getLogger("some.library").exception("could not finish %s", "the export")
+
+    asgi, library = caplog.records[-2:]
+    assert asgi.getMessage().startswith(
+        "Exception in ASGI application [RuntimeError from ValueError at tests/test_api.py:"
+    )
+    assert library.getMessage().startswith(
+        "could not finish %s [RuntimeError from ValueError at tests/test_api.py:"
+    )
+    for record in (asgi, library):
+        assert record.exc_info is None and record.exc_text is None
+    assert secret not in caplog.text and "Traceback" not in caplog.text
+    assert "Anna" not in caplog.text
+
+
+def test_making_the_app_twice_installs_one_record_factory() -> None:
+    create_app(FakeService(), token=TOKEN)
+    first = logging.getLogRecordFactory()
+    create_app(FakeService(), token=TOKEN)
+    assert logging.getLogRecordFactory() is first
+    record = logging.getLogger("x").makeRecord(
+        "x", logging.INFO, "f", 1, "plain %s", ("text",), None
+    )
+    assert record.getMessage() == "plain text"  # a record without an exception is untouched
+
+
+def test_failures_that_bypass_exc_info_are_said_without_their_text_too(caplog) -> None:
+    create_app(FakeService(), token=TOKEN)
+    secret = "Failing row contains (Anna, Volvo)"
+    # uvicorn logs a failed startup as the traceback's text (Starlette's format_exc)
+    try:
+        raise RuntimeError(secret)
+    except RuntimeError:
+        text = traceback.format_exc()
+    logging.getLogger("uvicorn.error").error(text)
+    # asyncio: the exception's repr in later lines of the message, and exc_info
+    try:
+        raise ValueError(secret)
+    except ValueError as error:
+        logging.getLogger("asyncio").error(
+            f"Task exception was never retrieved\nfuture: <Task exception={error!r}>",
+            exc_info=error,
+        )
+    # a crashed thread goes through logging, not straight to stderr
+    worker = threading.Thread(target=lambda: (_ for _ in ()).throw(KeyError(secret)), name="w")
+    worker.start()
+    worker.join()
+    # a template that cannot be formatted no longer raises in the caller
+    try:
+        raise OSError(secret)
+    except OSError:
+        logging.getLogger("lib").exception("failed for %d", "not a number")
+
+    startup, task, thread, unformattable = [r.getMessage() for r in caplog.records[-4:]]
+    assert startup.startswith("failed [RuntimeError at tests/test_api.py:")
+    assert task.startswith("Task exception was never retrieved [ValueError at tests/test_api.py:")
+    assert thread.startswith("a background thread crashed [KeyError at ")
+    assert unformattable.startswith("failed for %d [OSError at tests/test_api.py:")
+    assert (
+        secret not in caplog.text and "Traceback" not in caplog.text and "Anna" not in caplog.text
+    )
