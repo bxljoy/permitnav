@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean; mcp?: boolean };
 
-export const UPDATED = "13 December 2026";
+export const UPDATED = "14 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -362,6 +362,12 @@ export function Privacy({ told }: { told: Told }) {
           answered. The addresses of sign-in links are left out of these logs. A new log file is started every night
           and each is removed within 30 days.
         </p>
+        <p>
+          Behind it, our application keeps its own log on the same server: the path and result of each request, and
+          any error by its kind and where in the code it happened. It holds no internet address (only that of our own
+          web server) and never what you typed or were answered. It is replaced, and the old one removed, each time a
+          new version of the service is installed, so there is no fixed period.
+        </p>
 
         <h2>Deleting: what goes at once, and what does not</h2>
         <p>
@@ -407,7 +413,14 @@ export function Privacy({ told }: { told: Told }) {
             each request, never what you typed.
           </li>
           <li>
-            <strong>Google's own records of sign-ins:</strong> for a time that is Google's to decide.
+            <strong>Our application's log:</strong> until the next version of the service is installed, which
+            replaces it; there is no fixed period. It holds no internet address and never what you typed.
+          </li>
+          <li>
+            <strong>Google's own records of sign-ins:</strong> Google states, for Firebase Authentication,
+            which runs on Identity Platform, the service we use, that it keeps the internet addresses of
+            sign-ins for a few weeks, and that once an account is deleted it is removed from Google's live and backup
+            systems within 180 days. These are Google's statements; we cannot check them.
           </li>
           <li>
             <strong>The technical records at Langfuse:</strong>{" "}
