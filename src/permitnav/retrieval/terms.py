@@ -20,19 +20,24 @@ from permitnav.retrieval.translate import is_swedish
 _FLAGS = re.IGNORECASE
 # The term itself already there: nothing to add.
 _HAS_TERM = re.compile(r"\b(dubbel\w*|dubbla|flerfaldig\w*|dual|multiple)\b", _FLAGS)
-# A citizenship other than the Swedish one the person would get.
+# One's own citizenship other than the Swedish one: a possessive, then current, old, previous…,
+# never "svensk"/"Swedish" in between, and the word itself, not a compound or a noun it
+# describes ("medborgarskapslagen", "my previous citizenship application").
+_OWN_SV = r"(mitt|vårt|sitt|ditt|deras|hans|hennes)"
 _OTHER_SV = re.compile(
-    r"\b(nuvarande|gamla|tidigare|ursprungliga|förra|befintliga|första)\s+(\w+\s+)?"
-    r"medborgarskap"
-    r"|\bmedborgarskap(et)?\s+i\s+(mitt|vårt|sitt|ditt|deras|hans|hennes)\s+"
-    r"(hemland|ursprungsland|gamla\s+land)",
+    rf"\b{_OWN_SV}\s+(nuvarande|gamla|tidigare|ursprungliga|förra|befintliga|första)\s+"
+    r"((?!svensk)\w+\s+)?medborgarskap(et)?\b"
+    rf"|\bmedborgarskap(et)?\s+i\s+{_OWN_SV}\s+(hemland|ursprungsland|gamla\s+land)\b",
     _FLAGS,
 )
+_OWN_EN = r"(my|our|his|her|their|your)"
+_NOT_A_CITIZENSHIP = (
+    r"(?!\s+(application|law|act|requirement|rule|document|case|decision|test|ceremony)s?\b)"
+)
 _OTHER_EN = re.compile(
-    r"\b(current|old|previous|former|original|existing|first|present)\s+(\w+\s+)?"
-    r"(citizenship|nationality)"
-    r"|\b(citizenship|nationality)\s+of\s+(my|our|his|her|their|your)\s+"
-    r"(home|native|birth|original)\s+country",
+    rf"\b{_OWN_EN}\s+(current|old|previous|former|original|existing|first|present)\s+"
+    rf"((?!swedish\b)\w+\s+)?(citizenship|nationality)\b{_NOT_A_CITIZENSHIP}"
+    rf"|\b(citizenship|nationality)\s+of\s+{_OWN_EN}\s+(home|native|birth|original)\s+country",
     _FLAGS,
 )
 # ... while becoming (or being) Swedish.

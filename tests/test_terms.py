@@ -48,6 +48,17 @@ def test_an_english_question_about_keeping_ones_citizenship_gets_the_english_ter
         "Can I keep my old citizenship?",
         # A previous permit, not a citizenship.
         "Does my previous work permit count towards Swedish citizenship?",
+        # Current or previous rules, not one's own citizenship (review of 2026-12-14).
+        "What are the current citizenship requirements in Sweden?",
+        "Does the previous citizenship law apply to my application in Sweden?",
+        "Can I reapply for Swedish citizenship after my previous citizenship application failed?",
+        "Do I have to present citizenship documents in Sweden?",
+        "Gäller den tidigare medborgarskapslagen för min ansökan om svenskt medborgarskap?",
+        "Vilka är de nuvarande medborgarskapskraven i Sverige?",
+        # One's own Swedish citizenship, kept or got back.
+        "Can I get back my former Swedish citizenship?",
+        "Kan jag få tillbaka mitt gamla svenska medborgarskap?",
+        "Can I keep my current Swedish citizenship if I move abroad?",
     ],
 )
 def test_other_questions_are_searched_as_they_are(question):
