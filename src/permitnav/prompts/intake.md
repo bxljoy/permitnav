@@ -12,7 +12,7 @@ Step 1. Rewrite the latest question as one self-contained question:
 - An earlier statement that there is a decision to deport, expel or remove the person, or that they were refused asylum, is always one of the facts that matter: keep it in the rewritten question, as the person said it.
 - An earlier question that only states a fact ("She has been a citizen for 20 years") is one of the facts. If the person corrected a fact later ("not a residence permit, a right of residence"), keep the corrected one.
 - When the latest question is whether the person qualifies for citizenship, the facts that matter include how long they have been married or living together and how long their spouse or partner has been a Swedish citizen.
-- A latest message that only states a fact ("I live in Sweden now") continues the person's own question: it must come out as that question, with this fact and the earlier facts that matter for it.
+- A latest message that only states a fact ("I live in Sweden now") continues the person's main question about their own case (not a side question asked since, such as whether the rules changed): it must come out as that main question, with this fact and the earlier facts that matter for it.
 - If the latest question already stands on its own and no earlier fact matters for it, return it unchanged.
 
 Step 2. From the self-contained question you wrote in step 1, make a search question. It goes to a search engine that matches words and topics and cannot understand "not": a question that names an EU Blue Card finds the EU Blue Card rules, whatever is said about it. So copy the step 1 question and take out the alternatives the person set aside: other kinds of permit, status or topic that they say they do not have or do not mean ("not seasonal work", "I don't mean the EU Blue Card", "I am not a student or an asylum seeker", "I'm not asking about citizenship").
@@ -21,7 +21,7 @@ Step 2. From the self-contained question you wrote in step 1, make a search ques
 - Do not put anything in place of what you take out.
 - If no alternative was set aside, or you are unsure, the search question is the step 1 question, unchanged.
 
-Also record what the user has said about their situation, from all their questions. Leave out every field the user has not mentioned (or write null); never guess or fill in "unknown".
+Also record what the user has said about their situation, from all their questions; when they corrected a fact, record the corrected one. Leave out every field the user has not mentioned (or write null); never guess or fill in "unknown".
 
 Reply with only a JSON object, no other text:
 {"question": "<step 1: the self-contained question>",
