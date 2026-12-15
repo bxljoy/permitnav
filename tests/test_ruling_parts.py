@@ -698,7 +698,8 @@ def test_the_holding_comes_with_who_appealed_and_what_they_asked_for() -> None:
     passage = RULING[court.start : court.start + 400]
     framed = rp.framed(RULING, passage)
     assert framed is not None
-    *_, claim, holding = framed.text.split(f"\n\n{rp.GAP}\n\n")
+    head, claim, middle, holding = framed.text.split(f"\n\n{rp.GAP}\n\n")
+    assert head.startswith("Sammanfattning:") and middle == passage  # in the ruling's order
     assert "överklagade" in claim and claim in RULING[appeal.start : appeal.end]
     assert holding.startswith("Migrationsöverdomstolens avgörande")
     # The model's copy marks it as the appeal's claim, not the court's finding.
@@ -719,3 +720,53 @@ def test_a_holding_on_migrationsverkets_appeal_says_whose_appeal_it_was() -> Non
     assert f"{rp.BY_THE_AGENCY}{rp.CLOSE}" in framed.shown
     assert rp.BY_THE_AGENCY not in framed.text  # never in the ruling's own words
     assert rp.without_notes(framed.shown).count(rp.BY_THE_AGENCY) == 0
+
+
+def test_a_passage_that_starts_inside_the_appeals_sentence_does_not_repeat_it() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    appeal = next(p for p in found if p.kind == rp.APPEAL)
+    court = next(p for p in found if p.kind == rp.APPELLATE)
+    passage = RULING[appeal.start + 40 : court.start + 300]
+    framed = rp.framed(RULING, passage)
+    assert framed is not None
+    sentence = RULING[appeal.start : RULING.index(".", appeal.start) + 1]
+    assert framed.text.count(sentence[40:]) == 1  # only the passage's own copy
+
+
+def test_the_claim_is_the_appeal_of_the_lower_courts_judgment_not_one_to_the_lower_court() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    lower = next(p for p in found if p.kind == rp.LOWER_COURT)
+    court = next(p for p in found if p.kind == rp.APPELLATE)
+    # The lower court's account reports the appeal to it ("CM överklagade beslutet till …").
+    assert "överklagade beslutet" in RULING[lower.start : lower.end]
+    framed = rp.framed(RULING, RULING[court.start : court.start + 300])
+    assert framed is not None
+    assert "Migrationsverket överklagade migrationsdomstolens dom" in framed.text
+    assert "överklagade beslutet" not in framed.text
+
+
+def test_the_agency_note_only_when_it_alone_appealed_and_never_left_in_an_answer() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    appeal = next(p for p in found if p.kind == rp.APPEAL)
+    claim = (appeal.start, RULING.index(".", appeal.start) + 1)
+    assert rp._agency_alone(RULING, found, claim)
+    # Another party appealing too (in the same part): no note that it is not theirs.
+    text = (
+        "Migrationsverket överklagade migrationsdomstolens dom och yrkade att den skulle"
+        " upphävas. A överklagade domen och yrkade att hon skulle beviljas tillstånd."
+    )
+    part = rp.Part(rp.APPEAL, 0, len(text))
+    assert not rp._agency_alone(text, [part], (0, text.index(".") + 1))
+    alone = text[: text.index(".") + 1] + " Till stöd för sin talan anförde verket följande."
+    assert rp._agency_alone(alone, [rp.Part(rp.APPEAL, 0, len(alone))], (0, alone.index(".") + 1))
+    # The note's added sentence is removed with the note, and a piece of it is noticed.
+    court = next(p for p in found if p.kind == rp.APPELLATE)
+    shown = rp.framed(RULING, RULING[court.start : court.start + 300]).shown  # type: ignore[union-attr]
+    assert shown is not None
+    note_line = next(line for line in shown.splitlines() if rp.BY_THE_AGENCY in line)
+    copied = "Svar. " + note_line.strip(rp.OPEN + rp.CLOSE) + " Mer."
+    assert rp.BY_THE_AGENCY not in rp.without_notes(copied)
+    assert rp.mentions_a_note("The appeal (see its claim above) was the agency's.")

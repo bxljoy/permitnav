@@ -260,6 +260,7 @@ def labelled(ruling: str, passage: str) -> str | None:
     return _BREAK.join(pieces) if pieces and other_voice else None
 
 
+_AGENCY_WORDS = "see its claim above"  # what is left of BY_THE_AGENCY copied in part
 BY_THE_AGENCY = (
     "The appeal decided here is Migrationsverket's (see its claim above), not the applicant's."
 )
@@ -320,28 +321,31 @@ def framed(ruling: str, passage: str) -> Framed | None:
     # appealed a grant. So the appeal's first sentence (who appealed, what they asked for)
     # comes before the holding, when the passage does not hold it.
     claim = _claim(ruling, found) if tail is not None else None
-    if claim is not None and offset <= claim[0] < end:
-        claim = None
+    if claim is not None and claim[0] < end and claim[1] > offset:
+        claim = None  # the passage holds the sentence, or part of it
+    before = claim is not None and claim[1] <= offset  # in the ruling's order
     gap = f"{_BREAK}{GAP}{_BREAK}"
     text = passage
+    if claim is not None:
+        said = ruling[claim[0] : claim[1]]
+        text = said + gap + text if before else text + gap + said
     if head is not None:
         text = stretch(head) + gap + text
-    if claim is not None:
-        text = text + gap + ruling[claim[0] : claim[1]]
     if tail is not None:
         text = text + gap + stretch(tail)
     noted = labelled(ruling, passage)
     if noted is None and claim is None:
         return Framed(text, None)  # the court's own text: shown as it is, as before
     shown = noted or passage
-    if head is not None:
-        shown = note(head) + _BREAK + stretch(head) + gap + shown
     if claim is not None:
         appeal = next(p for p in found if p.start <= claim[0] < p.end)
-        shown = shown + gap + note(appeal) + _BREAK + ruling[claim[0] : claim[1]]
+        said = note(appeal) + _BREAK + ruling[claim[0] : claim[1]]
+        shown = said + gap + shown if before else shown + gap + said
+    if head is not None:
+        shown = note(head) + _BREAK + stretch(head) + gap + shown
     if tail is not None:
         holding_note = note(tail)
-        if claim is not None and ruling[claim[0] : claim[1]].startswith("Migrationsverket "):
+        if claim is not None and _agency_alone(ruling, found, claim):
             # Read alone, "avslår överklagandet" was taken for a refusal of the applicant.
             holding_note = holding_note[: -len(CLOSE)] + f" {BY_THE_AGENCY}{CLOSE}"
         shown = shown + gap + holding_note + _BREAK + stretch(tail)
@@ -349,24 +353,32 @@ def framed(ruling: str, passage: str) -> Framed | None:
 
 
 def _claim(ruling: str, found: list[Part]) -> tuple[int, int] | None:
-    """Where the appeal's first sentence is in the ruling: "X överklagade … och yrkade att …".
-    None when the ruling has no appeal part or its first sentence is not that."""
+    """Where the appeal's first sentence is in the ruling: "X överklagade migrationsdomstolens
+    dom och yrkade att …", the appeal of the lower court's judgment (never an appeal to the
+    lower court, which a lower court's account can also report). None when there is none."""
     appeal = next((p for p in found if p.kind in (APPEAL, LOWER_COURT_AND_APPEAL)), None)
     if appeal is None:
         return None
-    start = appeal.start + (
-        len(ruling[appeal.start : appeal.end]) - len(ruling[appeal.start : appeal.end].lstrip())
-    )
-    if appeal.kind == LOWER_COURT_AND_APPEAL:  # the appeal's sentence is inside the part
-        found_at = ruling.find(" överklagade ", start, appeal.end)
-        if found_at < 0:
-            return None
-        start = _paragraph_start(ruling, found_at)
-    ends = _SENTENCE_END.search(ruling, start, min(appeal.end, start + MAX_CLAIM_CHARS))
-    sentence_end = ends.start() + 1 if ends else -1
-    if sentence_end < 0 or "överklagade" not in ruling[start:sentence_end]:
+    match = _APPEALED.search(ruling, appeal.start, appeal.end)
+    if match is None:
         return None
-    return start, sentence_end
+    start = _paragraph_start(ruling, match.end())
+    start = max(start, appeal.start)
+    start += len(ruling[start : match.end()]) - len(ruling[start : match.end()].lstrip())
+    ends = _SENTENCE_END.search(ruling, match.end(), min(appeal.end, start + MAX_CLAIM_CHARS))
+    if ends is None:
+        return None
+    return start, ends.start() + 1
+
+
+def _agency_alone(ruling: str, found: list[Part], claim: tuple[int, int]) -> bool:
+    """Whether Migrationsverket alone appealed the lower court's judgment: the claim begins
+    "Migrationsverket överklagade" and nobody else appeals in the same part."""
+    if not ruling.startswith("Migrationsverket överklagade ", claim[0]):
+        return False
+    appeal = next(p for p in found if p.start <= claim[0] < p.end)
+    rest = ruling[appeal.start : claim[0]] + ruling[claim[1] : appeal.end]
+    return _APPEALED.search(rest) is None and " även överklagat" not in rest
 
 
 def _any_note() -> re.Pattern[str]:
@@ -376,7 +388,10 @@ def _any_note() -> re.Pattern[str]:
         re.escape(label).replace(re.escape("{court}"), rf"[^{OPEN}{CLOSE}\n]{{1,150}}?")
         for label in LABELS.values()
     )
-    wording = rf"{re.escape(NOTE)}\. (?:What follows is )?(?:{labels})(?: \(continued\))?\."
+    wording = (
+        rf"{re.escape(NOTE)}\. (?:What follows is )?(?:{labels})(?: \(continued\))?\."
+        rf"(?: {re.escape(BY_THE_AGENCY)})?"
+    )
     return re.compile(rf"\s*[\[(]?{wording}[\])]?\s*")
 
 
@@ -401,7 +416,12 @@ def without_notes(text: str) -> str:
 def mentions_a_note(text: str) -> bool:
     """Whether a text still carries a piece of a note after `without_notes`: one cut off or
     reworded. Where it ends cannot be told, so nothing is cut out; the text is refused."""
-    return _NOTE_WORDS in text.lower() or OPEN in text or CLOSE in text
+    return (
+        _NOTE_WORDS in text.lower()
+        or OPEN in text
+        or CLOSE in text
+        or _AGENCY_WORDS in text.lower()
+    )
 
 
 _ORDER = re.compile(
