@@ -838,3 +838,31 @@ def test_any_other_appeal_wording_keeps_the_agency_note_out() -> None:
         text = first + other
         part = rp.Part(rp.APPEAL, 0, len(text))
         assert not rp._agency_alone(text, [part], (0, len(first))), other
+
+
+def test_the_agency_sentence_copied_alone_is_taken_out_not_refused() -> None:
+    answer = f"The court rejected the appeal. {rp.BY_THE_AGENCY} [S2]"
+    cleaned = rp.without_notes(answer)
+    assert rp.BY_THE_AGENCY not in cleaned and not rp.mentions_a_note(cleaned)
+    assert cleaned == "The court rejected the appeal. [S2]"
+
+
+def test_the_claim_ends_at_its_paragraph_or_part_and_reads_the_perfect_tense() -> None:
+    for verb in ("överklagade", "har överklagat"):
+        text = (
+            f"Migrationsverket {verb} migrationsdomstolens dom"
+            " och yrkade att beslutet skulle fastställas."
+        )
+        claim = rp._claim(text, [rp.Part(rp.APPEAL, 0, len(text))])
+        assert claim == (0, len(text)), verb
+    colon = "Migrationsverket överklagade domen och anförde:\n\nNy stycke."
+    assert rp._claim(colon, [rp.Part(rp.APPEAL, 0, len(colon))]) is None
+
+
+def test_a_passage_cut_inside_the_holding_is_widened_to_the_whole_holding() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    holding = next(p for p in found if p.kind == rp.HOLDING)
+    framed = rp.framed(RULING, RULING[holding.start - 300 : holding.start + 30])
+    assert framed is not None
+    assert framed.text.count("Migrationsöverdomstolen skriver av målet.") == 1

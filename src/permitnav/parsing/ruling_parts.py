@@ -274,7 +274,14 @@ MAX_CLAIM_CHARS = 500  # the appeal's first sentence: who appealed and what they
 _ANOTHER_APPEAL = re.compile(
     r"överklaga(?:de|t|r)\b|anslutningsöverklag|anslöt sig till överklag", re.I
 )
-_SENTENCE_END = re.compile(r"\.\s+(?=[A-ZÅÄÖ])")
+# Or at a full stop that ends its paragraph or the part (a sentence never runs into the next
+# paragraph).
+_SENTENCE_END = re.compile(r"\.(?=[ \t]+[A-ZÅÄÖ]|[ \t]*\n|\s*$)")
+# Who appealed the lower court's judgment, in the past or the perfect tense.
+_CLAIM_START = re.compile(
+    r"[^\n]{0,200}?\b(?:överklagade|har överklagat)"
+    r" (?:migrationsdomstolens|förvaltningsrättens|länsrättens|domstolens|domen)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -311,6 +318,14 @@ def framed(ruling: str, passage: str) -> Framed | None:
     # "The court rejects the appeal" says nothing without whose appeal it was: MIG 2015:7's
     # holding, read alone, was taken for a refusal of the applicant, when Migrationsverket had
     # appealed a grant. So wherever the holding is shown, so is the appeal's first sentence.
+    # A passage that holds part of the headnote or of the holding is widened to hold all of
+    # it: a holding cut after its heading says nothing.
+    for whole in (
+        next((p for p in found if p.kind == HEADNOTE), None),
+        outcome,
+    ):
+        if whole is not None and whole.start < end and whole.end > offset:
+            offset, end = min(offset, whole.start), max(end, whole.end)
     claim = _claim(ruling, found) if outcome is not None else None
     if claim is not None and claim[0] < end and claim[1] > offset:
         # The passage holds the sentence or part of it: it is widened to hold all of it, so
@@ -377,16 +392,20 @@ def _claim(ruling: str, found: list[Part]) -> tuple[int, int] | None:
     appeal = next((p for p in found if p.kind in (APPEAL, LOWER_COURT_AND_APPEAL)), None)
     if appeal is None:
         return None
-    match = _APPEALED.search(ruling, appeal.start, appeal.end)
+    match = _CLAIM_START.search(ruling, appeal.start, appeal.end)
     if match is None:
         return None
     start = _paragraph_start(ruling, match.end())
     start = max(start, appeal.start)
     start += len(ruling[start : match.end()]) - len(ruling[start : match.end()].lstrip())
-    ends = _SENTENCE_END.search(ruling, match.end(), min(appeal.end, start + MAX_CLAIM_CHARS))
+    paragraph_end = ruling.find(_BREAK, match.end())
+    stop = min(appeal.end, start + MAX_CLAIM_CHARS)
+    if 0 <= paragraph_end < stop:
+        stop = paragraph_end
+    ends = _SENTENCE_END.search(ruling, match.end(), stop)
     if ends is None:
         return None
-    return start, ends.start() + 1
+    return start, ends.end()
 
 
 def _agency_alone(ruling: str, found: list[Part], claim: tuple[int, int] | None) -> bool:
@@ -422,6 +441,8 @@ def without_notes(text: str) -> str:
     fenced or with the fences dropped, and any stray fence. A note that stood between two
     paragraphs leaves them two paragraphs. Nothing else is removed: what is left of a note
     copied only in part stays, and `mentions_a_note` says so."""
+    if BY_THE_AGENCY in text:  # copied without the note it ends
+        text = re.sub(rf"[ \t]*{re.escape(BY_THE_AGENCY)}", "", text).strip()
     if OPEN not in text and CLOSE not in text and _NOTE_WORDS not in text.lower():
         return text
 
