@@ -112,6 +112,16 @@ def build_context(
             "SELECT text FROM unit_version WHERE id = %s", (hit.version_id,)
         ).fetchone()
         text = full[0] if full and estimate_tokens(full[0]) <= WHOLE_UNIT_TOKENS else _body(hit)
+        shown = None
+        if ruling_notes and full and hit.authority == "ruling":
+            # A ruling's passage, with the part of the ruling each stretch comes from noted,
+            # and never without what the ruling decided: its headnote and its holding, in
+            # its own words (ruling_parts.framed). Off: every passage as it is stored.
+            frame = ruling_parts.framed(full[0], text)
+            if frame is not None:
+                text, shown = frame.text, frame.shown
+            else:
+                shown = ruling_parts.labelled(full[0], text)
         add(
             hit.unit_id,
             hit.version_id,
@@ -121,10 +131,7 @@ def build_context(
             hit.url,
             text,
             _dates(hit.authority, hit.valid_from, hit.valid_to, _stockholm_date(hit.fetched_at)),
-            # A ruling's passage, with the part of the ruling it comes from noted (when on).
-            ruling_parts.labelled(full[0], text)
-            if ruling_notes and full and hit.authority == "ruling"
-            else None,
+            shown,
         )
         for provision in _provisions(conn, hit, as_of):
             add(*provision)

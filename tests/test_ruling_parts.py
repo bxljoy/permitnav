@@ -446,7 +446,8 @@ def corpus_rulings() -> list[tuple[str, str, list[str]]]:
 AS_OF = date(2026, 11, 20)
 QUESTION = "lönen medianlönen procent lönekravet"
 PASSAGE = RULING[900:2600]  # more than one voice: notes when on
-NOTES = (rp.labelled(RULING, PASSAGE) or "").count(rp.OPEN)
+FRAMED = rp.framed(RULING, PASSAGE)  # the headnote and the holding around the passage
+NOTES = ((FRAMED.shown if FRAMED else None) or "").count(rp.OPEN)
 
 
 class Found(Retriever):
@@ -541,8 +542,13 @@ def test_with_the_setting_off_the_context_is_the_one_from_before_the_notes(
     )
     assert rp.OPEN not in off.render() and rp.NOTE not in off.render()
     assert PASSAGE in off.render()
-    # And on or off, the sources themselves are the same: only what the model reads differs.
-    assert [dataclasses.replace(s, shown=None) for s in on.sources] == off.sources
+    # On, a ruling's passage also carries the ruling's headnote and holding, in its own
+    # words; everything else about the sources is the same.
+    assert FRAMED is not None
+    assert [
+        dataclasses.replace(s, shown=None, text=FRAMED.text if s.authority == "ruling" else s.text)
+        for s in off.sources
+    ] == [dataclasses.replace(s, shown=None) for s in on.sources]
 
 
 @pytest.mark.db
@@ -562,7 +568,8 @@ def test_switching_the_setting_off_again_gives_the_same_request_as_before(
     monkeypatch.setenv("ANSWER_RULING_NOTES", "1")
     with_notes, answer_on = request_sent()
     assert with_notes.system.count(rp.OPEN) == NOTES >= 3 and with_notes != before
-    assert with_notes.system.replace(rp.labelled(RULING, PASSAGE) or "", PASSAGE) == before.system
+    assert FRAMED is not None and FRAMED.shown is not None
+    assert with_notes.system.replace(FRAMED.shown, PASSAGE) == before.system
     for off in ("0", None):  # set to off, and removed
         if off is None:
             monkeypatch.delenv("ANSWER_RULING_NOTES")
@@ -571,9 +578,13 @@ def test_switching_the_setting_off_again_gives_the_same_request_as_before(
         again, answer_again = request_sent()
         assert again == before  # the whole request: prompt, messages, model, settings
         assert answer_again.sources == answer_before.sources
-    # What leaves with an answer (its sources' text, its citations) never carries a note.
-    assert [s.text for s in answer_on.sources] == [s.text for s in answer_before.sources]
-    assert answer_on.citations == answer_before.citations
+    # What leaves with an answer (its sources' text, its citations) never carries a note:
+    # the ruling's text is its own words, with its headnote and holding around the passage.
+    texts_on = [s.text for s in answer_on.sources]
+    assert texts_on == [
+        FRAMED.text if t == PASSAGE else t for t in (s.text for s in answer_before.sources)
+    ]
+    assert not any(rp.OPEN in t or rp.NOTE in t for t in texts_on)
 
 
 def test_every_ruling_in_the_corpus_keeps_the_rules() -> None:
@@ -636,3 +647,75 @@ def test_a_trace_tells_the_setting_from_a_note_actually_shown(
     traced(ruling_hits)
     for span in spans.get_finished_spans():  # no note's text on any step of the trace
         assert rp.OPEN not in json.dumps({k: str(v) for k, v in (span.attributes or {}).items()})
+
+
+def test_a_passage_without_the_outcome_is_framed_by_the_headnote_and_the_holding() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    head = next(p for p in found if p.kind == rp.HEADNOTE)
+    tail = next(p for p in found if p.kind in (rp.HOLDING, rp.ENDING))
+    framed = rp.framed(RULING, PASSAGE)
+    assert framed is not None
+    # Every word is the ruling's own, in order, joined by gaps; nothing of the passage changes.
+    pieces = framed.text.split(f"\n\n{rp.GAP}\n\n")
+    assert pieces == [
+        RULING[head.start : head.end].strip(),
+        PASSAGE,
+        RULING[tail.start : tail.end].strip(),
+    ]
+    assert all(piece in RULING for piece in pieces)
+    assert rp.OPEN not in framed.text
+    # The model's copy notes the headnote and the holding as what they are.
+    assert framed.shown is not None and framed.shown.count(rp.OPEN) == NOTES
+    assert rp.without_notes(framed.shown).count(PASSAGE[:200]) == 1
+
+
+def test_a_passage_that_holds_the_headnote_or_the_holding_does_not_get_it_twice() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    tail = next(p for p in found if p.kind in (rp.HOLDING, rp.ENDING))
+    start = RULING[:900]  # the headnote and what follows it
+    framed = rp.framed(RULING, start)
+    assert framed is not None and framed.text.count("Sammanfattning:") == 1
+    assert framed.text.endswith(RULING[tail.start : tail.end].strip())
+    whole_end = RULING[tail.start - 400 :]
+    end_framed = rp.framed(RULING, whole_end)
+    assert (
+        end_framed is not None and end_framed.text.count(RULING[tail.start : tail.end].strip()) == 1
+    )
+    # Not one stretch of the ruling, or not a ruling: nothing is added.
+    assert rp.framed(RULING, PASSAGE + " (changed)") is None
+    assert rp.framed("not a ruling", "not") is None
+
+
+def test_the_holding_comes_with_who_appealed_and_what_they_asked_for() -> None:
+    """MIG 2015:7: "the court rejects the appeal", read alone, was taken for a refusal of the
+    applicant; it was Migrationsverket that had appealed a grant."""
+    found = rp.parts(RULING)
+    assert found is not None
+    appeal = next(p for p in found if p.kind in (rp.APPEAL, rp.LOWER_COURT_AND_APPEAL))
+    court = next(p for p in found if p.kind in (rp.APPELLATE, rp.ASSESSMENT, rp.APPELLATE_WHOLE))
+    passage = RULING[court.start : court.start + 400]
+    framed = rp.framed(RULING, passage)
+    assert framed is not None
+    *_, claim, holding = framed.text.split(f"\n\n{rp.GAP}\n\n")
+    assert "överklagade" in claim and claim in RULING[appeal.start : appeal.end]
+    assert holding.startswith("Migrationsöverdomstolens avgörande")
+    # The model's copy marks it as the appeal's claim, not the court's finding.
+    assert framed.shown is not None and appeal.label in framed.shown
+    # A passage that already holds the appeal's sentence does not get it twice.
+    whole = RULING[appeal.start : court.start + 400]
+    again = rp.framed(RULING, whole)
+    assert again is not None and again.text.count(claim) == 1
+
+
+def test_a_holding_on_migrationsverkets_appeal_says_whose_appeal_it_was() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    court = next(p for p in found if p.kind == rp.APPELLATE)
+    framed = rp.framed(RULING, RULING[court.start : court.start + 400])
+    assert framed is not None and framed.shown is not None
+    # The fixture's appeal is Migrationsverket's: the note on the holding says so, fenced.
+    assert f"{rp.BY_THE_AGENCY}{rp.CLOSE}" in framed.shown
+    assert rp.BY_THE_AGENCY not in framed.text  # never in the ruling's own words
+    assert rp.without_notes(framed.shown).count(rp.BY_THE_AGENCY) == 0

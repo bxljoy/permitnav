@@ -1926,7 +1926,7 @@ In the 114 pairs with the same prompt, the judged correctness still differed in 
 - Dev item 803 in Swedish: the attribution error went (4 of 5 to 0 of 5), but the general judge called the answer correct 3 times of 5 without notes and never with them (all five "partly"). Five runs do not settle whether that is the notes or chance.
 - MIG 2024:12: with notes most answers are of kind "not settled" (8 of 10, against 1 of 10 without) although all ten state the holding and the older wording. The content is right and the label more cautious than the expected "answered".
 - Two of the ten MIG 2024:12 answers with notes, both Swedish, still repeat the old error.
-- On MIG 2019:19 an answer can still give the lower instances' outcome as "the court's", because the passage retrieved holds none of the Migration Court of Appeal's own outcome: a matter of what the passage covers, which notes cannot supply (not addressed here; the headnote is not added to passages).
+- On MIG 2019:19 an answer can still give the lower instances' outcome as "the court's", because the passage retrieved holds none of the Migration Court of Appeal's own outcome: a matter of what the passage covers, which notes cannot supply (not addressed here; the headnote is not added to passages). Addressed on 2026-12-15: see "A ruling's passage with what the ruling decided".
 - The faithfulness judges can call a correct answer unsupported when they do not see what the answer model saw (next paragraph).
 
 **The judges do not see the notes.** They are given the ruling's own text, as before. An answer that rightly says "this excerpt holds only the parties' arguments" can then be called unsupported by a judge that cannot see why (observed on dev item 204). Whether the judges should read the same annotated passages is a separate decision, to be tested offline first. Faithfulness (is each claim in a source shown) also remains a different question from whether the answer has the law right: this change is about the second.
@@ -3431,3 +3431,16 @@ refresh conflicts on public legal text.
 **Cost.** The first deploy recreates the Postgres container, for a few seconds. Its data is on
 the `pgdata` volume, and the old log goes with the container. A database error is found from the
 API's line (type and place) rather than Postgres's.
+
+### A ruling's passage with what the ruling decided (2026-12-15)
+
+**The failure.** A live answer flagged by the automatic check said the Migration Court of Appeal "has allowed a waiver of the residence requirement because of a marriage to a Swedish citizen" in MIG 2015:7. The ruling's outcome is in three places: the court's account of the old rules (a waiver *may* be given to a spouse), the headnote (not on that ground once the marriage has ended), and the assessment (a waiver *was* given, on special reasons: a widow with two children who are Swedish citizens). The answer model had the first only: the court's own text gets no note, and no passage carried the outcome. The judge, reading the headnote, said no waiver was given at all. Both erred for the same reason.
+
+**The change** (`parsing/ruling_parts.py`, `framed`; `answering/context.py`). With `ANSWER_RULING_NOTES` on, a ruling's passage that does not hold them comes with the ruling's headnote before it, and the appeal's first sentence (who appealed, what they asked for: "Migrationsverket överklagade … och yrkade att …") and the holding after it, joined by "[…]". Every word is the ruling's own, so it goes into the source's text: the judge, the quotation check and the citations see what the answer model sees. The model's copy notes each stretch as what it is, and the holding's note says when the appeal decided is Migrationsverket's. 683 of the 797 ruling passages are framed (median +609 characters), 429 of them with the appeal's sentence. Off: every passage as stored, as before.
+
+**Why the appeal's sentence.** Framed with the headnote and holding alone, the widow question was answered "her appeal was refused": the holding is only "Migrationsöverdomstolen avslår överklagandet", and the appeal was Migrationsverket's, against a lower court that had granted citizenship.
+
+**Measured** (Claude Haiku 5.5, eval-corpus-2026-12-13, notes on, 5 runs a side, judged): the 10 regression items and 4 invented questions on MIG 2015:7 and MIG 2011:18 (scratch, not golden items): correct 63 of 70 (main 53), faithful 67 (main 61); the ended-marriage question 5 of 5 (main 0: "the excerpt does not show the decision", once the reversed holding); a spouse abroad (MIG 2011:18, refused) 5 of 5 (main 0); the regression items 49 of 50 (main 47).
+
+**Known limit.** On "my Swedish husband died: can I still get a waiver?" (English), 3 of 5 answers still said the court "upheld Migrationsverket's refusal" (the Swedish ones: once said correctly that Migrationsverket's appeal was rejected and the applicant became a citizen). The outcome depends on who appealed and on a second ground the headnote does not decide; main's answers avoided the error only by stating no outcome. The judge, now reading the framed text, marked 2 of the 3 unfaithful.
+
