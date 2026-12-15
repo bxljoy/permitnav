@@ -770,3 +770,71 @@ def test_the_agency_note_only_when_it_alone_appealed_and_never_left_in_an_answer
     copied = "Svar. " + note_line.strip(rp.OPEN + rp.CLOSE) + " Mer."
     assert rp.BY_THE_AGENCY not in rp.without_notes(copied)
     assert rp.mentions_a_note("The appeal (see its claim above) was the agency's.")
+
+
+def _framed_from(kind: str, length: int = 300) -> rp.Framed:
+    found = rp.parts(RULING)
+    assert found is not None
+    part = next(p for p in found if p.kind == kind)
+    framed = rp.framed(RULING, RULING[part.start : part.start + length])
+    assert framed is not None and framed.shown is not None
+    return framed
+
+
+def test_the_courts_own_text_says_whose_it_is_when_it_stands_beside_the_appeal() -> None:
+    framed = _framed_from(rp.APPELLATE)
+    assert framed.shown is not None
+    stretches = framed.shown.split(f"\n\n{rp.GAP}\n\n")
+    court = next(s for s in stretches if "Kammarrätten i Stockholm" in s)
+    assert court.startswith(rp.OPEN)  # its own note, not left under the appeal's
+
+
+def test_a_passage_holding_the_holding_still_gets_who_appealed() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    holding = next(p for p in found if p.kind == rp.HOLDING)
+    framed = rp.framed(RULING, RULING[holding.start - 200 : holding.end])
+    assert framed is not None
+    assert "Migrationsverket överklagade migrationsdomstolens dom" in framed.text
+    assert framed.text.count("Migrationsöverdomstolen skriver av målet") == 1
+
+
+def test_a_passage_starting_inside_the_claim_is_widened_to_hold_all_of_it() -> None:
+    found = rp.parts(RULING)
+    assert found is not None
+    appeal = next(p for p in found if p.kind == rp.APPEAL)
+    framed = rp.framed(RULING, RULING[appeal.start + 40 : appeal.start + 300])
+    assert framed is not None
+    sentence = RULING[appeal.start : RULING.index(".", appeal.start) + 1]
+    assert framed.text.count(sentence) == 1  # whole, with who appealed, and once
+
+
+def test_a_dissent_gets_the_holding_before_it_in_the_rulings_order() -> None:
+    dissent = (
+        "\n\nSkiljaktig mening\n\nJustitieråd X är skiljaktig och anför följande."
+        " Jag anser att överklagandet ska bifallas."
+    )
+    ruling = RULING + dissent
+    found = rp.parts(ruling)
+    assert found is not None
+    if not any(p.kind == rp.DISSENT for p in found):
+        pytest.skip("the fixture's ending is not followed by a recognised dissent")
+    passage = ruling[ruling.index("Justitieråd X") :]
+    framed = rp.framed(ruling, passage)
+    assert framed is not None
+    assert framed.text.index("skriver av målet") < framed.text.index("Justitieråd X")
+
+
+def test_any_other_appeal_wording_keeps_the_agency_note_out() -> None:
+    first = (
+        "Migrationsverket överklagade migrationsdomstolens dom och yrkade att den skulle upphävas."
+    )
+    for other in (
+        " AA har också överklagat domen.",
+        " AA överklagade även migrationsdomstolens dom.",
+        " AA anslutningsöverklagade.",
+        " AA anslöt sig till överklagandet.",
+    ):
+        text = first + other
+        part = rp.Part(rp.APPEAL, 0, len(text))
+        assert not rp._agency_alone(text, [part], (0, len(first))), other
