@@ -260,6 +260,172 @@ def labelled(ruling: str, passage: str) -> str | None:
     return _BREAK.join(pieces) if pieces and other_voice else None
 
 
+_AGENCY_WORDS = "see its claim above"  # what is left of BY_THE_AGENCY copied in part
+BY_THE_AGENCY = (
+    "The appeal decided here is Migrationsverket's (see its claim above), not the applicant's."
+)
+GAP = "[…]"  # between stretches of a ruling's own text that are not next to each other
+MAX_OUTCOME_CHARS = 1200  # an ending longer than this is a ruling's whole end, not its outcome
+MAX_CLAIM_CHARS = 500  # the appeal's first sentence: who appealed and what they asked for
+# "Migrationsverket överklagade migrationsdomstolens dom och yrkade att …": a sentence ends at
+# a full stop before a capital letter ("bl.a. följande" does not end one).
+# Any other appeal in the appeal part: "överklagade", "har (också) överklagat", "överklagar",
+# a cross-appeal ("anslutningsöverklagade", "anslöt sig till överklagandet").
+_ANOTHER_APPEAL = re.compile(
+    # another party appealing, in any tense ("den överklagade domen" is the judgment, not one)
+    r"(?<!\bden )(?<!\bdet )(?<!\bde )\böverklaga(?:de|t|r)\b"
+    # joining the appeal or a cross-appeal, however worded ("anslöt sig till Migrationsverkets
+    # överklagande", "har anslutit sig till överklagandet"), or a claim of their own
+    r"|anslutningsöverklag|\bansl(?:öt|utit|uter) sig till\b[^.]{0,80}?överklag|för egen del",
+    re.I,
+)
+# Or at a full stop that ends its paragraph or the part (a sentence never runs into the next
+# paragraph).
+_SENTENCE_END = re.compile(r"\.(?=[ \t]+[A-ZÅÄÖ]|[ \t]*\n|\s*$)")
+# Who appealed the lower court's judgment, in the past or the perfect tense.
+_CLAIM_START = re.compile(
+    r"[^\n]{0,200}?\b(?:överklagade|har överklagat)"
+    r" (?:migrationsdomstolens|förvaltningsrättens|länsrättens|domstolens|domen)\b"
+)
+
+
+@dataclass(frozen=True)
+class Framed:
+    """A ruling's passage with the ruling's own statement of what it decided around it."""
+
+    text: str  # the ruling's own words: headnote, […], the passage, […], the holding
+    shown: str | None  # the same with editorial notes, for the model; None when none apply
+
+
+def framed(ruling: str, passage: str) -> Framed | None:
+    """The passage with the ruling's headnote before it and its holding after it, where the
+    passage does not already hold them. A passage from the middle of a ruling can hold the
+    court's account of the rules, or of what others decided, and none of what the court
+    itself decided (MIG 2015:7: "a waiver may be given to a spouse" in the rules, the opposite
+    for an ended marriage in the headnote, and a waiver on other grounds in the assessment).
+
+    Every word is the ruling's own; the stretches are joined by "[…]", so a quotation
+    across a gap is not one. None when nothing is added: the ruling has no parts, the
+    passage is not exactly one stretch of it, or it already holds both."""
+    if not passage or OPEN in ruling or CLOSE in ruling:
+        return None
+    offset = ruling.find(passage)
+    if offset < 0 or ruling.find(passage, offset + 1) >= 0:
+        return None
+    found = parts(ruling)
+    if found is None:
+        return None
+    end = offset + len(passage)
+    outcome = next(
+        (p for p in found if p.kind in (HOLDING, ENDING) and p.end - p.start <= MAX_OUTCOME_CHARS),
+        None,
+    )
+    # "The court rejects the appeal" says nothing without whose appeal it was: MIG 2015:7's
+    # holding, read alone, was taken for a refusal of the applicant, when Migrationsverket had
+    # appealed a grant. So wherever the holding is shown, so is the appeal's first sentence.
+    # A passage that holds part of the headnote or of the holding is widened to hold all of
+    # it: a holding cut after its heading says nothing.
+    for whole in (
+        next((p for p in found if p.kind == HEADNOTE), None),
+        outcome,
+    ):
+        if whole is not None and whole.start < end and whole.end > offset:
+            offset, end = min(offset, whole.start), max(end, whole.end)
+    claim = _claim(ruling, found) if outcome is not None else None
+    if claim is not None and claim[0] < end and claim[1] > offset:
+        # The passage holds the sentence or part of it: it is widened to hold all of it, so
+        # nothing is repeated and nothing is cut.
+        offset, end, claim = min(offset, claim[0]), max(end, claim[1]), None
+    head = next((p for p in found if p.kind == HEADNOTE and p.end <= offset), None)
+    tail = (
+        outcome if outcome is not None and (outcome.start >= end or outcome.end <= offset) else None
+    )
+    if (
+        head is None
+        and tail is None
+        and (offset, end) == (ruling.find(passage), ruling.find(passage) + len(passage))
+    ):
+        return None
+    agency = _agency_alone(ruling, found, _claim(ruling, found)) if outcome is not None else False
+
+    def stretch(part: Part) -> str:
+        return ruling[part.start : part.end].strip()
+
+    # The stretches in the ruling's order: (start, the ruling's words, the same noted).
+    pieces: list[tuple[int, str, str]] = [
+        (offset, ruling[offset:end], _with_notes(ruling, found, offset, end))
+    ]
+    if head is not None:
+        pieces.append((head.start, stretch(head), note(head) + _BREAK + stretch(head)))
+    if claim is not None:
+        appeal = next(p for p in found if p.start <= claim[0] < p.end)
+        said = ruling[claim[0] : claim[1]]
+        pieces.append((claim[0], said, note(appeal) + _BREAK + said))
+    if tail is not None:
+        pieces.append((tail.start, stretch(tail), note(tail) + _BREAK + stretch(tail)))
+    pieces.sort()
+    gap = f"{_BREAK}{GAP}{_BREAK}"
+    text = gap.join(words for _, words, _ in pieces)
+    shown = gap.join(noted for _, _, noted in pieces)
+    if outcome is not None and agency:
+        # Read alone, "avslår överklagandet" was taken for a refusal of the applicant.
+        for continued in (False, True):
+            mark = note(outcome, continued)
+            shown = shown.replace(mark, mark[: -len(CLOSE)] + f" {BY_THE_AGENCY}{CLOSE}")
+    return Framed(text, shown)
+
+
+def _with_notes(ruling: str, found: list[Part], start: int, end: int) -> str:
+    """ruling[start:end] with a note where each part of the ruling begins in it, the court's
+    own text included: framed, it stands beside others' words and must say whose it is."""
+    pieces: list[str] = []
+    for part in found:
+        if part.end <= start or part.start >= end:
+            continue
+        text = ruling[max(part.start, start) : min(part.end, end)]
+        if not text.strip():
+            continue
+        pieces.append(note(part, continued=part.start < start))
+        pieces.append(text.strip("\n"))
+    return _BREAK.join(pieces)
+
+
+def _claim(ruling: str, found: list[Part]) -> tuple[int, int] | None:
+    """Where the appeal's first sentence is in the ruling: "X överklagade migrationsdomstolens
+    dom och yrkade att …", the appeal of the lower court's judgment (never an appeal to the
+    lower court, which a lower court's account can also report). None when there is none."""
+    appeal = next((p for p in found if p.kind in (APPEAL, LOWER_COURT_AND_APPEAL)), None)
+    if appeal is None:
+        return None
+    match = _CLAIM_START.search(ruling, appeal.start, appeal.end)
+    if match is None:
+        return None
+    start = _paragraph_start(ruling, match.end())
+    start = max(start, appeal.start)
+    start += len(ruling[start : match.end()]) - len(ruling[start : match.end()].lstrip())
+    paragraph_end = ruling.find(_BREAK, match.end())
+    stop = min(appeal.end, start + MAX_CLAIM_CHARS)
+    if 0 <= paragraph_end < stop:
+        stop = paragraph_end
+    ends = _SENTENCE_END.search(ruling, match.end(), stop)
+    if ends is None:
+        return None
+    return start, ends.end()
+
+
+def _agency_alone(ruling: str, found: list[Part], claim: tuple[int, int] | None) -> bool:
+    """Whether Migrationsverket alone appealed the lower court's judgment: the claim begins
+    "Migrationsverket överklagade" and nothing else in the same part speaks of appealing
+    (another party's appeal, a cross-appeal, "har också överklagat"). In doubt: no."""
+    if claim is None or not ruling.startswith("Migrationsverket överklagade ", claim[0]):
+        return False
+    appeal = next(p for p in found if p.start <= claim[0] < p.end)
+    rest = ruling[claim[1] : appeal.end]
+    if appeal.kind != LOWER_COURT_AND_APPEAL:  # there, what comes before is the lower court's
+        rest = ruling[appeal.start : claim[0]] + rest
+    return _ANOTHER_APPEAL.search(rest) is None
+
+
 def _any_note() -> re.Pattern[str]:
     """A whole note's wording, whatever stands around it (a model may drop the fences or
     write other brackets). The lower court's name is the one part that varies."""
@@ -267,7 +433,10 @@ def _any_note() -> re.Pattern[str]:
         re.escape(label).replace(re.escape("{court}"), rf"[^{OPEN}{CLOSE}\n]{{1,150}}?")
         for label in LABELS.values()
     )
-    wording = rf"{re.escape(NOTE)}\. (?:What follows is )?(?:{labels})(?: \(continued\))?\."
+    wording = (
+        rf"{re.escape(NOTE)}\. (?:What follows is )?(?:{labels})(?: \(continued\))?\."
+        rf"(?: {re.escape(BY_THE_AGENCY)})?"
+    )
     return re.compile(rf"\s*[\[(]?{wording}[\])]?\s*")
 
 
@@ -279,6 +448,8 @@ def without_notes(text: str) -> str:
     fenced or with the fences dropped, and any stray fence. A note that stood between two
     paragraphs leaves them two paragraphs. Nothing else is removed: what is left of a note
     copied only in part stays, and `mentions_a_note` says so."""
+    if BY_THE_AGENCY in text:  # copied without the note it ends
+        text = re.sub(rf"[ \t]*{re.escape(BY_THE_AGENCY)}", "", text).strip()
     if OPEN not in text and CLOSE not in text and _NOTE_WORDS not in text.lower():
         return text
 
@@ -292,7 +463,12 @@ def without_notes(text: str) -> str:
 def mentions_a_note(text: str) -> bool:
     """Whether a text still carries a piece of a note after `without_notes`: one cut off or
     reworded. Where it ends cannot be told, so nothing is cut out; the text is refused."""
-    return _NOTE_WORDS in text.lower() or OPEN in text or CLOSE in text
+    return (
+        _NOTE_WORDS in text.lower()
+        or OPEN in text
+        or CLOSE in text
+        or _AGENCY_WORDS in text.lower()
+    )
 
 
 _ORDER = re.compile(
