@@ -898,7 +898,7 @@ def test_an_answer_refused_for_a_note_is_asked_again_saying_why(
             json.dumps(
                 {"kind": "answered", "answer": "The editorial note says the appeal argued X [S1]."}
             ),
-            json.dumps({"kind": "answered", "answer": "The appeal argued X [S1]."}),
+            json.dumps({"kind": "answered", "answer": "I överklagandet anfördes X [S1]."}),
         ]
     )
     llm = ScriptedLLM(lambda request: next(replies))
@@ -907,4 +907,5 @@ def test_an_answer_refused_for_a_note_is_asked_again_saying_why(
     )
     assert len(llm.requests) == 2
     assert llm.requests[1].messages[-1]["content"] == REASK_NOTE != REASK
-    assert answer.kind == "answered" and answer.text.startswith("The appeal argued X")
+    assert "language of the question" in REASK_NOTE  # QUESTION is Swedish
+    assert answer.kind == "answered" and answer.text.startswith("I överklagandet anfördes X")

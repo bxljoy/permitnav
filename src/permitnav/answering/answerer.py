@@ -101,13 +101,15 @@ REASK_ANSWER = (
 # (ruling_parts.mentions_a_note). The generic REASK said the JSON was wrong, so the model kept
 # the mention: all four such refusals seen in 2026-12 evals ("The editorial note says the
 # appeal argued …") failed again on the second reply (DESIGN.md).
+# The retry is not checked for its language, so the message asks for the question's own.
 REASK_NOTE = (
     "That reply could not be used: its answer mentions the editorial notes. The text in "
     f"{ruling_parts.OPEN} {ruling_parts.CLOSE} in a ruling's source is not part of the ruling "
     "or of any source: it only tells you whose words follow (the court's own, the appeal's, "
     "a lower instance's, the headnote). Never mention, quote or cite it. Say whose words they "
-    'are in your own terms instead ("the appeal argued", "the Migration Court of Appeal '
-    'held", "the headnote says"). Reply again with the same JSON object, without it.'
+    "are in your own terms instead, in the language of the question (in English, for example "
+    '"the appeal argued", "the Migration Court of Appeal held", "the headnote says"). Reply '
+    "again with the same JSON object, without it."
 )
 # Sent once when a readable answer is in the other language than the question (about one
 # Swedish question in ninety was answered in English, never the reverse; DESIGN.md).
