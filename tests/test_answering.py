@@ -953,8 +953,9 @@ def test_a_re_asked_reply_cut_off_once_is_asked_again_larger(
     assert [r.max_tokens for r in llm.requests] == [4000, 4000, 8000]
     assert llm.requests[2].messages == llm.requests[1].messages
     assert answer.kind == "answered" and answer.text.startswith("Done")
+    assert answer.completion is not None
     costs = [answer.completion.cost_usd, *(e.cost_usd for e in answer.earlier)]
-    assert sorted(costs) == [0.01, 0.02, 0.04]  # every call's cost is kept
+    assert sorted(c or 0.0 for c in costs) == [0.01, 0.02, 0.04]  # every call's cost is kept
 
 
 def test_the_re_ask_covers_a_missing_answer_field_and_costs_are_floats() -> None:
