@@ -272,7 +272,12 @@ MAX_CLAIM_CHARS = 500  # the appeal's first sentence: who appealed and what they
 # Any other appeal in the appeal part: "överklagade", "har (också) överklagat", "överklagar",
 # a cross-appeal ("anslutningsöverklagade", "anslöt sig till överklagandet").
 _ANOTHER_APPEAL = re.compile(
-    r"överklaga(?:de|t|r)\b|anslutningsöverklag|anslöt sig till överklag", re.I
+    # another party appealing, in any tense ("den överklagade domen" is the judgment, not one)
+    r"(?<!\bden )(?<!\bdet )(?<!\bde )\böverklaga(?:de|t|r)\b"
+    # joining the appeal or a cross-appeal, however worded ("anslöt sig till Migrationsverkets
+    # överklagande", "har anslutit sig till överklagandet"), or a claim of their own
+    r"|anslutningsöverklag|\bansl(?:öt|utit|uter) sig till\b[^.]{0,80}?överklag|för egen del",
+    re.I,
 )
 # Or at a full stop that ends its paragraph or the part (a sentence never runs into the next
 # paragraph).
@@ -415,7 +420,9 @@ def _agency_alone(ruling: str, found: list[Part], claim: tuple[int, int] | None)
     if claim is None or not ruling.startswith("Migrationsverket överklagade ", claim[0]):
         return False
     appeal = next(p for p in found if p.start <= claim[0] < p.end)
-    rest = ruling[appeal.start : claim[0]] + ruling[claim[1] : appeal.end]
+    rest = ruling[claim[1] : appeal.end]
+    if appeal.kind != LOWER_COURT_AND_APPEAL:  # there, what comes before is the lower court's
+        rest = ruling[appeal.start : claim[0]] + rest
     return _ANOTHER_APPEAL.search(rest) is None
 
 

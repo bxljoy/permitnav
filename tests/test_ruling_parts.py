@@ -834,6 +834,9 @@ def test_any_other_appeal_wording_keeps_the_agency_note_out() -> None:
         " AA överklagade även migrationsdomstolens dom.",
         " AA anslutningsöverklagade.",
         " AA anslöt sig till överklagandet.",
+        " AA anslöt sig till Migrationsverkets överklagande.",
+        " AA har anslutit sig till överklagandet.",
+        " AA yrkade för egen del att hon skulle beviljas medborgarskap.",
     ):
         text = first + other
         part = rp.Part(rp.APPEAL, 0, len(text))
@@ -866,3 +869,16 @@ def test_a_passage_cut_inside_the_holding_is_widened_to_the_whole_holding() -> N
     framed = rp.framed(RULING, RULING[holding.start - 300 : holding.start + 30])
     assert framed is not None
     assert framed.text.count("Migrationsöverdomstolen skriver av målet.") == 1
+
+
+def test_the_judgment_called_den_overklagade_domen_is_not_another_appeal() -> None:
+    first = (
+        "Migrationsverket överklagade migrationsdomstolens dom och yrkade att den skulle upphävas."
+    )
+    text = first + " Verket anförde att den överklagade domen var felaktig."
+    assert rp._agency_alone(text, [rp.Part(rp.APPEAL, 0, len(text))], (0, len(first)))
+    # In a part that also holds the lower court's account, its appeal to that court is not one.
+    lower = "AA överklagade beslutet till migrationsdomstolen, som biföll överklagandet. "
+    both = lower + first
+    part = rp.Part(rp.LOWER_COURT_AND_APPEAL, 0, len(both))
+    assert rp._agency_alone(both, [part], (len(lower), len(both)))
