@@ -910,10 +910,51 @@ def test_a_re_asked_reply_that_is_cut_off_says_it_was_too_long(
                 extra={"finish_reason": "length"},
             )
 
-    answer = Answerer(conn, stored, CutOffSecond(""), AnswerConfig(model="m")).answer(
+    llm = CutOffSecond("")
+    answer = Answerer(conn, stored, llm, AnswerConfig(model="m")).answer(
         "lönen", date(2026, 11, 20)
     )
+    assert [r.max_tokens for r in llm.requests] == [4000, 4000, 8000, 16000]
     assert answer.kind == "failed" and "too long" in answer.text
+
+
+@pytest.mark.db
+def test_a_re_asked_reply_cut_off_once_is_asked_again_larger(
+    conn: psycopg.Connection, stored: Retriever
+) -> None:
+    """Seen in the 2026-12 evals: a re-ask after a refused answer ran out at 4,000 tokens,
+    and without the doubling the person got "too long"."""
+    from permitnav.llm.port import Completion as C
+
+    class CutOffSecondOnly(ScriptedLLM):
+        def complete(self, request: CompletionRequest) -> C:
+            self.requests.append(request)
+            n = len(self.requests)
+            if n == 1:
+                return C(text="Prose.", model="m", cost_usd=0.01, extra={"finish_reason": "stop"})
+            if n == 2:
+                return C(
+                    text='{"kind": "answered", "answer": "Lo',
+                    model="m",
+                    cost_usd=0.02,
+                    extra={"finish_reason": "length"},
+                )
+            return C(
+                text='{"kind": "answered", "answer": "Done [S1]."}',
+                model="m",
+                cost_usd=0.04,
+                extra={"finish_reason": "stop"},
+            )
+
+    llm = CutOffSecondOnly("")
+    answer = Answerer(conn, stored, llm, AnswerConfig(model="m")).answer(
+        "lönen", date(2026, 11, 20)
+    )
+    assert [r.max_tokens for r in llm.requests] == [4000, 4000, 8000]
+    assert llm.requests[2].messages == llm.requests[1].messages
+    assert answer.kind == "answered" and answer.text.startswith("Done")
+    costs = [answer.completion.cost_usd, *(e.cost_usd for e in answer.earlier)]
+    assert sorted(costs) == [0.01, 0.02, 0.04]  # every call's cost is kept
 
 
 def test_the_re_ask_covers_a_missing_answer_field_and_costs_are_floats() -> None:

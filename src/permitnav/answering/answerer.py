@@ -2,8 +2,9 @@
 
 Plain RAG: retrieve, assemble sources, call the model, parse, check citations. A reply cut off
 at the token limit is retried with twice the tokens, up to MAX_TOKENS_CAP; an unreadable reply
-is asked for once more. So one answer takes one call, for about one question in eight two
-(measured 2026-11-27: DESIGN.md), at most four.
+is asked for once more, and that reply is doubled the same way if cut off. So one answer
+takes one call, for about one question in eight two (measured 2026-11-27: DESIGN.md), at most
+four.
 The prompt (prompts/answer.md) already allows one follow-up question, "not settled" and
 declining out-of-scope questions, so phase 5's agent is compared against a fair baseline (D21).
 
@@ -481,6 +482,11 @@ class Answerer:
                 ]
             try:
                 second = ask(reask)
+                # A re-asked reply cut off at the limit gets the same doubling as the first.
+                while second.extra.get("finish_reason") == "length" and max_tokens < MAX_TOKENS_CAP:
+                    earlier.append(second)
+                    max_tokens = min(MAX_TOKENS_CAP, max_tokens * 2)
+                    second = ask(reask)
             except LLMError:
                 second = None  # keep the first answer and what it cost
             if second is not None:
