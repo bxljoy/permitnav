@@ -2,8 +2,9 @@
 
 Plain RAG: retrieve, assemble sources, call the model, parse, check citations. A reply cut off
 at the token limit is retried with twice the tokens, up to MAX_TOKENS_CAP; an unreadable reply
-is asked for once more. So one answer takes one call, for about one question in eight two
-(measured 2026-11-27: DESIGN.md), at most four.
+is asked for once more, and that reply is doubled the same way if cut off. So one answer
+takes one call, for about one question in eight two (measured 2026-11-27: DESIGN.md), at most
+four.
 The prompt (prompts/answer.md) already allows one follow-up question, "not settled" and
 declining out-of-scope questions, so phase 5's agent is compared against a fair baseline (D21).
 
@@ -97,6 +98,20 @@ REASK_ANSWER = (
     'pointer to text that is not there (such as "see above") or only source markers. Reply '
     'again with the same JSON object, with the whole answer written out in the "answer" field.'
 )
+# Sent once when the answer repeated or talked about the editorial notes in a ruling's source
+# (ruling_parts.mentions_a_note). The generic REASK said the JSON was wrong, so the model kept
+# the mention: all four such refusals seen in 2026-12 evals ("The editorial note says the
+# appeal argued …") failed again on the second reply (DESIGN.md).
+# The retry is not checked for its language, so the message asks for the question's own.
+REASK_NOTE = (
+    "That reply could not be used: its answer mentions the editorial notes. The text in "
+    f"{ruling_parts.OPEN} {ruling_parts.CLOSE} in a ruling's source is not part of the ruling "
+    "or of any source: it only tells you whose words follow (the court's own, the appeal's, "
+    "a lower instance's, the headnote). Never mention, quote or cite it. Say whose words they "
+    "are in your own terms instead, in the language of the question (in English, for example "
+    '"the appeal argued", "the Migration Court of Appeal held", "the headnote says"). Reply '
+    "again with the same JSON object, without it."
+)
 # Sent once when a readable answer is in the other language than the question (about one
 # Swedish question in ninety was answered in English, never the reverse; DESIGN.md).
 REASK_LANGUAGE = (
@@ -105,6 +120,7 @@ REASK_LANGUAGE = (
     "from the sources in Swedish."
 )
 LANGUAGE_NAMES = {"sv": "Swedish", "en": "English"}
+NOTE_PROBLEM = "a piece of an editorial note in the answer"
 # An "answer" that is only a pointer to text that is not there. Seen 2026-11-26: the whole
 # answer was "(se ovan)"; the model had written the answer in its hidden reasoning. Matched
 # against the whole answer (see unusable_answer), never against part of one.
@@ -461,13 +477,16 @@ class Answerer:
                     {"role": "assistant", "content": completion.text},
                     {
                         "role": "user",
-                        "content": REASK_ANSWER
-                        if answer.problem.startswith("no answer")
-                        else REASK,
+                        "content": _reask_for(answer.problem),
                     },
                 ]
             try:
                 second = ask(reask)
+                # A re-asked reply cut off at the limit gets the same doubling as the first.
+                while second.extra.get("finish_reason") == "length" and max_tokens < MAX_TOKENS_CAP:
+                    earlier.append(second)
+                    max_tokens = min(MAX_TOKENS_CAP, max_tokens * 2)
+                    second = ask(reask)
             except LLMError:
                 second = None  # keep the first answer and what it cost
             if second is not None:
@@ -516,6 +535,15 @@ class Answerer:
         answer.earlier = earlier
         answer.search = search
         return answer
+
+
+def _reask_for(problem: str) -> str:
+    """What to say when asking again: what was wrong with the reply."""
+    if problem.startswith("no answer"):
+        return REASK_ANSWER
+    if problem == NOTE_PROBLEM:
+        return REASK_NOTE
+    return REASK
 
 
 def _relevant(question: str, hits: list[Hit], min_score: float) -> bool:
@@ -624,7 +652,7 @@ def parse_answer(completion: Completion, context: Context) -> Answer:
     elif noted and ruling_parts.mentions_a_note(raw_answer):
         # A note copied in part or reworded: where it ends cannot be told, so nothing is
         # cut out of the answer and the reply is asked for again.
-        problem = "a piece of an editorial note in the answer"
+        problem = NOTE_PROBLEM
     if problem:
         # Never shown as an answer: asked for once more, then this message (see _answer).
         return Answer(

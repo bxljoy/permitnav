@@ -882,3 +882,30 @@ def test_the_judgment_called_den_overklagade_domen_is_not_another_appeal() -> No
     both = lower + first
     part = rp.Part(rp.LOWER_COURT_AND_APPEAL, 0, len(both))
     assert rp._agency_alone(both, [part], (len(lower), len(both)))
+
+
+@pytest.mark.db
+def test_an_answer_refused_for_a_note_is_asked_again_saying_why(
+    conn: psycopg.Connection, ruling_hits: list[Hit], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen in the 2026-12 evals: "The editorial note says the appeal argued …" was refused,
+    and the generic re-ask (about the JSON) got the same mention back."""
+    from permitnav.answering.answerer import REASK, REASK_NOTE
+
+    monkeypatch.setenv("ANSWER_RULING_NOTES", "1")
+    replies = iter(
+        [
+            json.dumps(
+                {"kind": "answered", "answer": "The editorial note says the appeal argued X [S1]."}
+            ),
+            json.dumps({"kind": "answered", "answer": "I överklagandet anfördes X [S1]."}),
+        ]
+    )
+    llm = ScriptedLLM(lambda request: next(replies))
+    answer = Answerer(conn, Found(ruling_hits), llm, AnswerConfig(model="m", k=2)).answer(
+        QUESTION, as_of=AS_OF
+    )
+    assert len(llm.requests) == 2
+    assert llm.requests[1].messages[-1]["content"] == REASK_NOTE != REASK
+    assert "language of the question" in REASK_NOTE  # QUESTION is Swedish
+    assert answer.kind == "answered" and answer.text.startswith("I överklagandet anfördes X")
