@@ -2,7 +2,7 @@
 
 import pytest
 
-from permitnav.retrieval.terms import DUAL_EN, DUAL_SV, with_terms
+from permitnav.retrieval.terms import DUAL_EN, DUAL_SV, REASONS_EN, REASONS_SV, with_terms
 
 
 @pytest.mark.parametrize(
@@ -63,3 +63,53 @@ def test_an_english_question_about_keeping_ones_citizenship_gets_the_english_ter
 )
 def test_other_questions_are_searched_as_they_are(question):
     assert with_terms(question) == question
+
+
+@pytest.mark.parametrize(
+    ("question", "term"),
+    [
+        (
+            "My Swedish husband died last year. Can I still get a waiver of the residence"
+            " requirement for citizenship because I was married to a Swede?",
+            REASONS_EN,
+        ),
+        ("Kan jag få dispens från hemvistkravet för medborgarskap?", REASONS_SV),
+        ("Can I be exempted from the language requirement for citizenship?", REASONS_EN),
+        ("Finns det undantag från försörjningskravet för medborgarskap?", REASONS_SV),
+    ],
+)
+def test_a_waiver_of_a_citizenship_requirement_adds_special_reasons(
+    question: str, term: str
+) -> None:
+    assert with_terms(question) == f"{question} ({term})"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # already says it
+        "Kan man bli svensk medborgare trots att kraven inte är uppfyllda, om det finns särskilda"
+        " skäl och man vill ha dispens?",
+        "Can I get citizenship for special reasons without the waiver?",
+        # not about citizenship
+        "Can I get a waiver of the maintenance requirement for family reunification?",
+        # a release from Swedish citizenship, not a waiver
+        "Hur befrias man från svenskt medborgarskap?",
+        # a citizen named, but a permit question (review: these got the term)
+        "My husband is a Swedish citizen. Are we exempt from the maintenance requirement for"
+        " family reunification?",
+        "Min make är svensk medborgare, finns det undantag från försörjningskravet för"
+        " anhöriginvandring?",
+        "Är EU-medborgare undantagna från kravet på arbetstillstånd?",
+        "Is an EU citizen exempt from needing a work permit?",
+        "My wife has Swedish citizenship. Is there an exemption from the maintenance requirement"
+        " for family reunification?",
+    ],
+)
+def test_no_special_reasons_when_said_or_not_a_citizenship_waiver(question: str) -> None:
+    assert with_terms(question) == question
+
+
+def test_both_terms_when_both_apply() -> None:
+    question = "Can I keep my current citizenship, and is there a waiver for Swedish citizenship?"
+    assert with_terms(question) == f"{question} ({DUAL_EN}; {REASONS_EN})"
