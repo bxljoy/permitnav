@@ -56,9 +56,17 @@ DUAL_EN = "dual citizenship"
 # A waiver asked for ("dispens", "waive", "exemption", "undantag"), not a release from Swedish
 # citizenship ("befrias från"), ...
 _WAIVER = re.compile(r"\b(dispens\w*|undantag\w*|waiv\w*|exempt\w*|exception\w*)\b", _FLAGS)
-# ... from a citizenship requirement ...
+# ... from a citizenship requirement: citizenship itself, never a person who is a citizen ("my
+# husband is a Swedish citizen", "EU citizens"), which a permit question also states ...
 _CITIZENSHIP = re.compile(
-    r"\b(medborgarskap\w*|medborgare|naturali[sz]\w*|citizenship|citizen|hemvist\w*)\b", _FLAGS
+    r"\b(medborgarskap\w*|naturali[sz]\w*|citizenship|hemvistkrav\w*)\b", _FLAGS
+)
+# ... and not a permit question that mentions citizenship in passing ("my wife has Swedish
+# citizenship: are we exempt from the maintenance requirement for family reunification?").
+_PERMIT = re.compile(
+    r"\b(anhörig\w*|familjeåterförening\w*|reunification|work[- ]permits?|arbetstillstånd\w*"
+    r"|eu[- ]medborgar\w*|eu[- ]citizens?\w*)\b",
+    _FLAGS,
 )
 # ... that does not already say what grants one.
 _HAS_REASONS = re.compile(r"\b(särskild\w*\s+skäl|special\s+reasons?)\b", _FLAGS)
@@ -87,6 +95,6 @@ def _dual(query: str, swedish: bool) -> str | None:
 def _reasons(query: str, swedish: bool) -> str | None:
     if _HAS_REASONS.search(query) or not _WAIVER.search(query):
         return None
-    if not _CITIZENSHIP.search(query):
+    if not _CITIZENSHIP.search(query) or _PERMIT.search(query):
         return None
     return REASONS_SV if swedish else REASONS_EN

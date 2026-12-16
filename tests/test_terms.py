@@ -95,6 +95,15 @@ def test_a_waiver_of_a_citizenship_requirement_adds_special_reasons(
         "Can I get a waiver of the maintenance requirement for family reunification?",
         # a release from Swedish citizenship, not a waiver
         "Hur befrias man från svenskt medborgarskap?",
+        # a citizen named, but a permit question (review: these got the term)
+        "My husband is a Swedish citizen. Are we exempt from the maintenance requirement for"
+        " family reunification?",
+        "Min make är svensk medborgare, finns det undantag från försörjningskravet för"
+        " anhöriginvandring?",
+        "Är EU-medborgare undantagna från kravet på arbetstillstånd?",
+        "Is an EU citizen exempt from needing a work permit?",
+        "My wife has Swedish citizenship. Is there an exemption from the maintenance requirement"
+        " for family reunification?",
     ],
 )
 def test_no_special_reasons_when_said_or_not_a_citizenship_waiver(question: str) -> None:
