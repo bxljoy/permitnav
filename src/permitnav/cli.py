@@ -548,14 +548,14 @@ def _history_inputs(sfs: str):
         return None
     try:
         register = parse_register(raw.content.decode("utf-8"), sfs)
-        return inputs_from_register(register, _statute_kind(sfs))
+        return inputs_from_register(register, _statute_kind(sfs), _chapterless(sfs))
     except (ValueError, UnicodeDecodeError) as error:
         print(f"history {sfs}: register not readable: {error}")
         return None
 
 
 # Parsed act PDFs, kept for the process (pdfminer is slow; refresh fetches and ingests in
-# one run): (SFS number, content hash) -> ParsedAct.
+# one run): (SFS number, content hash, points if read without chapters) -> ParsedAct.
 _ACTS: dict = {}
 
 
@@ -566,14 +566,19 @@ def _parsed_acts(unreadable: list[str] | None = None) -> dict:
     from permitnav.sources.sfs_acts import acts_on_disk, latest_act
 
     acts = {}
+    chapterless = _chapterless_acts()
     for sfs in acts_on_disk(_raw_dir()):
         raw = latest_act(_raw_dir(), sfs)
         if raw is None:
             continue
-        key = (sfs, raw.content_hash)
+        key = (sfs, raw.content_hash, chapterless.get(sfs))
         if key not in _ACTS:
             try:
-                _ACTS[key] = parse_act(pdf_pages(raw.content), sfs)
+                pages = pdf_pages(raw.content)
+                if sfs in chapterless:
+                    _ACTS[key] = parse_act(pages, sfs, chapterless=True, points=chapterless[sfs])
+                else:
+                    _ACTS[key] = parse_act(pages, sfs)
             except Exception as error:  # noqa: BLE001  pypdf and pdfminer raise many kinds
                 if unreadable is not None:
                     unreadable.append(f"{sfs} ({type(error).__name__})")
@@ -582,13 +587,36 @@ def _parsed_acts(unreadable: list[str] | None = None) -> dict:
     return acts
 
 
-def _no_history(sfs: str) -> bool:
-    """The older-wording walk reads chapter and section numbers out of the amending acts;
-    statutes without chapters (the Citizenship Act and its ordinances) keep their current
-    wordings and the dates the register gives them, without older wordings."""
+def _chapterless(sfs: str) -> bool:
+    """A statute whose sections have no chapters (the Citizenship Act and its ordinances):
+    its acts are read without chapter headings and its unit ids have no chapter part."""
     from permitnav.parsing.references import CHAPTERLESS
 
     return f"sfs:{sfs}" in CHAPTERLESS
+
+
+def _chapterless_acts() -> dict[str, frozenset[int]]:
+    """The acts of statutes without chapters, which are printed without chapter headings:
+    the statutes themselves and every act their registers on disk name, each with the
+    transitional points it amends (printed after its sections). An act amends one statute,
+    so no act is read both ways."""
+    from permitnav.parsing.sfsr import amended_points, parse_register
+    from permitnav.sources.sfsr import latest_register
+
+    acts: dict[str, frozenset[int]] = {}
+    for sfs in STATUTES:
+        if not _chapterless(sfs):
+            continue
+        acts[sfs] = frozenset()
+        raw = latest_register(_raw_dir(), sfs)
+        if raw is None:
+            continue
+        try:
+            register = parse_register(raw.content.decode("utf-8"), sfs)
+        except (ValueError, UnicodeDecodeError):
+            continue  # reported where the register is read for the rebuild
+        acts |= {a.sfs: amended_points(a.scope) for a in register.acts}
+    return acts
 
 
 def _fetch_history_acts(http, statutes: Iterable[str]) -> list[str]:
@@ -599,8 +627,6 @@ def _fetch_history_acts(http, statutes: Iterable[str]) -> list[str]:
 
     failed: list[str] = []
     for sfs in statutes:
-        if _no_history(sfs):
-            continue
         inputs = _history_inputs(sfs)
         if inputs is None:
             continue  # the register fetch failed or is unreadable, reported already
@@ -609,7 +635,10 @@ def _fetch_history_acts(http, statutes: Iterable[str]) -> list[str]:
         acts: dict = {}
         for _ in range(6):  # each round follows the acts the previous round's acts name
             acts = _parsed_acts()
-            wanted = needed_acts(sfs, acts, inputs.in_force, inputs.scopes) - tried
+            wanted = (
+                needed_acts(sfs, acts, inputs.in_force, inputs.scopes, renumbered=inputs.renumbered)
+                - tried
+            )
             if not wanted:
                 break
             for number in sorted(wanted):
@@ -641,9 +670,6 @@ def _rebuild_history(conn, statutes: Iterable[str]) -> int:
         print(f"history: act PDFs not readable: {', '.join(unreadable)}")
         status = 1
     for sfs in statutes:
-        if _no_history(sfs):
-            print(f"history {sfs}: not built for a statute without chapters (current wordings)")
-            continue
         inputs = _history_inputs(sfs)
         if inputs is None or sfs not in acts:
             print(f"history {sfs}: register or statute PDF missing; fetch --source sfsr first")
@@ -657,7 +683,7 @@ def _rebuild_history(conn, statutes: Iterable[str]) -> int:
                 downloads[number] = _record_download(conn, raw)[0]
             report = rebuild_history(
                 conn, inputs.statute, acts, inputs.in_force, inputs.kinds, downloads,
-                datetime.now(UTC), inputs.scopes,
+                datetime.now(UTC), inputs.scopes, renumbered=inputs.renumbered,
             )  # fmt: skip
         stops = ", ".join(f"{n} {why}" for why, n in report.stops.most_common())
         print(

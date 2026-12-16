@@ -156,14 +156,18 @@ SCOPE_PART = re.compile(
 )
 HEADING_ITEM = re.compile(
     r",?\s*rubr(?:iker|\.)\s+(?:närmast\s+)?(?:före|efter)\s+[^§;]*?§§?|,?\s*rubr\.[^,;]*"
+    # a heading moved: "sätts närmast före nya 2 resp. nya 4 §" (2014:481) changes no section
+    r"|,?\s*sätts\s+(?:närmast\s+)?(?:före|efter)\s+[^§;]*?§§?"
 )
 OPS = {"upph": "upph", "ändr": "ändr", "ändring": "ändr", "ny": "ny", "nya": "ny"}
 
 
-def parse_scope(scope: str) -> list[ScopeItem]:
+def parse_scope(scope: str, chapterless: bool = False) -> list[ScopeItem]:
     """The register's "Omfattning" line: which sections (or whole chapters) an act repealed,
     changed or added. "upph. 4 kap., 1 kap. 3, 6 a §§; ändr. 5 kap. 16 a–18 §§; nya 9 a kap."
-    Headings ("rubr. närmast före 1 kap. 3 §") and renumberings are left out."""
+    Headings ("rubr. närmast före 1 kap. 3 §") and renumberings are left out (for a statute
+    without chapters, see `renumbered`). Without chapters ("upph. 7, 9, 13 §§") every section
+    is in the chapter ""."""
     items: list[ScopeItem] = []
     for clause in scope.split(";"):
         clause = clause.strip()
@@ -174,7 +178,7 @@ def parse_scope(scope: str) -> list[ScopeItem]:
         op, rest = OPS[head.group(1)], HEADING_ITEM.sub(" ", head.group(2))
         if "betecknas" in rest:
             continue
-        chapter: str | None = None
+        chapter: str | None = "" if chapterless else None
         for part in SCOPE_PART.finditer(rest):
             if part.group(1):
                 chapter = _spaced(part.group(1))
@@ -186,6 +190,41 @@ def parse_scope(scope: str) -> list[ScopeItem]:
                 first = _spaced(part.group(2))
                 items.append(ScopeItem(op, chapter, first, _spaced(part.group(3) or part.group(2))))
     return items
+
+
+POINTS = re.compile(r"\bp\.?\s*(\d+(?:\s*(?:,|och|–|-)\s*\d+)*)\s+(?:ikrafttr|övergångsbest)")
+
+
+def amended_points(scope: str) -> frozenset[int]:
+    """The transitional points an act repeals or changes ("p 4 övergångsbest.", "p. 2
+    ikrafttr.- och övergångsbest."): an act changing one prints it after its sections."""
+    points: set[int] = set()
+    for match in POINTS.finditer(scope):
+        numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
+        if re.search(r"[–-]", match.group(1)) and len(numbers) == 2:
+            points.update(range(numbers[0], numbers[1] + 1))
+        else:
+            points.update(numbers)
+    return frozenset(points)
+
+
+RENUMBERED = re.compile(
+    rf"nuvarande ((?:{NUM}(?:, | och ))*{NUM}) §§? betecknas ((?:{NUM}(?:, | och ))*{NUM}) §§?"
+)
+
+
+def renumbered(scope: str) -> dict[str, str]:
+    """A statute without chapters: the sections an act renumbered, new number -> former one.
+    "nuvarande 12 § betecknas 11 c §" -> {"11 c": "12"}; "nuvarande 1, 2, 3 §§ betecknas 2, 3,
+    4 §§" -> {"2": "1", "3": "2", "4": "3"}. Its amending acts print such a section without a
+    footnote naming its former number (SFS 2026:447), so only the register says what it was.
+    Lists of unequal length are not guessed at: nothing for that clause."""
+    found: dict[str, str] = {}
+    for match in RENUMBERED.finditer(scope):
+        old, new = (re.split(r", | och ", group) for group in match.groups())
+        if len(old) == len(new):
+            found.update({_spaced(n): _spaced(o) for o, n in zip(old, new, strict=True)})
+    return found
 
 
 def _spaced(number: str) -> str:

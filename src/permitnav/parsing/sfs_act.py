@@ -6,6 +6,9 @@ whose wording it replaces ("Senaste lydelse 2018:319"); a section without one is
 replaces the statute's original wording. That is what lets older wordings be rebuilt: the
 wording before act A is the text of the same section in the act its footnote names.
 
+A statute without chapters (the Citizenship Act, its ordinances) is amended by acts without
+chapter headings: `parse_act(..., chapterless=True)` reads their sections with chapter "".
+
 The layout this reads (svenskforfattningssamling.se from 2018, printed SFS before):
     page number / "SFS 2024:1220" header lines, then body lines;
     "5 kap."                     a chapter heading;
@@ -49,11 +52,16 @@ BODY_END = re.compile(
     r"^(?:\d\. )?Denn[ae] (?:lag|förordning)|^På regeringens vägnar|^Övergångsbestämmelser"
 )
 ENDS_SENTENCE = (".", ":", ";", ",")
+# An act without chapters may also amend one of the statute's transitional points, printed
+# after the last section with no heading: "4.12    Den som har förlorat …" (SFS 2024:423).
+# Only a point the register names for the act (`points`) ends the body there: a numbered
+# item of a section can look the same ("6. Sveriges demokratiska statsskick").
+NUMBERED = re.compile(r"^(\d+)\.(?:\d{1,3})?\s+[A-ZÅÄÖ]")
 
 
 @dataclass
 class ActSection:
-    chapter: str  # "6 a"
+    chapter: str  # "6 a"; "" in a statute without chapters
     section: str  # "18 a"
     text: str  # paragraphs joined by a blank line, as the consolidated text stores them
     footnote: str = ""  # the section's footnote, if any
@@ -63,7 +71,8 @@ class ActSection:
     footnote_missing: bool = False  # it has a footnote number whose text was not found
 
     def unit_suffix(self) -> str:
-        return f"{self.chapter.replace(' ', '')}kap/{self.section.replace(' ', '')}§"
+        section = f"{self.section.replace(' ', '')}§"
+        return f"{self.chapter.replace(' ', '')}kap/{section}" if self.chapter else section
 
 
 @dataclass
@@ -72,6 +81,10 @@ class ParsedAct:
     sections: list[ActSection] = field(default_factory=list)
     footnotes: dict[int, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # Body text printed after the signature ("… departementet)"): a table set apart from its
+    # section, as the fee table of SFS 2014:532 11 § is. A section of such an act that
+    # announces a list ("enligt följande:") may lack it.
+    displaced: bool = False
 
 
 def pdf_pages(content: bytes) -> list[str]:
@@ -109,7 +122,11 @@ def mend_split_words(text: str, vocabulary: set[str]) -> str:
     return "".join(out)
 
 
-def parse_act(pages: list[str], sfs: str) -> ParsedAct:
+def parse_act(
+    pages: list[str], sfs: str, chapterless: bool = False, points: frozenset[int] = frozenset()
+) -> ParsedAct:
+    """`chapterless`: an act of a statute without chapters; `points`: the transitional points
+    the register says it amends (`parsing.sfsr.amended_points`)."""
     act = ParsedAct(sfs)
     body: list[str] = []
     next_note = 1
@@ -124,7 +141,7 @@ def parse_act(pages: list[str], sfs: str) -> ParsedAct:
         for number, text in _footnotes(lines[start:], next_note):
             act.footnotes[number] = text
             next_note = number + 1
-    _read_body(act, body)
+    _read_body(act, body, chapterless, points)
     return act
 
 
@@ -166,8 +183,16 @@ def _footnotes(lines: list[str], next_note: int) -> list[tuple[int, str]]:
     return [(n, " ".join(parts)) for n, parts in notes]
 
 
-def _read_body(act: ParsedAct, lines: list[str]) -> None:
-    chapter: str | None = None
+def _read_body(
+    act: ParsedAct,
+    lines: list[str],
+    chapterless: bool = False,
+    points: frozenset[int] = frozenset(),
+) -> None:
+    # Without chapters every section is in the one chapter "": the enacting clause ends at
+    # the first section, "8 §3    En utlänning …" or, in the printed SFS, "1 §" on a line
+    # of its own.
+    chapter: str | None = "" if chapterless else None
     current: tuple[ActSection, list[str], int | None] | None = None
     started = False
     last_key: tuple[str, tuple[int, str]] | None = None
@@ -191,11 +216,18 @@ def _read_body(act: ParsedAct, lines: list[str]) -> None:
             section.renumbered = section.old_number is not None
         act.sections.append(section)
 
-    for raw in lines:
+    for at, raw in enumerate(lines):
         line = raw.strip()
-        if started and BODY_END.match(line):
+        # "Denna förordning innehåller …" can open a section (2001:218 1 §): only after
+        # a section's first line does it end the body, in an act without chapters.
+        opens_section = chapterless and current is not None and not current[1]
+        if started and BODY_END.match(line) and not opens_section:
+            act.displaced = _after_signature(lines[at:])
             break
-        heading = CHAPTER.match(line)
+        if current is not None and _a_named_point(line, current[1], points):
+            act.warnings.append(f"body ended at transitional point {line.split('.', 1)[0]}")
+            break
+        heading = None if chapterless else CHAPTER.match(line)
         if heading and (heading.group(2) is None or heading.group(2)[0].isupper()):
             close()
             current, chapter, started = None, heading.group(1), True
@@ -208,9 +240,11 @@ def _read_body(act: ParsedAct, lines: list[str]) -> None:
             named = set(re.findall(r"(\d+(?: [a-z])?) kap\.", " ".join(clause)))
             if len(named) == 1:
                 chapter, started = named.pop(), True
+        if found and chapterless and not started and (not rest or rest[0].isupper()):
+            started = True
         if not started:
             clause.append(line)
-        if found and chapter is not None and (not rest or rest[0].isupper()):
+        if found and chapter is not None and started and (not rest or rest[0].isupper()):
             key = (chapter, _order(found.group(1)))
             if last_key is None or key[0] != last_key[0] or key[1] > last_key[1]:
                 close()
@@ -225,6 +259,27 @@ def _read_body(act: ParsedAct, lines: list[str]) -> None:
     close()
     if not act.sections:
         act.warnings.append("no sections found")
+
+
+def _after_signature(lines: list[str]) -> bool:
+    """Whether body text follows the signature's department line ("(Justitiedepartementet)").
+    The page's footnotes are already set apart, so anything after it is displaced text."""
+    for i, line in enumerate(lines):
+        if re.search(r"departementet\)$", line.strip()):
+            return any(rest.strip() for rest in lines[i + 1 :])
+    return False
+
+
+def _a_named_point(line: str, section_lines: list[str], points: frozenset[int]) -> bool:
+    """A transitional point the register names for the act, after a section's last sentence:
+    a numbered item follows a line that leads into the list ("underrätta", "följande:",
+    "Skatteverket, och") or continues one ("2." after "1.")."""
+    numbered = NUMBERED.match(line)
+    if numbered is None or (number := int(numbered.group(1))) not in points:
+        return False
+    if not section_lines or not section_lines[-1].rstrip().endswith("."):
+        return False
+    return not any(earlier.startswith(f"{number - 1}.") for earlier in section_lines)
 
 
 def _strip_note_marks(text: str, footnotes: dict[int, str]) -> str:
