@@ -11,7 +11,7 @@ import pytest
 
 from permitnav.corpus.history import Statute, needed_acts, rebuild_history
 from permitnav.parsing.sfs_act import ActSection, ParsedAct, parse_act
-from permitnav.parsing.sfsr import parse_scope, renumbered
+from permitnav.parsing.sfsr import amended_points, parse_scope, renumbered
 
 # Laid out like SFS 2026:447: the enacting clause, sections without chapter headings, a
 # renumbered section printed without a footnote, and (as SFS 2024:423 does) one of the
@@ -62,7 +62,7 @@ Ansökan om naturalisation 1 500 kronor"""
 
 
 def test_an_act_without_chapters_gives_its_sections_with_chapter_empty() -> None:
-    act = parse_act([AMENDING], "2026:447", chapterless=True)
+    act = parse_act([AMENDING], "2026:447", chapterless=True, points=frozenset({4}))
     sections = {s.section: s for s in act.sections}
     assert list(sections) == ["11", "11 c", "12"]
     assert all(s.chapter == "" for s in act.sections)
@@ -76,6 +76,22 @@ def test_an_act_without_chapters_gives_its_sections_with_chapter_empty() -> None
         == "Ett utländskt barn kan efter ansökan beviljas svenskt medborgarskap."
     )
     assert not act.displaced
+    assert act.warnings == ["body ended at transitional point 4"]
+
+
+def test_only_a_point_the_register_names_ends_the_body() -> None:
+    page = (
+        "dels att 5 § ska ha följande lydelse.\n"
+        "5 §    Migrationsverket ska underrätta\n"
+        "1. Skatteverket, och\n"
+        "2. Länsstyrelsen i Stockholms län.\n"
+        "1.2    Den som har anmält före ikraftträdandet prövas enligt äldre föreskrifter.\n"
+        "Denna förordning träder i kraft den 1 juli 2026."
+    )
+    (named,) = parse_act([page], "2026:1", chapterless=True, points=frozenset({1})).sections
+    assert named.text.endswith("2. Länsstyrelsen i Stockholms län.")  # point 1 cut off
+    (unnamed,) = parse_act([page], "2026:1", chapterless=True).sections
+    assert "Länsstyrelsen" in unnamed.text  # a capitalised "2." is an item, never guessed
 
 
 def test_the_printed_sfs_puts_each_section_number_on_a_line_of_its_own() -> None:
@@ -102,11 +118,17 @@ def test_the_register_gives_scope_and_renumberings_without_chapters() -> None:
         ("ny", "", "12"), ("ny", "", "12 a"),
     ]  # fmt: skip
     assert parse_scope(scope) == []  # read as chaptered, no chapter is named: nothing
+    assert amended_points(scope) == {4}
     assert renumbered(scope) == {"11 c": "12"}
     assert renumbered("nuvarande 1, 2, 3 §§ betecknas 2, 3, 4 §§") == {
         "2": "1", "3": "2", "4": "3",
     }  # fmt: skip
     assert renumbered("nuvarande 1, 2 §§ betecknas 3 §") == {}  # not guessed
+    # SFS 2014:481: a heading moved before the new 2 and 4 §§ changes neither section
+    moved = "ändr. 6 §, p 4 övergångsbest., sätts närmast före nya 2 resp. nya 4 §; nya 1 §"
+    assert [(i.op, i.first) for i in parse_scope(moved, chapterless=True)] == [
+        ("ändr", "6"), ("ny", "1"),
+    ]  # fmt: skip
 
 
 # --- the walk back ----------------------------------------------------------------------

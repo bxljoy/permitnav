@@ -555,7 +555,7 @@ def _history_inputs(sfs: str):
 
 
 # Parsed act PDFs, kept for the process (pdfminer is slow; refresh fetches and ingests in
-# one run): (SFS number, content hash, read without chapters) -> ParsedAct.
+# one run): (SFS number, content hash, points if read without chapters) -> ParsedAct.
 _ACTS: dict = {}
 
 
@@ -571,10 +571,14 @@ def _parsed_acts(unreadable: list[str] | None = None) -> dict:
         raw = latest_act(_raw_dir(), sfs)
         if raw is None:
             continue
-        key = (sfs, raw.content_hash, sfs in chapterless)
+        key = (sfs, raw.content_hash, chapterless.get(sfs))
         if key not in _ACTS:
             try:
-                _ACTS[key] = parse_act(pdf_pages(raw.content), sfs, chapterless=sfs in chapterless)
+                pages = pdf_pages(raw.content)
+                if sfs in chapterless:
+                    _ACTS[key] = parse_act(pages, sfs, chapterless=True, points=chapterless[sfs])
+                else:
+                    _ACTS[key] = parse_act(pages, sfs)
             except Exception as error:  # noqa: BLE001  pypdf and pdfminer raise many kinds
                 if unreadable is not None:
                     unreadable.append(f"{sfs} ({type(error).__name__})")
@@ -591,25 +595,27 @@ def _chapterless(sfs: str) -> bool:
     return f"sfs:{sfs}" in CHAPTERLESS
 
 
-def _chapterless_acts() -> set[str]:
+def _chapterless_acts() -> dict[str, frozenset[int]]:
     """The acts of statutes without chapters, which are printed without chapter headings:
-    the statutes themselves and every act their registers on disk name. An act amends one
-    statute, so no act is read both ways."""
-    from permitnav.parsing.sfsr import parse_register
+    the statutes themselves and every act their registers on disk name, each with the
+    transitional points it amends (printed after its sections). An act amends one statute,
+    so no act is read both ways."""
+    from permitnav.parsing.sfsr import amended_points, parse_register
     from permitnav.sources.sfsr import latest_register
 
-    acts: set[str] = set()
+    acts: dict[str, frozenset[int]] = {}
     for sfs in STATUTES:
         if not _chapterless(sfs):
             continue
-        acts.add(sfs)
+        acts[sfs] = frozenset()
         raw = latest_register(_raw_dir(), sfs)
         if raw is None:
             continue
         try:
-            acts |= {a.sfs for a in parse_register(raw.content.decode("utf-8"), sfs).acts}
+            register = parse_register(raw.content.decode("utf-8"), sfs)
         except (ValueError, UnicodeDecodeError):
             continue  # reported where the register is read for the rebuild
+        acts |= {a.sfs: amended_points(a.scope) for a in register.acts}
     return acts
 
 

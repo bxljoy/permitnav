@@ -54,8 +54,8 @@ BODY_END = re.compile(
 ENDS_SENTENCE = (".", ":", ";", ",")
 # An act without chapters may also amend one of the statute's transitional points, printed
 # after the last section with no heading: "4.12    Den som har förlorat …" (SFS 2024:423).
-# Unlike a numbered item of a section ("6. Sveriges demokratiska statsskick"), its number
-# does not continue a list the section has begun.
+# Only a point the register names for the act (`points`) ends the body there: a numbered
+# item of a section can look the same ("6. Sveriges demokratiska statsskick").
 NUMBERED = re.compile(r"^(\d+)\.(?:\d{1,3})?\s+[A-ZÅÄÖ]")
 
 
@@ -122,7 +122,11 @@ def mend_split_words(text: str, vocabulary: set[str]) -> str:
     return "".join(out)
 
 
-def parse_act(pages: list[str], sfs: str, chapterless: bool = False) -> ParsedAct:
+def parse_act(
+    pages: list[str], sfs: str, chapterless: bool = False, points: frozenset[int] = frozenset()
+) -> ParsedAct:
+    """`chapterless`: an act of a statute without chapters; `points`: the transitional points
+    the register says it amends (`parsing.sfsr.amended_points`)."""
     act = ParsedAct(sfs)
     body: list[str] = []
     next_note = 1
@@ -137,7 +141,7 @@ def parse_act(pages: list[str], sfs: str, chapterless: bool = False) -> ParsedAc
         for number, text in _footnotes(lines[start:], next_note):
             act.footnotes[number] = text
             next_note = number + 1
-    _read_body(act, body, chapterless)
+    _read_body(act, body, chapterless, points)
     return act
 
 
@@ -179,7 +183,12 @@ def _footnotes(lines: list[str], next_note: int) -> list[tuple[int, str]]:
     return [(n, " ".join(parts)) for n, parts in notes]
 
 
-def _read_body(act: ParsedAct, lines: list[str], chapterless: bool = False) -> None:
+def _read_body(
+    act: ParsedAct,
+    lines: list[str],
+    chapterless: bool = False,
+    points: frozenset[int] = frozenset(),
+) -> None:
     # Without chapters every section is in the one chapter "": the enacting clause ends at
     # the first section, "8 §3    En utlänning …" or, in the printed SFS, "1 §" on a line
     # of its own.
@@ -215,7 +224,8 @@ def _read_body(act: ParsedAct, lines: list[str], chapterless: bool = False) -> N
         if started and BODY_END.match(line) and not opens_section:
             act.displaced = _after_signature(lines[at:])
             break
-        if started and chapterless and current is not None and _starts_a_point(line, current[1]):
+        if current is not None and _a_named_point(line, current[1], points):
+            act.warnings.append(f"body ended at transitional point {line.split('.', 1)[0]}")
             break
         heading = None if chapterless else CHAPTER.match(line)
         if heading and (heading.group(2) is None or heading.group(2)[0].isupper()):
@@ -260,10 +270,14 @@ def _after_signature(lines: list[str]) -> bool:
     return False
 
 
-def _starts_a_point(line: str, section_lines: list[str]) -> bool:
-    """A numbered line, capitalised, whose number continues no list in the section so far."""
+def _a_named_point(line: str, section_lines: list[str], points: frozenset[int]) -> bool:
+    """A transitional point the register names for the act, after a section's last sentence:
+    a numbered item follows a line that leads into the list ("underrätta", "följande:",
+    "Skatteverket, och") or continues one ("2." after "1.")."""
     numbered = NUMBERED.match(line)
-    if numbered is None or (number := int(numbered.group(1))) == 1:
+    if numbered is None or (number := int(numbered.group(1))) not in points:
+        return False
+    if not section_lines or not section_lines[-1].rstrip().endswith("."):
         return False
     return not any(earlier.startswith(f"{number - 1}.") for earlier in section_lines)
 

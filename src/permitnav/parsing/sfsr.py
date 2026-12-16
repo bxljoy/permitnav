@@ -156,6 +156,8 @@ SCOPE_PART = re.compile(
 )
 HEADING_ITEM = re.compile(
     r",?\s*rubr(?:iker|\.)\s+(?:närmast\s+)?(?:före|efter)\s+[^§;]*?§§?|,?\s*rubr\.[^,;]*"
+    # a heading moved: "sätts närmast före nya 2 resp. nya 4 §" (2014:481) changes no section
+    r"|,?\s*sätts\s+(?:närmast\s+)?(?:före|efter)\s+[^§;]*?§§?"
 )
 OPS = {"upph": "upph", "ändr": "ändr", "ändring": "ändr", "ny": "ny", "nya": "ny"}
 
@@ -188,6 +190,22 @@ def parse_scope(scope: str, chapterless: bool = False) -> list[ScopeItem]:
                 first = _spaced(part.group(2))
                 items.append(ScopeItem(op, chapter, first, _spaced(part.group(3) or part.group(2))))
     return items
+
+
+POINTS = re.compile(r"\bp\.?\s*(\d+(?:\s*(?:,|och|–|-)\s*\d+)*)\s+(?:ikrafttr|övergångsbest)")
+
+
+def amended_points(scope: str) -> frozenset[int]:
+    """The transitional points an act repeals or changes ("p 4 övergångsbest.", "p. 2
+    ikrafttr.- och övergångsbest."): an act changing one prints it after its sections."""
+    points: set[int] = set()
+    for match in POINTS.finditer(scope):
+        numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
+        if re.search(r"[–-]", match.group(1)) and len(numbers) == 2:
+            points.update(range(numbers[0], numbers[1] + 1))
+        else:
+            points.update(numbers)
+    return frozenset(points)
 
 
 RENUMBERED = re.compile(
