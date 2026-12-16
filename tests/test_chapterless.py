@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from permitnav.answering.context import _section_of
-from permitnav.cli import _no_history
+from permitnav.cli import _chapterless
 from permitnav.parsing.references import (
     STATUTE_NAMES,
     cited_units,
@@ -171,9 +171,9 @@ def test_the_answer_context_reads_chapterless_ids() -> None:
     assert _section_of("sfs:2005:716/6akap/2a§") == ("sfs:2005:716", "6 a", "2 a")
 
 
-def test_no_older_wordings_are_walked_for_statutes_without_chapters() -> None:
-    assert _no_history("2001:82") and _no_history("2026:451")
-    assert not _no_history("2005:716")
+def test_statutes_without_chapters_are_known_by_number() -> None:
+    assert _chapterless("2001:82") and _chapterless("2026:451")
+    assert not _chapterless("2005:716")
 
 
 def test_a_section_in_both_aliens_statutes_lists_the_law_first() -> None:
@@ -340,7 +340,9 @@ def test_migrationsverkets_citizenship_pages_are_in_scope() -> None:
     assert not in_scope(site + news)
 
 
-def test_citizenship_rulings_are_kept_without_links_to_renumbered_sections() -> None:
+def test_citizenship_rulings_link_the_sections_they_cite() -> None:
+    """A ruling's "12 §" is linked by number; the link resolves to the wording on its decision
+    date, which the rebuilt history holds (the waiver, before 6 June 2026)."""
     from permitnav.parsing.ruling import parse_rulings
 
     record = {
@@ -359,13 +361,18 @@ def test_citizenship_rulings_are_kept_without_links_to_renumbered_sections() -> 
     }
     (unit,) = parse_rulings(json.dumps([record]).encode()).units
     assert unit.unit_id == "mig:2023:8"
-    assert unit.links == (("cites", "sfs:2005:716/5kap/5§"),)
+    assert unit.links == (
+        ("cites", "sfs:2001:82/11§"),
+        ("cites", "sfs:2001:82/12§"),
+        ("cites", "sfs:2005:716/5kap/5§"),
+    )
 
 
 @pytest.mark.db
 def test_a_rulings_citizenship_citations_are_not_followed(conn) -> None:
     """A ruling's "12 §" of the Citizenship Act is the section as numbered when it was decided:
-    only today's wordings are stored, so the citation is not followed (nor linked)."""
+    followed on the question's date it would be today's 12 § (on children), so it is not followed
+    (it is linked, on its decision date: test_citizenship_rulings_link_the_sections_they_cite)."""
     from datetime import UTC, datetime
 
     from permitnav.corpus.store import ingest_rulings

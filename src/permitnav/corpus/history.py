@@ -22,6 +22,11 @@ text (2006), or a step that cannot be taken. Stops, each counted with its reason
 
 A renumbered section ("Senaste lydelse av tidigare 9 § 2013:606") had another number before:
 its earlier wordings are stored under that number, which is what the section was called then.
+In a statute without chapters (the Citizenship Act) the act may print a renumbered section
+with no footnote at all (SFS 2026:447: "nuvarande 12 § betecknas 11 c §"), so the register's
+renumbering gives its former number (`Inputs.renumbered`). A number can then hold two
+sections over time: the Citizenship Act's 12 § is the waiver of the requirements until
+5 June 2026 and a rule on children from 6 June, as the number meant on each date.
 
 Rebuilt wordings are ordinary dated versions (time basis 'valid'), with the act's PDF as
 their download, so the consolidated-text ingest never treats them as its own.
@@ -40,6 +45,7 @@ import psycopg
 from permitnav.corpus.store import text_hash
 from permitnav.parsing.sfs_act import ActSection, ParsedAct
 from permitnav.parsing.sfsr import Register, ScopeItem, parse_scope, scope_names
+from permitnav.parsing.sfsr import renumbered as renumbered_in
 
 CUTOFF = date(2023, 1, 1)
 
@@ -62,6 +68,7 @@ class Statute:
     sfs: str  # "2005:716"
     in_force: date  # its own in-force date, for the wording as enacted
     kind: str  # "Lag" or "Förordning": how its act markers read
+    chapterless: bool = False  # sections numbered without chapters ("sfs:2001:82/11a§")
 
 
 def rebuild_history(
@@ -74,8 +81,10 @@ def rebuild_history(
     seen: datetime,
     scopes: Mapping[str, list[ScopeItem]],  # the register's scope of each amending act
     cutoff: date = CUTOFF,
+    renumbered: Mapping[str, Mapping[str, str]] | None = None,  # act -> {new: former number}
 ) -> HistoryReport:
     report = HistoryReport()
+    renumbered = renumbered or {}
     timeline = _Timeline(in_force, scopes)
     document = f"sfs:{statute.sfs}"
     rows = conn.execute(
@@ -95,7 +104,7 @@ def rebuild_history(
         report.sections += 1
         chapter, number = _numbers(unit_id)
         _walk(conn, report, statute, acts, in_force, kinds, downloads, seen, cutoff, timeline,
-              unit_id, chapter, number, act_sfs, start)  # fmt: skip
+              unit_id, chapter, number, act_sfs, start, renumbered)  # fmt: skip
     conn.execute("SET CONSTRAINTS one_wording_per_day DEFERRED")
     return report
 
@@ -116,6 +125,7 @@ def _walk(
     number: str,
     act_sfs: str,
     start: date,
+    renumbered: Mapping[str, Mapping[str, str]],
 ) -> None:
     template = unit_id
     while start > cutoff:
@@ -128,16 +138,18 @@ def _walk(
             return _stop(report, "section not printed in its act (word swap or renumbering)")
         if section.footnote_missing:
             return _stop(report, "footnote text not found")
+        # Renumbered by this act, said only by the register (no "av tidigare" footnote)
+        former = None if section.old_number else renumbered.get(act_sfs, {}).get(number)
         if section.previous is None:
             if "upphävd" in section.footnote:
                 return _stop(report, "re-added after a repeal: nothing before")
             if not _asks_register(section):
                 return _stop(report, "footnote not understood")
-            found = timeline.last_change_before(act_sfs, chapter, number)
+            found = timeline.last_change_before(act_sfs, chapter, former or number)
             if found == "undated":
                 return _stop(report, "an undated act in between may have changed it")
             if found is None:
-                if _find(acts[statute.sfs], chapter, number) is None:
+                if _find(acts[statute.sfs], chapter, former or number) is None:
                     return _stop(report, "new section: nothing before")
                 previous, previous_start = statute.sfs, statute.in_force
             elif found[1] == "upph":
@@ -154,6 +166,8 @@ def _walk(
                 return _stop(report, "earlier act's in-force date not known")
         if section.old_number:  # it had another number until this act
             chapter, number = _former(section, chapter)
+        elif former:
+            number = former
         earlier = acts.get(previous)
         if earlier is None:
             report.missing_acts.add(previous)
@@ -163,7 +177,9 @@ def _walk(
             return _stop(report, "section not printed in the earlier act")
         if wording.footnote_missing:  # its page was not read cleanly: the text may be cut
             return _stop(report, "earlier act's page not read cleanly")
-        if section.old_number:
+        if earlier.displaced and _announces_a_list(wording.text):
+            return _stop(report, "a table printed apart from its section")
+        if section.old_number or former:
             unit_id = _ensure_unit(conn, report, template, statute, chapter, number)
         if previous_start >= start:
             return _stop(report, "dates out of order")
@@ -231,6 +247,12 @@ class _Timeline:
         return (best[1], best[2]) if best else None
 
 
+def _announces_a_list(text: str) -> bool:
+    """A paragraph ending in ":" that no list item follows ("enligt följande:" and then a
+    sentence): the list or table it announces is somewhere else in the act's PDF."""
+    return bool(re.search(r":\n\n(?!\d+\. |[a-z]\) |[–-] )", text))
+
+
 def _asks_register(section: ActSection) -> bool:
     """A section whose footnote names no earlier wording ("Senaste lydelse …"), so the
     register says which act gave it: no footnote, or one like "Ändringen innebär …"."""
@@ -253,6 +275,7 @@ def needed_acts(
     in_force: Mapping[str, date | None],
     scopes: Mapping[str, list[ScopeItem]],
     cutoff: date = CUTOFF,
+    renumbered: Mapping[str, Mapping[str, str]] | None = None,
 ) -> set[str]:
     """The act PDFs a rebuild back to the cut-off reads: every act in force after it (or not
     dated), the statute itself, and each act one of their sections names as the wording
@@ -266,7 +289,8 @@ def needed_acts(
             if section.previous:
                 wanted.add(section.previous)
             elif sfs != statute and _asks_register(section):
-                found = timeline.last_change_before(sfs, section.chapter, section.section)
+                number = (renumbered or {}).get(sfs, {}).get(section.section, section.section)
+                found = timeline.last_change_before(sfs, section.chapter, number)
                 if isinstance(found, tuple) and found[1] != "upph":
                     wanted.add(found[0])
     return wanted - acts.keys()
@@ -277,11 +301,11 @@ def _stop(report: HistoryReport, reason: str) -> None:
 
 
 def _numbers(unit_id: str) -> tuple[str, str]:
-    """'sfs:2005:716/6akap/18a§' -> ('6 a', '18 a')."""
-    found = re.search(r"/(\d+)([a-z]?)kap/(\d+)([a-z]?)§$", unit_id)
+    """'sfs:2005:716/6akap/18a§' -> ('6 a', '18 a'); 'sfs:2001:82/11c§' -> ('', '11 c')."""
+    found = re.search(r"/(?:(\d+)([a-z]?)kap/)?(\d+)([a-z]?)§$", unit_id)
     if found is None:
-        raise ValueError(f"not a chapter/section unit: {unit_id}")
-    chapter = f"{found.group(1)} {found.group(2)}".strip()
+        raise ValueError(f"not a section unit: {unit_id}")
+    chapter = f"{found.group(1) or ''} {found.group(2) or ''}".strip()
     return chapter, f"{found.group(3)} {found.group(4)}".strip()
 
 
@@ -306,7 +330,13 @@ def _ensure_unit(
     chapter: str,
     number: str,
 ) -> str:
-    unit_id = f"sfs:{statute.sfs}/{chapter.replace(' ', '')}kap/{number.replace(' ', '')}§"
+    section = f"{number.replace(' ', '')}§"
+    unit_id = (
+        f"sfs:{statute.sfs}/{chapter.replace(' ', '')}kap/{section}"
+        if chapter
+        else (f"sfs:{statute.sfs}/{section}")
+    )
+    heading = f"{chapter} kap. {number} §" if chapter else f"{number} §"
     if conn.execute("SELECT 1 FROM unit WHERE id = %s", (unit_id,)).fetchone():
         return unit_id
     row = conn.execute(
@@ -317,7 +347,7 @@ def _ensure_unit(
     conn.execute(
         "INSERT INTO unit (id, source_type, authority, language, document, heading, url)"
         " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (unit_id, row[0], row[1], row[2], row[3], f"{chapter} kap. {number} §", row[4]),
+        (unit_id, row[0], row[1], row[2], row[3], heading, row[4]),
     )
     report.units_created += 1
     return unit_id
@@ -402,16 +432,19 @@ class Inputs:
     in_force: Mapping[str, date | None]
     kinds: Mapping[str, str]
     scopes: Mapping[str, list[ScopeItem]]
+    renumbered: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
-def inputs_from_register(register: Register, kind: str) -> Inputs:
+def inputs_from_register(register: Register, kind: str, chapterless: bool = False) -> Inputs:
     """From the parsed register: each act's single in-force date (none if partly pending),
-    its marker word ("Lag (2026:385)" -> "Lag") and its scope."""
+    its marker word ("Lag (2026:385)" -> "Lag"), its scope and, for a statute without
+    chapters, the sections it renumbered."""
     if register.in_force is None:
         raise ValueError(f"register for {register.statute}: no in-force date of its own")
     return Inputs(
-        statute=Statute(register.statute, register.in_force, kind),
+        statute=Statute(register.statute, register.in_force, kind, chapterless),
         in_force={a.sfs: None if a.partly_pending else a.in_force for a in register.acts},
         kinds={a.sfs: a.title.split(" ", 1)[0] or kind for a in register.acts},
-        scopes={a.sfs: parse_scope(a.scope) for a in register.acts},
+        scopes={a.sfs: parse_scope(a.scope, chapterless) for a in register.acts},
+        renumbered={a.sfs: renumbered_in(a.scope) for a in register.acts} if chapterless else {},
     )

@@ -465,9 +465,10 @@ class Retriever:
     def _cites(self, version_id: int) -> set[str]:
         """The statute sections a stored wording cites ("5 kap. 3 j § utlänningslagen"),
         worked out once per wording. A ruling's citations of a statute without chapters are
-        left out: the Citizenship Act was renumbered on 2026-06-06 and only its current
-        wordings are stored, so a 2023 ruling's "12 §" is not today's 12 § (as in its links,
-        `parsing.ruling._renumbered`)."""
+        left out: the Citizenship Act was renumbered on 2026-06-06, and the citation is
+        followed to the wording that applies on the question's date, so a 2023 ruling's
+        "12 §" would bring in today's 12 § (on children), not the waiver it applied. Its
+        links (`unit_link`, kind 'cites') resolve on its decision date instead."""
         if version_id not in self._citations:
             row = self._conn.execute(
                 "SELECT v.text, u.source_type FROM unit_version v JOIN unit u ON u.id = v.unit_id"

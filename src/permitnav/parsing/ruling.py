@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 
-from permitnav.parsing.references import CHAPTERLESS, cited_units
+from permitnav.parsing.references import cited_units
 from permitnav.parsing.types import ParsedUnit
 
 DETAIL_URL = "https://rattspraxis.etjanst.domstol.se/sok/detaljsida/{id}"
@@ -109,7 +109,7 @@ def parse_rulings(content: bytes) -> Rulings:
                 url=DETAIL_URL.format(id=record["id"]),
                 text=ruling_text(record, paragraphs),
                 valid_from=decided,
-                links=tuple(("cites", u) for u in cited if not _renumbered(u)),
+                links=tuple(("cites", u) for u in cited),
             )
         )
     return result
@@ -133,14 +133,6 @@ def cited_sections(lagrum: list[dict]) -> list[str]:
             if unit.startswith(document + "/") and "/kap/" not in unit and unit not in units:
                 units.append(unit)
     return units
-
-
-def _renumbered(unit: str) -> bool:
-    """A section of a statute without chapters: the Citizenship Act's were renumbered on
-    6 June 2026 (the old 12 § is now about children) and only its current wordings are stored,
-    so a ruling's "12 § första stycket 3" would link to the wrong text. The ruling is kept,
-    without a link to it."""
-    return unit.split("/", 1)[0] in CHAPTERLESS
 
 
 def in_scope(cited: list[str]) -> bool:
