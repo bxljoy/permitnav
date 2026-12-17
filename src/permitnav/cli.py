@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import psycopg
 
@@ -337,6 +338,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if args.source in ("migrationsverket", "all"):
         from permitnav.parsing.webpage import parse_page
         from permitnav.sources.migrationsverket import (
+            NEWS_ITEMS,
+            SITE,
             FetchError,
             discover,
             fetch_page,
@@ -359,6 +362,11 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 page = fetch_page(http, robots, target, _raw_dir())
                 fetched.append(target)
                 english = parse_page(page.content.decode("utf-8"), url).translations.get("en")
+                named = NEWS_ITEMS.get(urlsplit(url).path)
+                if named is not None:  # a news item let in by name: its English page is named too
+                    if english != SITE + named:
+                        print(f"\n  news item {url}: English link {english}, fetching {named}")
+                    english = SITE + named
                 if english and english != url and robots.allowed(english):
                     target = english
                     fetch_page(http, robots, target, _raw_dir())
