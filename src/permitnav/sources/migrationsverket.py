@@ -54,15 +54,38 @@ IN_SCOPE = [
 ]
 # News archives are dated announcements, not current guidance (e.g. last year's salary limit).
 OUT_OF_SCOPE = re.compile(r"asyl|skydd|studera|doktorand|nyhetsarkiv|/nyheter/|news-archive|/news/")
+# News items let in one by one, each reviewed: what they say is in no guidance page or act.
+# 2026-06-05: the citizenship rules of 6 June 2026 apply without transitional arrangements,
+# so an application made before that date and not yet decided is assessed under the new
+# rules. SFS 2026:447 says so only by having no transitional provision on it. Only cases
+# pending on 6 June are concerned: review in June 2027 whether it is still worth keeping.
+NEWS_ITEMS = {
+    "/nyheter/2026-06-05-nya-regler-for-svenskt-medborgarskap-galler-fran-6-juni.html": (
+        "/en/news/2026-06-05-new-rules-for-swedish-citizenship-from-6-june-2026.html"
+    ),
+}
+NEWS_PATHS = frozenset(NEWS_ITEMS) | frozenset(NEWS_ITEMS.values())
 
 
 def in_scope(url: str) -> bool:
     path = urlsplit(url).path
+    if path in NEWS_ITEMS:
+        return True
     return (
         path.endswith(".html")
         and any(rule.search(path) for rule in IN_SCOPE)
         and not OUT_OF_SCOPE.search(path)
     )
+
+
+def excluded(url: str) -> bool:
+    """Left out wherever it is found, also as an in-scope page's translation."""
+    path = urlsplit(url).path
+    return path not in NEWS_PATHS and OUT_OF_SCOPE.search(path) is not None
+
+
+def is_news(url: str) -> bool:
+    return urlsplit(url).path in NEWS_PATHS
 
 
 class Robots:
@@ -144,6 +167,8 @@ def discover(http: Http) -> list[str]:
         if sitemap.endswith(".gz") or body[:2] == b"\x1f\x8b":
             body = gzip.decompress(body)
         urls.update(u for u in _locs(body.decode("utf-8")) if in_scope(u))
+    # A news item may be listed under an older address, or not at all: always its own.
+    urls.update(SITE + path for path in NEWS_ITEMS)
     return sorted(urls)
 
 
@@ -226,8 +251,6 @@ def saved_pages(raw_dir: Path) -> list[RawFetch]:
     fetches = [
         f
         for f in (latest_raw(folder) for folder in folders)
-        if f is not None
-        and not OUT_OF_SCOPE.search(urlsplit(f.url).path)
-        and (current is None or f.url in current)
+        if f is not None and not excluded(f.url) and (current is None or f.url in current)
     ]
     return sorted(fetches, key=lambda f: f.url)

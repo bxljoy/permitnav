@@ -12,6 +12,8 @@ import pytest
 from permitnav.parsing.webpage import page_path, parse_page
 from permitnav.sources.http import FixtureHttp
 from permitnav.sources.migrationsverket import (
+    NEWS_ITEMS,
+    SITE,
     SITEMAP_INDEX,
     Robots,
     discover,
@@ -152,7 +154,8 @@ def test_discover_reads_a_gzipped_sitemap_and_keeps_in_scope_pages() -> None:
             "https://www.migrationsverket.se/s1.xml.gz": gzip.compress(sitemap.encode()),
         }
     )
-    assert discover(http) == [SV]
+    news = [SITE + path for path in NEWS_ITEMS]  # news items let in by name: always asked for
+    assert discover(http) == sorted([SV, *news])
 
 
 def test_fetch_refuses_disallowed_pages_and_saves_allowed_ones(tmp_path: Path) -> None:
