@@ -36,6 +36,7 @@ from psycopg import sql
 from permitnav.corpus.chunking import estimate_tokens
 from permitnav.parsing import ruling_parts
 from permitnav.parsing.references import cited_units, ordered_section_refs, section_refs
+from permitnav.parsing.references import unit_id as unit_id_of
 from permitnav.retrieval.retriever import APPLIES_ON, Hit
 
 WHOLE_UNIT_TOKENS = 800
@@ -318,32 +319,42 @@ def _applied_wordings(
 ) -> list[tuple]:
     """For a retrieved ruling: the sections it cites in the wording it applied (in force on its
     decision date, `unit_link` 'cites'), where that wording is no longer in force on `as_of`,
-    and only those the passage shown names. Shortened, and marked as the ruling's, not today's
-    law: the rule that applies now comes from the other sources. "12 §" of the Citizenship Act
-    was the waiver until 2026-06-06 and is a rule on children since; a ruling on the waiver
-    is shown with the waiver."""
+    and only those the passage shown names in their statute's terms, in the order it names
+    them. Shortened, and marked as the ruling's, not today's law: the rule that applies now
+    comes from the other sources. "12 §" of the Citizenship Act was the waiver until
+    2026-06-06 and is a rule on children since; a ruling on the waiver is shown with the
+    waiver. A wording whose start is not known or only estimated is left out: the link then
+    points at the oldest wording stored, not necessarily the one the court read."""
     rows = conn.execute(
         """
         SELECT v.unit_id, v.id, u.authority, u.heading, u.url, v.text, v.valid_from, v.valid_to
         FROM unit_link l
         JOIN unit_version v ON v.id = l.to_version_id
         JOIN unit u ON u.id = v.unit_id
-        WHERE l.from_unit_id = %s AND l.kind = 'cites' AND v.valid_to IS NOT NULL
-          AND v.valid_to <= %s AND NOT v.withdrawn
-        ORDER BY v.unit_id
+        WHERE l.from_unit_id = %s AND l.kind = 'cites' AND v.valid_from IS NOT NULL
+          AND v.valid_to IS NOT NULL AND v.valid_to <= %s AND NOT v.withdrawn
+          AND NOT v.dates_estimated
         """,
         (hit.unit_id, as_of),
     ).fetchall()
+    named: dict[str, int] = {}  # unit id -> where the passage first names it
+    sections = [section for row in rows if (section := _section_of(row[0])) is not None]
+    for document in dict.fromkeys(section[0] for section in sections):
+        for position, (chapter, number) in enumerate(ordered_section_refs(text, document)):
+            named.setdefault(unit_id_of(document, chapter, number), position)
+    ruling = hit.unit_id.replace("mig:", "MIG ", 1)
     applied = []
-    for unit_id, version_id, authority, heading, url, body, valid_from, valid_to in rows:
-        if version_id in seen or not _names(text, unit_id):
+    for row in sorted(rows, key=lambda r: named.get(r[0], 0)):
+        unit, version_id, authority, heading, url, body, valid_from, valid_to = row
+        if version_id in seen or unit not in named:
             continue
-        ruling = hit.unit_id.replace("mig:", "MIG ", 1)
-        start = f"in force from {valid_from} " if valid_from else "in force "
-        dates = f"the wording {ruling} applied: {start}until {valid_to}, not in force on {as_of}"
+        dates = (
+            f"the wording {ruling} applied: in force from {valid_from} until {valid_to},"
+            f" not in force on {as_of}"
+        )
         applied.append(
             (
-                unit_id,
+                unit,
                 version_id,
                 "applied_wording",
                 authority,
@@ -354,20 +365,6 @@ def _applied_wordings(
             )
         )
     return applied
-
-
-def _names(text: str, unit_id: str) -> bool:
-    """Whether a ruling's passage names a section: "12 §", "12 § medborgarskapslagen", or for
-    a statute with chapters "5 kap. 3 §" (a bare "3 §" is too common to count)."""
-    section = _section_of(unit_id)
-    if section is None:
-        return False
-    _, chapter, number = section
-    if chapter:
-        pattern = rf"\b{chapter} kap\. (?:[\d a-z,–och]+ )?{number} §"
-    else:
-        pattern = rf"(?<!kap\. )\b{number} §"
-    return re.search(pattern, text) is not None
 
 
 def _references(

@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime
 import psycopg
 import pytest
 
-from permitnav.answering.context import _names, build_context
+from permitnav.answering.context import build_context
 from permitnav.retrieval.retriever import Hit
 
 AS_OF = date(2026, 12, 17)
@@ -100,12 +100,30 @@ def test_a_passage_that_does_not_name_the_section_brings_nothing(corpus) -> None
     assert [s.role for s in context.sources] == ["retrieved"]
 
 
-def test_a_section_is_named_in_its_own_statutes_terms() -> None:
-    assert _names("enligt 12 § lagen om svenskt medborgarskap", "sfs:2001:82/12§")
-    assert not _names("enligt 5 kap. 12 § utlänningslagen", "sfs:2001:82/12§")
-    assert not _names("enligt 112 §", "sfs:2001:82/12§")
-    assert _names("enligt 11 c § medborgarskapslagen", "sfs:2001:82/11c§")
-    assert _names("5 kap. 3 § utlänningslagen", "sfs:2005:716/5kap/3§")
-    assert _names("5 kap. 3 och 3 a §§", "sfs:2005:716/5kap/3a§")
-    assert not _names("6 kap. 3 §", "sfs:2005:716/5kap/3§")
-    assert not _names("3 § förvaltningslagen", "sfs:2005:716/5kap/3§")  # bare number: too common
+@pytest.mark.db
+def test_sections_named_in_a_list_come_in_the_order_named_and_others_acts_do_not_count(
+    corpus,
+) -> None:
+    conn, ids = corpus
+    download = conn.execute("SELECT download_id FROM unit_version LIMIT 1").fetchone()
+    assert download is not None
+    _unit(conn, "sfs:2001:82/11§", "law", "11 §")
+    eleven = _version(conn, "sfs:2001:82/11§", "Krav 2006.", date(2006, 3, 31), date(2026, 6, 6),
+                      download[0])  # fmt: skip
+    _unit(conn, "sfs:2001:82/13§", "law", "13 §")
+    unknown_start = _version(conn, "sfs:2001:82/13§", "Barn.", None, date(2026, 6, 6), download[0])
+    for version in (eleven, unknown_start):
+        conn.execute(
+            "INSERT INTO unit_link (from_unit_id, to_version_id, kind)"
+            " VALUES ('mig:2015:7', %s, 'cites')",
+            (version,),
+        )
+    listed = "villkoren i 12 och 11 §§ lagen om svenskt medborgarskap och 13 §"
+    conn.execute("UPDATE unit_version SET text = %s WHERE id = %s", (listed, ids["ruling"]))
+    context = build_context(conn, [hit(ids["ruling"], listed)], AS_OF, ruling_notes=True)
+    applied = [s.version_id for s in context.sources if s.role == "applied_wording"]
+    assert applied == [ids["waiver"], eleven]  # as named; 13 §'s start not known: left out
+    other_act = "enligt 12 § förvaltningslagen"
+    conn.execute("UPDATE unit_version SET text = %s WHERE id = %s", (other_act, ids["ruling"]))
+    context = build_context(conn, [hit(ids["ruling"], other_act)], AS_OF, ruling_notes=True)
+    assert [s.role for s in context.sources] == ["retrieved"]
