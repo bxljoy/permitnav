@@ -38,6 +38,7 @@ from permitnav.parsing import ruling_parts
 from permitnav.parsing.references import cited_units, ordered_section_refs, section_refs
 from permitnav.parsing.references import unit_id as unit_id_of
 from permitnav.retrieval.retriever import APPLIES_ON, Hit
+from permitnav.sources.migrationsverket import is_news
 
 WHOLE_UNIT_TOKENS = 800
 MAX_PROVISIONS_PER_HIT = 3
@@ -49,6 +50,7 @@ MAX_APPLIED_PER_HIT = 2  # ended wordings a retrieved ruling applied
 MAX_APPLIED = 3
 STATUTE_TYPES = ("statute",)
 STOCKHOLM = ZoneInfo("Europe/Stockholm")
+NEWS_DATE = re.compile(r"/(\d{4}-\d{2}-\d{2})-[^/]*\.html")
 UNIT_SECTION = re.compile(r"^(sfs:\d{4}:\d+)/(?:(\d+[a-z]?)kap/)?(\d+[a-z]?)§$")
 
 
@@ -134,7 +136,13 @@ def build_context(
             hit.heading,
             hit.url,
             text,
-            _dates(hit.authority, hit.valid_from, hit.valid_to, _stockholm_date(hit.fetched_at)),
+            _dates(
+                hit.authority,
+                hit.valid_from,
+                hit.valid_to,
+                _stockholm_date(hit.fetched_at),
+                hit.url,
+            ),
             shown,
         )
         if ruling_notes and hit.authority == "ruling" and applied_left > 0:
@@ -167,8 +175,11 @@ def _body(hit: Hit) -> str:
     return hit.text.split("\n\n", 1)[1] if hit.text.startswith(hit.heading) else hit.text
 
 
-def _dates(authority: str, valid_from, valid_to, seen) -> str:
+def _dates(authority: str, valid_from, valid_to, seen, url: str = "") -> str:
     if authority == "web_page":
+        published = NEWS_DATE.search(url) if is_news(url) else None
+        if published:  # a dated announcement let in by name, not a guidance page
+            return f"Migrationsverket's news item published {published[1]}, as seen on {seen}"
         return f"Migrationsverket's web page as seen on {seen}"
     if authority == "ruling":
         return f"Migration Court of Appeal ruling, decided on {valid_from}"

@@ -182,7 +182,7 @@ class AnswerService:
             "heading": heading,
             "authority": authority,
             "url": url,
-            "dates": _dates(authority, valid_from, valid_to, _stockholm_date(seen)),
+            "dates": _dates(authority, valid_from, valid_to, _stockholm_date(seen), url),
             "text": text,
         }
 

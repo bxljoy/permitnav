@@ -3511,3 +3511,14 @@ The two runs of the same final code differ by 5 faithful answers: at 5 runs, a d
 | citizenship (32 checked), 96 answers | 88 / 93 / 95 | 90 / 93 / 95 |
 
 Answers that speak of the wording in force at the time of the ruling: 4 of 12 on main, 9 of 12 on the branch. The probe kind misses are the same on both (an "answered" expected where the model says the sources leave it open). After review the matching changed (above); the same 43 of 77 linked rulings bring a wording (14 the 12 § waiver), so the runs were not repeated. Small sets: read as no harm on citizenship and the regressions, and the ruling probes better. Cost about $1.50.
+
+### One news item let in by name (2026-12-17)
+
+**Why.** News pages are out of scope: they are dated announcements, not current guidance. One says what no guidance page or act in the corpus says: Migrationsverket's news item of 5 June 2026, that the citizenship rules of 6 June 2026 apply "without any transitional arrangements", so an application made before that date and not decided by then is assessed under the new rules. SFS 2026:447 says so only by having no transitional provision on it, which the model cannot be shown. A question like "I applied in March 2026 and am still waiting: old rules or new?" had no source.
+
+**What.** `sources/migrationsverket.NEWS_ITEMS` names the Swedish page and its English version. Discovery always asks for the Swedish one (the sitemap lists it under an older address); the exclusion of news paths keeps every other news page and its translation out. The model sees it as `web_page` dated "Migrationsverket's news item published 2026-06-05, as seen on …", and the prompt says to give the date when using it. The drift check reports a change to it like any page's. Adding another item takes a review and a line in `NEWS_ITEMS`. Only cases pending on 6 June 2026 are concerned: review in June 2027 whether to keep it.
+
+**Measured** (scratch copy of the eval corpus with only the two pages added and indexed; production answer model and judge, `ANSWER_RULING_NOTES=1`, 3 runs each):
+- Two invented items (`cit-pending-application-1118-en/sv`, draft, need review): without the item 0 of 6 correct (the model said the sources do not settle it), with it 6 of 6 correct, kind right and faithful in all 6, each citing the news item.
+- The 32 checked citizenship items: the news item was never among their sources; correct 92 and faithful 93 of 96 both before and after; kind 87 and 84, which is run-to-run variation (their sources are the same).
+- Cost about $1 (balance $16.38 → $15.39, the live site shares it).
