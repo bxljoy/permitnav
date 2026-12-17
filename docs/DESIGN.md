@@ -3495,3 +3495,19 @@ The two runs of the same final code differ by 5 faithful answers: at 5 runs, a d
 - Retrieval eval (all golden files, 138 checked items): R@5 0.61 and MRR 0.41 before and after, every item's ranking the same. Golden items are dated after 6 June 2026 but for 4, and the older wordings ended before.
 
 **Not here.** Repealed sections not re-added (the old 7 and 9 §) have no current section to walk from and stay unbuilt, as for the Aliens Act. Showing a ruling's applied wording to the answer model when it differs from today's (D7) is the next step; until then answers are unchanged. Production stores the wordings at the first nightly refresh after the deploy (`fetch --source sfsr` plans and downloads the acts; `ingest --source sfsr` rebuilds and relinks the rulings).
+
+### A ruling shown with the wording it applied (2026-12-17)
+
+**Why.** The rulings were decided under wordings that have since changed, most of all the Citizenship Act's 12 §: the waiver (including "gift eller sambo med en svensk medborgare") until 5 June 2026, a rule on children since. The prompt already asked the model to say that a ruling interpreted the wording in force then, but it never saw that wording. Since #176 the corpus keeps it, and a ruling's `cites` links point at the wording in force on its decision date.
+
+**What.** With the ruling notes on (`ANSWER_RULING_NOTES`), a retrieved ruling brings the sections it cites in the wording it applied, when that wording is no longer in force on the question's date and the passage shown names the section ("12 §"; "5 kap. 3 §" for a statute with chapters, never a bare number for one). Role `applied_wording`, shortened like a referenced section, headed "(wording the ruling applied, no longer in force)", dated "the wording MIG 2015:7 applied: in force from 2001-07-01 until 2026-06-06, not in force on …". At most 2 per ruling and 3 in all. Today's wording is not brought in beside it: 12 § today is another rule, and what applies now comes from retrieval. The prompt's rule 10 says to use such a wording only to explain the ruling, never as today's law. Retrieval does not follow these links. Off, the context is as before.
+
+**Measured** (scratch copy of the eval corpus with the older wordings, `ANSWER_RULING_NOTES=1`, production answer model and judge, 3 runs each, main vs branch):
+
+| set | main: kind / correct / faithful | branch |
+|---|---|---|
+| ruling probes (4 unchecked items, widow and spouse waiver), 12 answers | 7 / 9 / 10 | 7 / 12 / 11 |
+| rulings-related regressions (10 checked), 30 answers | 18 / 24 / 27 | 18 / 26 / 29 |
+| citizenship (32 checked), 96 answers | 88 / 93 / 95 | 90 / 93 / 95 |
+
+Answers that speak of the wording in force at the time of the ruling: 4 of 12 on main, 9 of 12 on the branch. The probe kind misses are the same on both (an "answered" expected where the model says the sources leave it open). Small sets: read as no harm on citizenship and the regressions, and the ruling probes better. Cost about $1.50.

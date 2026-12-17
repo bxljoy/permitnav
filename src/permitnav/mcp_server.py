@@ -86,8 +86,9 @@ class SearchResult(BaseModel):
     dates: str = Field(description="When this wording applies, or when the page was seen.")
     role: str = Field(
         description="retrieved (a match), transitional (a transitional provision of a match),"
-        " older_wording (the wording such a provision keeps in force) or referenced"
-        " (a section a match names)."
+        " older_wording (the wording such a provision keeps in force), referenced"
+        " (a section a match names) or applied_wording (the wording a ruling applied,"
+        " no longer in force)."
     )
     text: str = Field(description="The source's own words, in Swedish (or English pages).")
 
