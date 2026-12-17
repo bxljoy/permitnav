@@ -25,7 +25,15 @@ class Http(Protocol):
     def get(self, url: str) -> HttpResponse: ...
 
 
-EXTRA_CHAIN = Path(__file__).parent / "certs" / "root-yr-by-x1.pem"
+CERTS = Path(__file__).parent / "certs"
+EXTRA_CHAIN = CERTS / "root-yr-by-x1.pem"
+# The intermediate www.migrationsverket.se's certificate is issued by. Since at least
+# 2026-12-15 the site sends another (DigiCert EV RSA CA G2), so its chain cannot be built
+# and every fetch failed. An intermediate, signed by DigiCert TLS RSA4096 Root G5 (in
+# Mozilla's list): no new root of trust. From the leaf's own "CA Issuers" address,
+# https://cacerts.digicert.com/DigiCertG5TLSRSA4096SHA3842021CA1-1.crt, sha256
+# C6:27:0A:15:…:E9:1E:7B:A2, valid until 2031-04-13.
+MIGRATIONSVERKET_INTERMEDIATE = CERTS / "digicert-g5-tls-rsa4096-sha384-2021-ca1.pem"
 
 
 class LiveHttp:
@@ -53,6 +61,11 @@ class LiveHttp:
         # https://letsencrypt.org/certs/gen-y/root-yr-by-x1.pem, sha256
         # 07:26:39:D0:…:5C:07:CF:76, valid until 2032-09-02.
         self._tls.load_verify_locations(cafile=str(EXTRA_CHAIN))
+        self._tls.load_verify_locations(cafile=str(MIGRATIONSVERKET_INTERMEDIATE))
+        # With partial chains off a chain must still end at a self-signed root in certifi, so
+        # these two only complete chains and trust nothing the roots do not. Python 3.13
+        # turns partial chains on by default; keep them off.
+        self._tls.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
 
     def get(self, url: str) -> HttpResponse:
         host = urlsplit(url).netloc
