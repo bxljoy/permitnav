@@ -6,6 +6,8 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 REPORT = Path(__file__).resolve().parents[1] / "scripts/ci/security-report.py"
 
 
@@ -56,6 +58,68 @@ def test_an_unscanned_lockfile_is_an_error_not_zero_findings(tmp_path: Path) -> 
     result = run_report("locks", report)
     assert result.returncode != 0
     assert "Security scanner error" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "check",
+    [{}, {"Status": None}, {"Status": "SKIP"}, {"Status": ""}, {"Status": 0}, {"Status": []}, None],
+    ids=["missing", "null", "unknown", "empty", "numeric", "array", "not-an-object"],
+)
+def test_an_invalid_status_anywhere_in_the_iac_report_fails(tmp_path: Path, check: object) -> None:
+    report = tmp_path / "iac.json"
+    report.write_text(
+        json.dumps(
+            {
+                "Results": [
+                    {
+                        "Target": "Dockerfile",
+                        "Type": "dockerfile",
+                        "Misconfigurations": [{"Status": "PASS"}],
+                    },
+                    {
+                        "Target": "infra",
+                        "Type": "terraform",
+                        "Misconfigurations": [{"Status": "PASS"}],
+                    },
+                    {"Target": "infra/main.tf", "Type": "terraform", "Misconfigurations": [check]},
+                ]
+            }
+        )
+    )
+    result = run_report("iac", report)
+    assert result.returncode == 1
+    assert "missing or invalid IaC check status" in result.stderr
+    assert result.stdout == ""
+
+
+def test_iac_failures_and_exceptions_remain_report_only(tmp_path: Path) -> None:
+    report = tmp_path / "iac.json"
+    report.write_text(
+        json.dumps(
+            {
+                "Results": [
+                    {
+                        "Target": "Dockerfile",
+                        "Type": "dockerfile",
+                        "Misconfigurations": [{"Status": "PASS"}],
+                    },
+                    {
+                        "Target": "infra",
+                        "Type": "terraform",
+                        "Misconfigurations": [
+                            {"Status": "FAIL", "ID": "FIXTURE-1", "Severity": "HIGH"},
+                            {"Status": "EXCEPTION", "ID": "FIXTURE-2", "Severity": "LOW"},
+                        ],
+                    },
+                ]
+            }
+        )
+    )
+    result = run_report("iac", report)
+    assert result.returncode == 0
+    assert "3 check results" in result.stdout
+    assert "`FAIL` `HIGH` `FIXTURE-1`" in result.stdout
+    assert "`EXCEPTION` `LOW` `FIXTURE-2`" in result.stdout
 
 
 def test_database_checks_freshness_and_fingerprints_the_bytes(tmp_path: Path) -> None:

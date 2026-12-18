@@ -68,19 +68,31 @@ def iac(payload):
             for r in results
         ):
             raise ScanError(f"Trivy did not evaluate {target}.")
-    checked = sum(len(r.get("Misconfigurations") or []) for r in results)
-    print(f"### Trivy Dockerfile/Terraform (report only)\n\n{checked} check results.")
-    findings = 0
+    checked = 0
+    findings = []
     for result in results:
-        for item in result.get("Misconfigurations") or []:
-            if item["Status"] in ("FAIL", "EXCEPTION"):
-                findings += 1
+        checks = result.get("Misconfigurations", [])
+        if not isinstance(checks, list):
+            raise ScanError("Trivy returned a malformed IaC check list.")
+        for item in checks:
+            # Trivy v0.77.0 pkg/types/misconfiguration.go defines these three statuses.
+            if not isinstance(item, dict) or item.get("Status") not in (
+                "PASS",
+                "FAIL",
+                "EXCEPTION",
+            ):
+                raise ScanError("Trivy returned a missing or invalid IaC check status.")
+            checked += 1
+            if item["Status"] != "PASS":
                 source = label(result["Target"])
                 line = item.get("CauseMetadata", {}).get("StartLine", 0)
                 line = line if type(line) is int else 0
                 status, severity, rule = (label(item[k]) for k in ("Status", "Severity", "ID"))
-                print(f"- `{status}` `{severity}` `{rule}` `{source}:{line}`")
-    if not findings:
+                findings.append(f"- `{status}` `{severity}` `{rule}` `{source}:{line}`")
+    print(f"### Trivy Dockerfile/Terraform (report only)\n\n{checked} check results.")
+    if findings:
+        print("\n".join(findings))
+    else:
         print("\nNo failed checks or exceptions reported.")
     print()
 
