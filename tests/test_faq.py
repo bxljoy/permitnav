@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import psycopg
 import pytest
 
-from permitnav import faq
+from permitnav import faq, site
 from permitnav.corpus.drift import Drift
 from permitnav.evals.golden import load_golden
 
@@ -101,6 +102,21 @@ def test_the_page_says_what_it_is_and_when_each_answer_was_reviewed() -> None:
     assert marked.count("faq-due") == 1
     section = marked.split('id="losing-a-job"', 1)[1].split("</section>", 1)[0]
     assert "has changed since it was last checked on 9 December 2026" in section
+
+
+def test_only_the_builds_own_script_is_taken_out_and_the_answers_are_escaped() -> None:
+    """site.page removes the script tag our own build wrote into index.html, the only thing
+    it is given to filter. It is not what keeps markup in an answer from running: that is
+    the escaping, which holds however a tag is written."""
+    built = (ROOT / "web" / "index.html").read_text("utf-8")
+    assert re.findall(r"<script\b", built, re.I) == ["<script"]  # one, in lower case
+    markup = "<SCRIPT>alert(1)</SCRIPT ><img src=x onerror=alert(1)>"
+    entry = faq.load()[0]
+    source = replace(entry.sources[0], label=markup, url=f'https://x.example/"{markup}')
+    hostile = replace(entry, question=markup, answer=markup, details=(markup,), sources=(source,))
+    page = site.page(built, faq.PATH, "https://x.example", faq.body([hostile], {}))
+    assert not re.search(r"<(script|img)\b", page, re.I)
+    assert page.count("&lt;SCRIPT&gt;alert(1)&lt;/SCRIPT &gt;") == 6  # every place it was put
 
 
 STOP = (

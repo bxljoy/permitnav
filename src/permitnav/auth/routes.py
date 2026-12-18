@@ -55,7 +55,10 @@ CLOSED = "registration is not open yet"
 PAUSED = (
     "Signed-in use is paused while the service checks its record of deletions. Try again later."
 )
-EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+# Something, an @, and a domain with a dot in it that is neither its first nor its last
+# character. Written so that only one dot can be that dot (the first after the domain's
+# first character): with more to choose from, a domain of many dots is tried at each.
+EMAIL = re.compile(r"[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+")
 
 Email = Annotated[str, StringConstraints(min_length=3, max_length=254, strip_whitespace=True)]
 Code = Annotated[str, StringConstraints(min_length=8, max_length=2048, strip_whitespace=True)]

@@ -557,6 +557,20 @@ def test_the_answer_to_asking_for_a_link_says_nothing_about_anyone(fresh_databas
 
 
 @pytest_db
+def test_what_is_not_an_address_is_refused_in_the_same_words(fresh_database_url: str) -> None:
+    site = Signed(fresh_database_url)
+    with site.browser() as browser:
+        for address in ("no-at-sign", "a@b", "a@b.", "a@.b", "a@b@c.se", "a b@c.se"):
+            refused = browser.post("/auth/email/start", json={"email": address})
+            assert refused.status_code == 422, address
+            assert refused.json() == {"detail": "that is not an email address"}, address
+        # Let through as before, a dot at the end included (tests/test_email_patterns.py).
+        for address in ("a.b+c@mail.x-y.se", "a@b.se.", " Anna@Example.org "):
+            sent = browser.post("/auth/email/start", json={"email": address})
+            assert (sent.status_code, sent.json()) == (200, {"sent": True}), address
+
+
+@pytest_db
 def test_links_are_limited_per_address_per_client_and_in_total(fresh_database_url: str) -> None:
     def start(browser: TestClient, email: str, client: str = "198.51.100.7") -> int:
         headers = {"X-Forwarded-For": f"203.0.113.9, {client}"}  # the proxy's word is the last
