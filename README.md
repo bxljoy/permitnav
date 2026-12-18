@@ -94,6 +94,7 @@ What the negative results share: the system can be made to find more law, but ch
 
 ## Engineering
 
+- **Security in CI:** [Required secret scan and report-only source, dependency and infrastructure review](docs/SECURITY.md).
 - **Evaluation in CI, without models or keys:** every pull request runs the retrieval eval against a published corpus snapshot with recorded query embeddings, so it is deterministic and works for forks; it fails if recall or MRR drops. After each merge and nightly, a smoke slice of 12 stable golden questions runs with the real model to catch provider drift.
 - **Deployment:** one VM in Stockholm (Terraform), Docker Compose behind Caddy (HTTPS), only HTTPS reachable (port 80 redirects), SSH through Google's IAP tunnel, nightly backups the VM can add to but not delete.
 - **Deploy on merge, pull-based:** the server checks `main` every five minutes, re-verifies the commit's CI results, deploys, waits for the health check, and rolls back if it fails; GitHub holds no credentials for the server.

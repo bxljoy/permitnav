@@ -1,0 +1,78 @@
+name: Security review
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-review-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  codeql:
+    name: CodeQL (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      security-events: write # native Code Scanning upload; fork PR tokens are downgraded
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the CodeQL bundle
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=codeql-bundle-linux64.tar.zst
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/$archive"
+          echo "929faa2683c903257ba137f4433611ba7780993fa323286173211949cf6cf29e  $archive" | sha256sum --check --strict
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          tools: ${{ runner.temp }}/codeql-bundle-linux64.tar.zst
+          # All interpreted: the Action extracts source without building or installing the app.
+          languages: actions,javascript-typescript,python
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          output: ${{ runner.temp }}/permitnav-sarif
+          upload-database: false
+      - name: Summarize the full CodeQL scan, not just PR annotations
+        run: python3 scripts/ci/security-report.py codeql "$RUNNER_TEMP/permitnav-sarif" >> "$GITHUB_STEP_SUMMARY"
+
+  trivy:
+    name: Trivy and Compose (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify Trivy
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/permitnav-trivy"
+          cd "$RUNNER_TEMP/permitnav-trivy"
+          fetch() {
+            curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+              --proto '=https' --proto-redir '=https' --output "$2" "$1"
+          }
+          fetch https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 cosign
+          echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum --check --strict
+          chmod +x cosign
+          archive=trivy_0.77.0_Linux-64bit.tar.gz
+          release=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
+          fetch "$release/$archive" "$archive"
+          fetch "$release/$archive.sigstore.json" "$archive.sigstore.json"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $archive" | sha256sum --check --strict
+          ./cosign verify-blob "$archive" --bundle "$archive.sigstore.json" \
+            --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+            --certificate-identity 'https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/v0.77.0'
+          tar -xzf "$archive" trivy
+      - name: Review locked dependencies, IaC, and production Compose
+        run: bash scripts/ci/scan-config-and-deps.sh "$RUNNER_TEMP/permitnav-trivy/trivy" >> "$GITHUB_STEP_SUMMARY"
