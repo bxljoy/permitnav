@@ -8,7 +8,9 @@ export const MAX_QUESTION_CHARS = 2000;
 export const MAX_ANSWER_CHARS = 8000;
 export const MAX_COMMENT_CHARS = 2000;
 
-const EMAIL = /[\p{L}\p{N}_.+-]+@[\p{L}\p{N}_-]+\.[\p{L}\p{N}_-]+/u;
+// Whether there is an address, not which: one character on each side is enough, as on the
+// server (permitnav.feedback). A repeated first part would be tried from every letter.
+const EMAIL = /[\p{L}\p{N}_.+-]@[\p{L}\p{N}_-]+\.[\p{L}\p{N}_-]/u;
 const PERSONAL_NUMBER = /(?<![0-9])((?:19|20)?)([0-9]{6})([-+]?)([0-9]{4})(?![0-9])/g;
 
 /** A real personnummer or samordningsnummer: a date of birth (day +60 for a coordination
