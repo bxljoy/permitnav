@@ -109,6 +109,68 @@ visibility if required. They do not prevent an already-authorized principal from
 data. Retain Google-managed keys for this deployment: CMEK would add cost and a key
 availability dependency to startup or restore without an identified requirement.
 
+### Initial CodeQL findings
+
+The first full scan of `main` gave four High alerts (2026-12-18). CodeQL's severity is the
+rule's, not a measure of the effect here.
+
+| Alert | Classification | Outcome |
+| --- | --- | --- |
+| #3 `py/polynomial-redos`, `feedback.py` | **Confirmed, availability only.** The time to look for an email address grew with the square of the text's length, and a match holds up the one server process. Reached by signed-in people. | Pattern rewritten to take time in proportion to the length. |
+| #4 `py/polynomial-redos`, `auth/routes.py` | **Mitigated** by the 254-character limit on an address. The slow part was the domain, not the part before the `@` that CodeQL points at: the pattern must match the whole address, so it is not tried again from each character. | Pattern rewritten, so that it no longer depends on the limit, which stays. CodeQL still reports it; open for review, see below. |
+| #1 `js/incomplete-sanitization`, `App.test.tsx` | **Test only.** It builds the expected text of an assertion, and is not in the built app. | All apostrophes replaced. |
+| #2 `py/bad-tag-filter`, `site.py` | **False positive**, see below. | Code unchanged; to be dismissed once its tests are merged. |
+
+`tests/test_email_patterns.py` holds both patterns to proportional time, and to accepting
+exactly what they did before, addresses ending in a dot (`a@b.se.`) included.
+
+**Alert #4 after the change.** CodeQL 2.27.7 still points at the part before the `@`, as if
+the match could start at any character. `fullmatch` starts only at the first, and a million
+characters of the text it names take milliseconds. In a separate probe with the start written
+out (`\A`), which `fullmatch` does not need, CodeQL reported the old pattern for its domain
+and the new one not at all. The code is not changed to quiet the tool, and the alert is not
+dismissed without a review of its own.
+
+**Alert #2.** `site.page` takes our own script tag out of the FAQ page, so that the app does
+not draw the chat over it. It is not a defence against hostile HTML.
+
+- **Trusted input:** the filter reads only `index.html` as our build wrote it, opened from
+  the image when the service starts. No request, database text or fetched page reaches it.
+- **What keeps markup in an answer from running:** the FAQ's text comes from the reviewed
+  `faq.json`, is put in after the filter, and is escaped (`html.escape`). The site's
+  Content-Security-Policy also allows no inline script. `tests/test_faq.py` checks the
+  escaping with upper-case and oddly closed tags.
+- **Reopen the alert if** `site.page` is given an `index` from anywhere else, if its `body`
+  can hold text that is not escaped, or if the filter comes to be relied on to make HTML safe.
+
+### Follow-up: a rate limit on saving feedback
+
+Open; to be a change of its own. `POST /feedback` and `POST /feedback/withdraw` have no
+limit on how often they are called.
+
+- **Who can reach it:** signed-in people (or a holder of an access token, where one is set).
+  Visitors without an account cannot. While registration is open, anyone with an email
+  address can become a signed-in person, so signing in slows abuse down and does not
+  prevent it. The origin check keeps other websites from using a signed-in person's
+  browser; it does not stop that person from scripting requests, and does not apply to
+  access tokens.
+- **What bounds it today:** 64 KB a request at the proxy, the length limits on each field,
+  and 500 unreviewed rows (`MAX_WAITING`), after which nothing new is stored.
+- **What is left:** one account can send requests without pause, each using a worker and a
+  database connection, and can fill the 500 rows, after which nobody's feedback is accepted
+  until some are reviewed. Withdrawing opens a connection too, even for a code that matches
+  nothing.
+- **To do:** a limit per account on both, loose enough on withdrawing that a person can
+  always undo a save (`auth.routes.Limiter` exists), counted before the text is checked and
+  the database opened. A retry after a lost reply must still work, and nothing logged or
+  kept may tie a person to the row they saved.
+
+### Follow-up: the browser's copy of the feedback check
+
+Open. `web/src/feedback.ts` looks for an email address with the pattern the server had
+before, as the person types. A long text without spaces can slow down that person's own tab,
+nobody else's; CodeQL did not report it. The server's shorter pattern fits there too.
+
 ### Tool and database maintenance
 
 Review tool and verifier pins monthly and following upstream security advisories. For

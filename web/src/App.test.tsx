@@ -401,7 +401,7 @@ describe("what to leave out of a question", () => {
     );
     for (const word of SENSITIVE) expect(ASK_PRIVACY).toContain(word);
     expect(ASK_PRIVACY).toContain("yours or anyone else's");
-    expect(html).toContain(`<p class="composer-privacy" id="question-privacy">${ASK_PRIVACY.replace("'", "&#x27;")}</p>`);
+    expect(html).toContain(`<p class="composer-privacy" id="question-privacy">${ASK_PRIVACY.replaceAll("'", "&#x27;")}</p>`);
     expect(html).toContain('aria-describedby="question-privacy"');
   });
 

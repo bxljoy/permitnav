@@ -33,7 +33,10 @@ MAX_CITED = 40
 MAX_WAITING = 500  # unreviewed rows kept; more are refused until some are reviewed
 KINDS = ("answered", "follow_up", "not_settled", "out_of_scope")
 
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w-]+")
+# Whether a text has an address in it, not which: one character on each side is enough. A
+# repeated first part would be tried again from every letter of a long text, and a match
+# holds up every other request (the interpreter runs nothing else meanwhile).
+EMAIL = re.compile(r"[\w.+-]@[\w-]+\.[\w-]")
 PERSONAL_NUMBER = re.compile(r"(?<![0-9])((?:19|20)?)([0-9]{6})([-+]?)([0-9]{4})(?![0-9])")
 
 
