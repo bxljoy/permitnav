@@ -4,6 +4,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Daily: advisories are published for code that has not changed. GitHub starts it late,
+    # often by hours, and stops schedules after 60 days without activity in the repository.
+    - cron: "41 5 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,6 +20,8 @@ concurrency:
 jobs:
   codeql:
     name: CodeQL (report only)
+    # Its queries are pinned: on code that has not changed they say what they said before.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     permissions:
@@ -54,25 +61,26 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch and verify Trivy
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/permitnav-trivy"
-          cd "$RUNNER_TEMP/permitnav-trivy"
-          fetch() {
-            curl --fail --silent --show-error --location --retry 2 --max-time 90 \
-              --proto '=https' --proto-redir '=https' --output "$2" "$1"
-          }
-          fetch https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 cosign
-          echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum --check --strict
-          chmod +x cosign
-          archive=trivy_0.77.0_Linux-64bit.tar.gz
-          release=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
-          fetch "$release/$archive" "$archive"
-          fetch "$release/$archive.sigstore.json" "$archive.sigstore.json"
-          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $archive" | sha256sum --check --strict
-          ./cosign verify-blob "$archive" --bundle "$archive.sigstore.json" \
-            --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-            --certificate-identity 'https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/v0.77.0'
-          tar -xzf "$archive" trivy
+        run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
       - name: Review locked dependencies, IaC, and production Compose
         run: bash scripts/ci/scan-config-and-deps.sh "$RUNNER_TEMP/permitnav-trivy/trivy" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    # The image as published, whether or not a build of it ran or passed today. After a merge
+    # the same scan runs in ci.yml, once the image has been pushed.
+    name: Image scan (report only)
+    if: >-
+      github.repository == 'bxljoy/permitnav'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 20 # how far back a published image is looked for
+      - name: Fetch and verify Trivy
+        run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
+      - name: Scan the latest published image
+        run: bash scripts/ci/scan-image.sh "$RUNNER_TEMP/permitnav-trivy/trivy" >> "$GITHUB_STEP_SUMMARY"

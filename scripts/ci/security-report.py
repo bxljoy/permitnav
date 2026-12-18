@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 
@@ -15,7 +15,7 @@ class ScanError(Exception):
 
 def label(value):
     # Never print messages, URLs, source snippets, match values, or arbitrary scanner fields.
-    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._@/+!:%-]{1,160}", value):
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._@/+!:%~-]{1,160}", value):
         return value
     return "(not shown)"
 
@@ -31,8 +31,27 @@ def database(path):
     print(updated.isoformat(timespec="seconds"), digest)
 
 
+def warn(title, message):
+    print(f"::warning title={title}::{message}", file=sys.stderr)
+
+
+def warn_of_serious(found, where):
+    """One warning on the run, if there is something to act on: the job itself stays green."""
+    critical = {v["VulnerabilityID"] for v in found if v["Severity"] == "CRITICAL"}
+    high = {
+        v["VulnerabilityID"] for v in found if v["Severity"] == "HIGH" and v.get("FixedVersion")
+    }
+    if critical or high - critical:
+        warn(
+            "Known vulnerabilities",
+            f"{where}: {len(critical)} Critical and {len(high - critical)} fixable High CVEs."
+            " See the job summary.",
+        )
+
+
 def locks(payload):
     results = {(r["Target"], r["Type"]): r for r in payload["Results"]}
+    serious = []
     print("### Trivy lockfile findings (report only)")
     for key in [("uv.lock", "uv"), ("web/package-lock.json", "npm")]:
         result = results.get(key)
@@ -57,7 +76,103 @@ def locks(payload):
                 )
             )
             print(f"  - `{severity}` `{advisory}` `{package}@{installed}` (fix: `{fixed}`)")
+        serious += vulnerabilities
     print()
+    warn_of_serious(serious, "Lock files")
+
+
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+# Installed packages the image cannot work without: a scan that does not see them is not one.
+INSTALLED = {"permitnav", "fastapi", "psycopg", "torch"}
+# The last day of Debian's full support (debian.org/releases). Kept here because the pinned
+# Trivy has no real date for 13, and takes a release it does not know for a supported one.
+SUPPORTED_UNTIL = {"13": date(2028, 8, 9)}
+
+
+def warn_of_support(system, today):
+    release = label(system["Name"])
+    until = SUPPORTED_UNTIL.get(system["Name"].split(".")[0])
+    if system.get("EOSL") or (until and today > until):
+        title = "Unsupported operating system"
+        why = f"Debian {release} no longer gets full security support"
+    elif until is None:
+        title = "Support of the operating system not known"
+        why = f"Debian {release} is not in SUPPORTED_UNTIL (scripts/ci/security-report.py)"
+    else:
+        return
+    print(f"**{title}.** {why}: missing findings prove nothing.\n")
+    warn(title, f"{why}.")
+
+
+def image(payload, digest, today=None):
+    metadata = payload["Metadata"]
+    config = metadata["ImageConfig"]
+    if payload["SchemaVersion"] != 2 or payload["ArtifactType"] != "container_image":
+        raise ScanError("Trivy did not return an image report of the expected schema.")
+    if not any(name.endswith("@" + digest) for name in metadata["RepoDigests"]):
+        raise ScanError("Trivy scanned another image than the one asked for.")
+    if (config["os"], config["architecture"]) != ("linux", "amd64"):
+        raise ScanError("Trivy scanned another platform than linux/amd64.")
+    results = payload["Results"] or []
+    system = [p for r in results if r["Class"] == "os-pkgs" for p in r.get("Packages") or []]
+    python = [p for r in results if r["Type"] == "python-pkg" for p in r.get("Packages") or []]
+    ours = {p["Name"] for p in python if p.get("FilePath", "").startswith("app/.venv/")}
+    if metadata["OS"]["Family"] != "debian" or not metadata["OS"]["Name"] or not system:
+        raise ScanError("Trivy did not inventory the image's Debian packages.")
+    if not ours >= INSTALLED:
+        raise ScanError("Trivy did not inventory the application's Python packages.")
+
+    # One entry for each CVE in each installed copy of a package, as Trivy counts findings.
+    found = []
+    for result in results:
+        vulnerabilities = result.get("Vulnerabilities") or []
+        if not isinstance(vulnerabilities, list):
+            raise ScanError("Trivy returned a malformed list of findings.")
+        for item in vulnerabilities:
+            if item["Severity"] not in SEVERITIES or not all(
+                isinstance(item[key], str) and item[key]
+                for key in ("VulnerabilityID", "PkgName", "InstalledVersion")
+            ):
+                raise ScanError("Trivy returned a malformed finding.")
+            found.append({**item, "Type": result["Type"]})
+
+    warn_of_support(metadata["OS"], today or datetime.now(UTC).date())
+    print(f"Debian {label(metadata['OS']['Name'])}: {len(system)} packages.")
+    print(f"Python: {len(ours)} packages in the application,")
+    print(f"{len(python)} installed copies in all.\n")
+    print("| Severity | CVEs | Packages | Findings | CVEs with a fix |")
+    print("| --- | --- | --- | --- | --- |")
+    for severity in SEVERITIES:
+        these = [v for v in found if v["Severity"] == severity]
+        cves = {v["VulnerabilityID"] for v in these}
+        packages = {(v["Type"], v["PkgName"], v["InstalledVersion"]) for v in these}
+        fixable = {v["VulnerabilityID"] for v in these if v.get("FixedVersion")}
+        counts = (len(cves), len(packages), len(these), len(fixable))
+        print(f"| {severity.capitalize()} | " + " | ".join(map(str, counts)) + " |")
+    print("\nA finding is one CVE in one installed copy of a package: it says that the version is")
+    print("installed, not that it can be exploited here.\n")
+
+    # By CVE, not by finding: a package still without a fix is named beside those that have one.
+    high = [v for v in found if v["Severity"] == "HIGH"]
+    fixable = {v["VulnerabilityID"] for v in high if v.get("FixedVersion")}
+    listed = [v for v in found if v["Severity"] == "CRITICAL"]
+    listed += [v for v in high if v["VulnerabilityID"] in fixable]
+    if not listed:
+        print("No Critical findings, and no High ones with a fix.")
+        return
+    print("All Critical findings, and the High ones with a fix:\n")
+    grouped = {}
+    for v in listed:
+        key = (SEVERITIES.index(v["Severity"]), v["VulnerabilityID"])
+        fixes = ", ".join(f"`{label(f)}`" for f in (v.get("FixedVersion") or "").split(", ") if f)
+        installed = label(f"{v['PkgName']}@{v['InstalledVersion']}")
+        grouped.setdefault(key, set()).add(
+            f"`{installed}` ({f'fix: {fixes}' if fixes else 'no fix yet'})"
+        )
+    for (severity, cve), packages in sorted(grouped.items()):
+        where = ", ".join(sorted(packages))
+        print(f"- `{SEVERITIES[severity]}` `{label(cve)}`: {where}")
+    warn_of_serious(found, "Image")
 
 
 def iac(payload):
@@ -155,13 +270,15 @@ def codeql(path):
 
 
 def main():
-    mode, raw_path = sys.argv[1:]
+    mode, raw_path, *rest = sys.argv[1:]
     path = Path(raw_path)
     try:
         if mode == "database":
             database(path)
         elif mode == "codeql":
             codeql(path)
+        elif mode == "image":
+            image(json.loads(path.read_text()), *rest)
         else:
             {"locks": locks, "iac": iac, "compose": compose}[mode](json.loads(path.read_text()))
     except ScanError as error:

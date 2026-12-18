@@ -197,6 +197,29 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=min
 
+  image-scan:
+    # Known vulnerabilities in the image just pushed: Debian's packages and the installed
+    # Python ones. Report only, and not a check the deploy waits for (deploy/update.sh). The
+    # daily scan of the published image is in security.yml.
+    name: Image scan (report only)
+    # Not in forks: they publish under their own name, and the scan is of this project's image.
+    if: >-
+      github.repository == 'bxljoy/permitnav'
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify Trivy
+        run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
+      - name: Scan the image of this commit
+        run: >-
+          bash scripts/ci/scan-image.sh "$RUNNER_TEMP/permitnav-trivy/trivy" "$GITHUB_SHA"
+          >> "$GITHUB_STEP_SUMMARY"
+
   smoke:
     # The LLM smoke slice (evals/smoke.json) with the real answer model. Not on pull requests:
     # it needs the OpenRouter secret, which pull requests from forks never get. Its key has its
