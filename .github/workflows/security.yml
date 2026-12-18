@@ -70,7 +70,8 @@ jobs:
     # the same scan runs in ci.yml, once the image has been pushed.
     name: Image scan (report only)
     if: >-
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      github.repository == 'bxljoy/permitnav'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
       && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

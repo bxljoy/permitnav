@@ -140,15 +140,16 @@ def test_no_findings_says_so_without_a_warning(tmp_path: Path) -> None:
     assert "No Critical findings, and no High ones with a fix." in result.stdout
 
 
-def test_each_package_keeps_its_own_fix(tmp_path: Path) -> None:
+@pytest.mark.parametrize("severity", ["CRITICAL", "HIGH"])
+def test_each_package_keeps_its_own_fix(tmp_path: Path, severity: str) -> None:
     """One CVE, fixed in one package and not in another: an update would not clear it."""
     result = report(
         tmp_path,
         scan(
             [
-                finding("CVE-2000-0001", "CRITICAL", "liba", "2"),
-                finding("CVE-2000-0001", "CRITICAL", "libb"),
-                finding("CVE-2000-0001", "CRITICAL", "libc", "3"),
+                finding("CVE-2000-0001", severity, "liba", "2"),
+                finding("CVE-2000-0001", severity, "libb"),
+                finding("CVE-2000-0001", severity, "libc", "3"),
             ]
         ),
     )

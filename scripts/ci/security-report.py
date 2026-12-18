@@ -152,11 +152,11 @@ def image(payload, digest, today=None):
     print("\nA finding is one CVE in one installed copy of a package: it says that the version is")
     print("installed, not that it can be exploited here.\n")
 
-    listed = [
-        v
-        for v in found
-        if v["Severity"] == "CRITICAL" or (v["Severity"] == "HIGH" and v.get("FixedVersion"))
-    ]
+    # By CVE, not by finding: a package still without a fix is named beside those that have one.
+    high = [v for v in found if v["Severity"] == "HIGH"]
+    fixable = {v["VulnerabilityID"] for v in high if v.get("FixedVersion")}
+    listed = [v for v in found if v["Severity"] == "CRITICAL"]
+    listed += [v for v in high if v["VulnerabilityID"] in fixable]
     if not listed:
         print("No Critical findings, and no High ones with a fix.")
         return

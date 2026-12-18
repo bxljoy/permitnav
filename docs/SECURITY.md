@@ -248,11 +248,10 @@ must update those packages only, and show with a scan of the built image that th
 
 ### Follow-up: scan and update Caddy and PostgreSQL's images
 
-Open; the scan and any update are separate changes. Both images are named by tags, and the
-VM keeps the image it first pulled: on 2026-12-18 its PostgreSQL image was older than the one
-the tag named, on an older Debian. Scan what is deployed, by digest. Trivy does not report on
-PostgreSQL's own packages there, which do not come from Debian: follow its release notes too.
-An update of the database's image needs a plan of its own, with a backup and a rebuild of
+Open; the scan and any update are separate changes. Both images are named by tags, and a tag
+can move after the VM has pulled it: scan what is deployed, by digest. Trivy does not report
+on PostgreSQL's own packages there, which do not come from Debian: follow its release notes
+too. An update of the database's image needs a plan of its own, with a backup and a check of
 text indexes: another Debian can sort text differently.
 
 ### Follow-up: a smaller API image

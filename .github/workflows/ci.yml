@@ -202,7 +202,10 @@ jobs:
     # Python ones. Report only, and not a check the deploy waits for (deploy/update.sh). The
     # daily scan of the published image is in security.yml.
     name: Image scan (report only)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Not in forks: they publish under their own name, and the scan is of this project's image.
+    if: >-
+      github.repository == 'bxljoy/permitnav'
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 15
