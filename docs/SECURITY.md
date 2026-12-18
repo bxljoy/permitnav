@@ -27,3 +27,102 @@ review the upstream release and archive digest, then test a generated non-creden
 temporary Git repo, scan failure, and redaction before merge. Until a release addresses
 [the report-permissions advisory](https://github.com/advisories/GHSA-w4h6-9gpx-7gm5), do not
 request any report from this binary in CI. The CLI's license is MIT.
+
+## Report-only source, dependency and infrastructure review
+
+`Security review` runs on PRs and pushes to `main`. It does not publish an image, deploy,
+invoke a model, or use production secrets. Neither job is a required check yet. A
+finding is reported without failing the job; failure to download, verify, extract,
+analyze, upload CodeQL results, or validate expected reports fails the job. Inspect the
+job, not just the PR's overall mergeability. No scheduled security workflow is added.
+
+| Check | What it covers | What it does not establish |
+| --- | --- | --- |
+| CodeQL | Python, JS/TS and GitHub Actions source using built-in security queries, without building the application. Review native Code Scanning alerts and the full-run job summary; PR annotations alone are not the baseline. | Business rules, correct ownership/access boundaries, runtime data handling, or dependencies. |
+| Trivy lockfiles | `uv.lock` and `web/package-lock.json`, including dev, optional Python extras and transitive packages represented in those locks. Report includes package counts. | Whether every locked package ships in production, exploitability, OS or installed packages, provenance, or full license coverage. |
+| Trivy IaC | Dockerfile and tracked Terraform source, using rules embedded in the pinned binary. | A real Terraform plan, live GCP IAM/firewalls, Caddy policy, or built images. |
+| Compose assertions | Render both Compose files with dummy values, without starting services. Check that Caddy publishes only TCP 80/443 and no other service publishes ports. Report privileged mode, extra capabilities/devices, host network/PID/IPC, and direct bind mounts other than the read-only Caddyfile. | Live settings, Caddy routing, host paths behind named-volume driver options, other namespace settings, or general container hardening. |
+| Existing audits/Dependabot | Retains the Python all-extras audit, npm runtime audit, dependency alerts and update PRs. | Advisory feeds and package matching differ; matching inventory or zero findings does not prove equivalence. |
+
+Review results using the run URL, commit, and printed DB timestamp/hash. Summaries omit raw
+reports, code snippets, secret matches, rendered Compose values, and scanner debug logs.
+Only CodeQL uploads native SARIF to GitHub Code Scanning; do not enable debug artifacts or
+export databases. The Trivy job has only `contents: read`. CodeQL additionally requests
+`security-events: write` for native uploads. Native upload passed on a same-repository PR;
+the special upload path for GitHub's downgraded fork PR token has not been verified here.
+No `pull_request_target` or cross-workflow artifact processing is used by these checks.
+Trivy's IaC report must contain only the pinned version's check statuses (`PASS`, `FAIL`,
+`EXCEPTION`). Missing or malformed statuses are scanner errors, not clean results.
+
+### Baseline and triage
+
+Before a blocking rollout, record and review the current findings by tool, repository
+commit and DB/bundle version. Compare a future PR with its base under the same advisory
+snapshot where possible: an issue present on both sides is existing debt or a new
+disclosure, not necessarily a PR regression. Keep both existing audits until explicit
+approval after comparing inventory **and advisory matching**, including dev/build, all
+Python extras and transitive dependencies.
+
+**A genuine external-fork run is still outstanding and is required before enabling
+blocking security gates.** Have a non-maintainer contributor open a docs-only PR from
+an external fork and use the normal workflow approval, if prompted. On the exact PR
+head, verify that the existing checks and audits run, the security scan jobs get no
+secrets or unnecessary write permissions, the build cannot write packages and does not
+publish, the model smoke job is skipped, and native CodeQL upload succeeds with the
+downgraded token. Record the check URLs and close the test PR without merging. Do not
+change fork approval, credentials, or security settings to make the test pass.
+
+For a future gate, confirm and promptly rotate leaked credentials. Prioritize exploited
+vulnerabilities and production-relevant Critical/High findings, including packages
+running in trusted build jobs. Triage based on exposure, reachability, actual data and
+privilege, and available mitigation, not severity alone. Lower severity and local
+build/test findings generally report unless their actual exposure warrants escalation.
+A scanner failure is never a clean scan. Where a false positive, no-fix issue, or mitigated
+finding needs an exception, review it explicitly with a tracking reference, exact affected
+scope and version, justification, mitigation, owner, and expiry. Do not blanket-ignore
+unfixed findings or make a permanent exception. **The pilot configures no exceptions.**
+Use private reporting for sensitive details. Retain the application auth, origin,
+conversation ownership, and textless-logging tests: scanners cannot replace them.
+
+### Initial Terraform findings and production review
+
+The owner accepted the current design trade-offs. These are review dispositions, not
+scanner exceptions: all five findings remain visible in CI.
+
+| Trivy finding | Classification and live evidence | Residual risk |
+| --- | --- | --- |
+| `GCP-0031` (High): public VM IP | **Intentional trade-off.** Direct Caddy ingress uses the VM's external IPv4 (no external IPv6 observed). Public TCP 80 redirects to HTTPS, and TCP 443 returned a healthy response directly at that address. The effective firewall did not expose the API or PostgreSQL ports publicly. | The web edge and VM are internet-facing; public ICMP is also allowed. |
+| `GCP-0030` (Medium): project-wide SSH keys | **Mitigated.** The VM sets `enable-oslogin=TRUE`; neither the instance nor the project had SSH-key metadata. OS Login ignores metadata SSH keys. TCP 22 is restricted to the IAP path. | Reverify if OS Login, project metadata, or SSH access policy changes. |
+| `GCP-0073` (Medium): default firewall rules | **Mitigated for this VM's public SSH/RDP.** Effective NIC rules allow TCP 22 from IAP at priority 900 and deny other IPv4 TCP 22/3389 at priority 1000, ahead of the default allows at 65534. | The default internal rule still permits broad traffic from the default network. PermitNav was the only Compute Engine VM listed there; revisit before adding workloads or network connectivity. |
+| `GCP-0033` (Low): no customer key for the VM disk | **Intentional trade-off.** The attached boot disk reported no customer-managed or customer-supplied key and uses Google-managed encryption at rest. | No independent key revocation or key-level control by the operator. |
+| `GCP-0066` (Low): no customer-managed key for backups | **Intentional trade-off.** No default customer key was configured on the bucket, and one sampled backup object's metadata showed no customer key. Cloud Storage encrypts at rest; public-access prevention and uniform bucket-level access are enabled. | No independent key revocation or key-level control; sampling did not inspect every backup. |
+
+Evidence is a read-only point-in-time review on 2026-12-18: GCP instance and project
+metadata, effective NIC firewall rules, IAP and IAM policy reads, disk and bucket metadata,
+one backup object's metadata, and public HTTP/HTTPS health requests. No SSH login or
+backup contents were tested. The operator's IAP tunnel permission check passed, but this
+was not an exhaustive audit of every principal's effective or inherited IAM access.
+Cloud Asset Inventory was disabled and was not enabled for this review.
+
+Customer-managed keys would add independent key control, revocation, and key-use
+visibility if required. They do not prevent an already-authorized principal from reading
+data. Retain Google-managed keys for this deployment: CMEK would add cost and a key
+availability dependency to startup or restore without an identified requirement.
+
+### Tool and database maintenance
+
+Review tool and verifier pins monthly and following upstream security advisories. For
+Trivy, validate the official archive hash and exact Aqua Sigstore release identity with
+the hash-pinned Cosign binary. Review [Aqua's March 2026 advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)
+and newer advisories before changing versions. Review CodeQL Action commit and official
+bundle digest together; this pilot uses the fix for [GHSA-r4rr-x8p7-qv2x](https://github.com/github/codeql-action/security/advisories/GHSA-r4rr-x8p7-qv2x).
+Before accepting an update, run the focused report fixtures and check a full hosted scan.
+
+The Trivy cache is job-local, not restored from any Actions cache or uploaded. It fetches
+one DB from the named upstream GHCR repository, checks the schema and that the DB was
+updated within 24 hours, then fingerprints the bytes before and after the offline lockfile
+scan. OCI verifies the download against the registry manifest; the fingerprint detects
+snapshot changes, not a malicious upstream publisher. Use the embedded IaC rule bundle;
+there is no extra rules download. A cache outage or stale upstream DB must not silently
+pass. Revisit shared caching only if measured latency justifies the additional trust
+boundary. This workflow uses standard public runners and no new service or artifact storage.
