@@ -99,9 +99,12 @@ def save(
     kind: str,
     as_of: date,
     cited: list[str],
-) -> None:
+    new: bool = True,
+) -> bool:
     """Store a submission under the browser's withdrawal code. Saving again with the same
-    code replaces it (a retry after a lost reply, perhaps edited), so nothing is stored twice."""
+    code replaces it (a retry after a lost reply, perhaps edited), so nothing is stored twice.
+    With `new` False it only replaces: False when nothing is stored under the code, and then
+    nothing is."""
     if "\x00" in question + answer + comment:
         raise FeedbackRefused("The text contains a character that cannot be saved. Remove it.")
     found = identifiers_in(question, answer, comment)
@@ -121,7 +124,9 @@ def save(
             (*values, _hash(code)),
         ).rowcount
         if updated:
-            return
+            return True
+        if not new:
+            return False
         waiting = conn.execute("SELECT count(*) FROM feedback").fetchone()
         if waiting is not None and waiting[0] >= MAX_WAITING:
             raise FeedbackRefused("Feedback is full for now. Please try again another day.")
@@ -130,6 +135,7 @@ def save(
             " withdraw_hash) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             (secrets.token_hex(5), *values, _hash(code)),
         )
+    return True
 
 
 def withdraw(conn: psycopg.Connection, code: str) -> bool:

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, GUEST, GUEST_DAILY_LIMIT, GUESTS_FULL, needsAccount, NO_GUESTS, source, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, signOut } from "./api";
+import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, GUEST, GUEST_DAILY_LIMIT, GUESTS_FULL, needsAccount, NO_GUESTS, source, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, saveFeedback, SAVE_UNSURE, signOut } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -262,5 +262,23 @@ describe("asking without an account", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
     await expect(askStream(GUEST, "q?", null, HERE, () => {})).rejects.toMatchObject({ message: NO_GUESTS, signedOut: true });
     await expect(source(GUEST, 7)).rejects.toMatchObject({ message: NO_GUESTS, signedOut: true });
+  });
+});
+
+describe("saving an answer for review", () => {
+  const feedback = { question: "Q?", answer: "A.", comment: "", kind: "answered", as_of: "2026-12-18", cited: [] } as const;
+  const save = (status: number, body: string) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status })));
+    return saveFeedback("t", { ...feedback, cited: [] }, "c".repeat(43));
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("says in the server's words that an account has reached its limit, and that nothing new was saved", async () => {
+    await expect(save(429, '{"detail":"nothing new was saved"}')).rejects.toThrow("nothing new was saved");
+  });
+
+  it("claims nothing about a save when the refusal is not the server's own", async () => {
+    for (const body of ["429 Too Many Requests", "{}", '{"detail":7}', "null"]) await expect(save(429, body)).rejects.toThrow(SAVE_UNSURE);
+    await expect(save(502, "502 Bad Gateway")).rejects.toThrow(SAVE_UNSURE);
   });
 });

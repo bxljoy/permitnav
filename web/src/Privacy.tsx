@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean; mcp?: boolean };
 
-export const UPDATED = "14 December 2026";
+export const UPDATED = "18 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -175,6 +175,12 @@ export function Privacy({ told }: { told: Told }) {
             is kept apart from your account, under a key made from your email address that cannot be turned back into
             it, so that deleting an account does not start a new count. It says nothing about what you asked and is
             removed after 35 days.
+          </li>
+          <li>
+            <strong>How often you save an answer for review, or withdraw one:</strong> the times of those requests,
+            to keep to a limit that stops one person from filling the list. They are held only in our server's
+            working memory, under a key of the same kind, never with what you saved, and are forgotten after about
+            24 hours.
           </li>
           {kept && (
             <li>
@@ -403,6 +409,11 @@ export function Privacy({ told }: { told: Told }) {
             <strong>The count of your questions per day:</strong> 35 days, under the key described above, which is made
             from your email address and cannot be turned back into it. It outlasts a deleted account so that a new
             account for the same address does not start a new daily limit.
+          </li>
+          <li>
+            <strong>The times at which you saved answers for review or withdrew them:</strong> about 24 hours, in our
+            server's working memory only, under a key made from your email address in the same way. They outlast a
+            deleted account for the same reason.
           </li>
           {guests && (
             <li>

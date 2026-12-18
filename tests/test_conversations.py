@@ -17,7 +17,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from permitnav import conversations, shadow, tracing
+from permitnav import api, conversations, shadow, tracing
 from permitnav.agent.intake import Intake
 from permitnav.answering.answerer import Answer, Citation
 from permitnav.answering.context import Source
@@ -917,6 +917,115 @@ def test_without_the_store_a_signed_in_person_is_as_before(corpus: str) -> None:
     assert count(corpus, "conversation") == 0
     with pytest.raises(RuntimeError, match="there are none"):
         create_app(FakeService(), token=TOKEN, store=Conversations(corpus))
+
+
+FEEDBACK = {
+    "consent": True, "question": "Lönekrav?", "answer": "Svar [S1].", "kind": "answered",
+    "as_of": "2026-11-25",
+}  # fmt: skip
+
+
+def test_one_person_cannot_save_feedback_without_end(
+    site: Site, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Past the limit nothing new is stored, a save that was not confirmed can still be sent
+    again, and what was saved can still be withdrawn."""
+    monkeypatch.setattr(api, "FEEDBACK_SAVES", (3, 86400.0))
+    monkeypatch.setattr(api, "FEEDBACK_RETRIES", (3, 86400.0))
+    site = Site(site.url)  # the limits are read when the app is made
+
+    def save(who: TestClient, code: str, **changed: str) -> tuple[int, object]:
+        r = who.post("/feedback", json={**FEEDBACK, "withdraw_code": code * 43, **changed})
+        return r.status_code, r.json()
+
+    with site.browser(ANNA) as anna, site.browser("bert@example.org") as bert:
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            assert save(anna, "a") == (200, {"saved": True})
+            # What is refused for its text is counted too: looking at it is work.
+            assert save(anna, "b", comment="mejla a@b.se")[0] == 422
+            assert save(anna, "c") == (200, {"saved": True})
+            assert save(anna, "d") == (429, {"detail": api.FEEDBACK_TOO_OFTEN})
+            # The reply to the last save was lost: sent again, it replaces and is confirmed.
+            assert save(anna, "c", comment="igen") == (200, {"saved": True})
+            assert site.service.feedback["c" * 43].comment == "igen"
+            assert save(anna, "d") == (429, {"detail": api.FEEDBACK_TOO_OFTEN})
+            # Past the retries as well: not looked at, and nothing claimed about earlier ones.
+            stopped = (429, {"detail": api.FEEDBACK_STOPPED})
+            assert save(anna, "c", comment="mejla a@b.se") == stopped
+            assert set(site.service.feedback) == {"a" * 43, "c" * 43}
+            assert save(bert, "e") == (200, {"saved": True})  # somebody else is not held up
+            mine = {"withdraw_code": "a" * 43}
+            assert anna.post("/feedback/withdraw", json=mine).json() == {"withdrawn": True}
+        ours = [r.getMessage() for r in caplog.records if r.name.startswith("permitnav")]
+        assert not any("feedback" in said.lower() or ANNA in said for said in ours)
+        # A token is nobody's account: not counted, as for the other limits of an account.
+        with TestClient(site.app, base_url=SITE) as tool:
+            for n in range(7):
+                case = {**FEEDBACK, "withdraw_code": str(n) * 43}
+                assert tool.post("/feedback", json=case, headers=AUTH).status_code == 200
+
+
+def test_an_account_made_again_does_not_start_the_feedback_limits_again(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "FEEDBACK_SAVES", (1, 86400.0))
+    monkeypatch.setattr(api, "FEEDBACK_WITHDRAWALS", (1, 3600.0))
+    site = Site(site.url)
+
+    def used_up(who: TestClient, code: str) -> list[int]:
+        saved = who.post("/feedback", json={**FEEDBACK, "withdraw_code": code * 43})
+        gone = who.post("/feedback/withdraw", json={"withdraw_code": "x" * 43})
+        return [saved.status_code, gone.status_code]
+
+    with site.browser(ANNA) as anna:
+        assert used_up(anna, "a") == [200, 404]
+    with psycopg.connect(site.url) as conn:  # the account deleted, and everything of it
+        conn.execute("DELETE FROM app_user WHERE email = %s", (ANNA,))
+    with site.browser(ANNA, subject="uid-made-again") as again:
+        assert used_up(again, "b") == [429, 429]
+
+
+def test_the_feedback_counts_are_forgotten_when_their_time_is_up(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By the housekeeping, whether or not anyone saves again: the privacy notice says so."""
+    made: list[Limiter] = []
+    clock = [0.0]
+
+    def limiter(limit: int, window_s: float) -> Limiter:
+        made.append(Limiter(limit, window_s, now=lambda: clock[0]))
+        return made[-1]
+
+    monkeypatch.setattr(api, "Limiter", limiter)
+    site = Site(site.url)
+    with site.browser(ANNA) as anna:
+        anna.post("/feedback", json={**FEEDBACK, "withdraw_code": "a" * 43})
+        anna.post("/feedback/withdraw", json={"withdraw_code": "a" * 43})
+        held = [one for one in made if one._events]
+        assert len(held) == 2
+        site.app.state.housekeeping()
+        assert all(one._events for one in held)  # not before
+        clock[0] = 86400.0
+        site.app.state.housekeeping()
+        assert not any(one._events for one in held)
+
+
+def test_withdrawing_has_a_limit_of_its_own_wide_enough_to_undo_every_save(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert api.FEEDBACK_WITHDRAWALS[0] >= 2 * api.FEEDBACK_SAVES[0]
+    monkeypatch.setattr(api, "FEEDBACK_WITHDRAWALS", (2, 3600.0))
+    site = Site(site.url)
+    with site.browser(ANNA) as anna, site.browser("bert@example.org") as bert:
+
+        def withdraw(who: TestClient) -> int:
+            return who.post("/feedback/withdraw", json={"withdraw_code": "x" * 43}).status_code
+
+        assert [withdraw(anna) for _ in range(3)] == [404, 404, 429]
+        assert withdraw(bert) == 404
+        saved = anna.post("/feedback", json={**FEEDBACK, "withdraw_code": "y" * 43})
+        assert saved.status_code == 200  # saving is counted apart
 
 
 # Routes a visitor who is not signed in may use on a site with accounts and no token.

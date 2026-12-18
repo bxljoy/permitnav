@@ -213,6 +213,10 @@ describe("the privacy notice", () => {
     expect(words).toContain("Conversations are not browsed as a routine");
     expect(words).toContain("that would need your agreement first");
     expect(words).toContain("derived from your email address"); // in the browser's own storage
+    // So are the times of saves for review: in memory, for a day, and past a deleted account.
+    expect(words).toContain("How often you save an answer for review, or withdraw one: the times of those requests");
+    expect(words).toContain("never with what you saved, and are forgotten after about 24 hours");
+    expect(words).toContain("The times at which you saved answers for review or withdrew them: about 24 hours");
     // The day's count of questions: kept apart from the account, on purpose, and said so.
     expect(words).toContain("so that deleting an account does not start a new count");
     expect(words).toContain("removed after 35 days");
