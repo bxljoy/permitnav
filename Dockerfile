@@ -11,6 +11,25 @@ RUN npm run build
 
 FROM python:3.12-slim
 
+# Debian security updates that the base image does not have yet: only the packages with a High
+# finding that has a fix (docs/SECURITY.md). The versions are the least that will do, so that a
+# newer update, or a base image that has them, is fine too; with anything older the build
+# fails. Remove this once python:3.12-slim comes with them.
+RUN set -eu; \
+    fixed="libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
+      openssl=3.5.10-1~deb13u1 libssl3t64=3.5.10-1~deb13u1 \
+      openssl-provider-legacy=3.5.10-1~deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
+      passwd=1:4.17.5-0+deb13u1 login.defs=1:4.17.5-0+deb13u1"; \
+    apt-get update; \
+    apt-get install -y --only-upgrade --no-install-recommends \
+      $(for one in $fixed; do echo "${one%%=*}"; done); \
+    rm -rf /var/lib/apt/lists/*; \
+    for one in $fixed; do \
+      has=$(dpkg-query -W -f '${Version}' "${one%%=*}"); \
+      dpkg --compare-versions "$has" ge "${one#*=}" \
+        || { echo "${one%%=*} is $has, older than ${one#*=}" >&2; exit 1; }; \
+    done
+
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /bin/
 
 WORKDIR /app
