@@ -114,22 +114,38 @@ availability dependency to startup or restore without an identified requirement.
 The first full scan of `main` gave four High alerts (2026-12-18). CodeQL's severity is the
 rule's, not a measure of the effect here.
 
-| Alert | Classification | Outcome |
+**Fixed in the code** ([#182](https://github.com/bxljoy/permitnav/pull/182)); CodeQL closed
+both on `main`:
+
+| Alert | What it was | Change |
 | --- | --- | --- |
-| #3 `py/polynomial-redos`, `feedback.py` | **Confirmed, availability only.** The time to look for an email address grew with the square of the text's length, and a match holds up the one server process. Reached by signed-in people. | Pattern rewritten to take time in proportion to the length. |
-| #4 `py/polynomial-redos`, `auth/routes.py` | **Mitigated** by the 254-character limit on an address. The slow part was the domain, not the part before the `@` that CodeQL points at: the pattern must match the whole address, so it is not tried again from each character. | Pattern rewritten, so that it no longer depends on the limit, which stays. CodeQL still reports it; open for review, see below. |
-| #1 `js/incomplete-sanitization`, `App.test.tsx` | **Test only.** It builds the expected text of an assertion, and is not in the built app. | All apostrophes replaced. |
-| #2 `py/bad-tag-filter`, `site.py` | **False positive**, see below. | Code unchanged; to be dismissed once its tests are merged. |
+| #3 `py/polynomial-redos`, `feedback.py` | **A confirmed vulnerability, availability only.** The time to look for an email address grew with the square of the text's length, and a match holds up the one server process. Reached by signed-in people. | Pattern rewritten to take time in proportion to the length. |
+| #1 `js/incomplete-sanitization`, `App.test.tsx` | **A test's mistake, not a vulnerability.** It builds the expected text of an assertion, and is not in the built app. | All apostrophes replaced. |
+
+**Dismissed as false positives** on 2026-12-18, after #182 was merged and its tests passed on
+`main`. CodeQL still finds both patterns; the reasons are below:
+
+| Alert | Why it is not a vulnerability | Change |
+| --- | --- | --- |
+| #4 `py/polynomial-redos`, `auth/routes.py` | **The dismissal is of the rewritten pattern.** The one before it did have a slow part, in the domain, which the 254-character limit on an address kept harmless. | Pattern rewritten, so that it no longer depends on the limit, which stays. |
+| #2 `py/bad-tag-filter`, `site.py` | It filters only our own built page, and is not what makes HTML safe. | None to the code; a test added. |
 
 `tests/test_email_patterns.py` holds both patterns to proportional time, and to accepting
 exactly what they did before, addresses ending in a dot (`a@b.se.`) included.
 
-**Alert #4 after the change.** CodeQL 2.27.7 still points at the part before the `@`, as if
-the match could start at any character. `fullmatch` starts only at the first, and a million
-characters of the text it names take milliseconds. In a separate probe with the start written
-out (`\A`), which `fullmatch` does not need, CodeQL reported the old pattern for its domain
-and the new one not at all. The code is not changed to quiet the tool, and the alert is not
-dismissed without a review of its own.
+**Alert #4.** The rewritten pattern takes time in proportion to the length:
+
+- **One start:** `fullmatch` tries the match from the first character only. CodeQL 2.27.7
+  points at the part before the `@` as if the match could start at any character.
+- **One way to split:** the part before the `@` cannot hold an `@`, and only the first dot
+  after the domain's first character can be the dot the pattern asks for.
+- **Tests:** the old and new patterns agreed on about 156,000 texts, and inputs of a million
+  characters finish well inside a limit that the old pattern ran past.
+- **Probe:** with the start written out (`\A`), which `fullmatch` does not need, CodeQL
+  reported the old pattern for its domain and the new one not at all. The code is not changed
+  only to quiet the tool.
+- **Reopen the alert if** the pattern changes, or is used with `search`, which may start
+  anywhere.
 
 **Alert #2.** `site.page` takes our own script tag out of the FAQ page, so that the app does
 not draw the chat over it. It is not a defence against hostile HTML.
