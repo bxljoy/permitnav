@@ -159,27 +159,28 @@ not draw the chat over it. It is not a defence against hostile HTML.
 - **Reopen the alert if** `site.page` is given an `index` from anywhere else, if its `body`
   can hold text that is not escaped, or if the filter comes to be relied on to make HTML safe.
 
-### Follow-up: a rate limit on saving feedback
+### Limits on saving and withdrawing feedback
 
-Open; to be a change of its own. `POST /feedback` and `POST /feedback/withdraw` have no
-limit on how often they are called.
+Each signed-in person may send 40 saves in 24 hours and 120 withdrawals in an hour
+(`FEEDBACK_SAVES`, `FEEDBACK_WITHDRAWALS` in `api.py`). Past the 40, 20 more may only replace
+what is stored under the same code (`FEEDBACK_RETRIES`): the page asks a person whose save
+was not confirmed to save again. After that a request is refused before its text is checked
+and the feedback table opened.
 
-- **Who can reach it:** signed-in people (or a holder of an access token, where one is set).
-  Visitors without an account cannot. While registration is open, anyone with an email
-  address can become a signed-in person, so signing in slows abuse down and does not
-  prevent it. The origin check keeps other websites from using a signed-in person's
-  browser; it does not stop that person from scripting requests, and does not apply to
-  access tokens.
-- **What bounds it today:** 64 KB a request at the proxy, the length limits on each field,
-  and 500 unreviewed rows (`MAX_WAITING`), after which nothing new is stored.
-- **What is left:** one account can send requests without pause, each using a worker and a
-  database connection, and can fill the 500 rows, after which nobody's feedback is accepted
-  until some are reviewed. Withdrawing opens a connection too, even for a code that matches
-  nothing.
-- **To do:** a limit per account on both, loose enough on withdrawing that a person can
-  always undo a save (`auth.routes.Limiter` exists), counted before the text is checked and
-  the database opened. A retry after a lost reply must still work, and nothing logged or
-  kept may tie a person to the row they saved.
+- **Who is counted:** the address, as for the limit on questions, so that deleting an account
+  and making it again does not start the count again.
+- **Privacy:** the counts are kept in memory only, under a keyed hash of the address. They
+  hold when requests came, and nothing of what was saved or under which code. Nothing is
+  logged. They are forgotten within ten minutes of their time being up, which the privacy
+  notice tells people.
+- **Who is not limited:** holders of an access token, which is nobody's account (the same as
+  for the other limits of an account). Visitors without an account cannot save.
+- **What is left:** a refused request still uses a worker and looks up the session in the
+  database, as any signed-in request does. While registration is open, one person can use
+  several addresses, and 13 of them can fill the 500 unreviewed rows in a day; one alone can
+  in 13 days if nothing is reviewed meanwhile. A limit on one person's unreviewed rows would
+  mean storing whose they are, which the form promises not to do. A restart, so also a
+  deployment, starts the counts again. A request refused for its form is not counted.
 
 ### Follow-up: the browser's copy of the feedback check
 

@@ -133,6 +133,23 @@ DELETION_UNKNOWN = (
 FINISH_EVERY_S = 600.0  # how often deletions that did not finish are looked for
 EXPORT_TOO_OFTEN = "You have downloaded your data several times this hour. Try again later."
 EXPORTS = (5, 3600.0)  # copies of one's data per account in so many seconds
+# Answers one account may save for review, and withdraw, in so many seconds. Saving: every
+# question of a day, and some saved again, but not the whole queue (feedback.MAX_WAITING).
+# Withdrawing: more than anyone can have saved, so that a save can always be undone.
+FEEDBACK_SAVES = (40, 86400.0)
+# Past that, saves that may only replace what is stored under the same code: a person whose
+# last save was not confirmed is told to save again, and must get an answer that is true.
+FEEDBACK_RETRIES = (20, 86400.0)
+FEEDBACK_WITHDRAWALS = (120, 3600.0)
+FEEDBACK_TOO_OFTEN = (
+    "You have saved as much for review as you can in a day, so nothing new was saved."
+    " Try again tomorrow."
+)
+# Past the retries too, when nothing was looked up: an earlier save may be there.
+FEEDBACK_STOPPED = (
+    "You have saved too often for review today, so this was not looked at. If an earlier save"
+    " of it was not confirmed, it may be stored: cancel, and it will be removed."
+)
 TOO_MANY_CONVERSATIONS = (
     "Your account holds as many conversations as it can keep. Delete one to start another."
 )
@@ -153,7 +170,7 @@ class Service(Protocol):
     ) -> str | None: ...
     def record_failure(self, trace_id: str | None) -> None: ...
     def rate(self, trace_id: str | None, helpful: bool, count: bool = True) -> bool: ...
-    def save_feedback(self, case: FeedbackIn) -> None: ...
+    def save_feedback(self, case: FeedbackIn, new: bool = True) -> bool: ...
     def withdraw_feedback(self, code: str) -> bool: ...
     def healthy(self) -> bool: ...
 
@@ -577,6 +594,15 @@ def create_app(
         secret = auth.secret
         account = Account(auth.accounts.connect, lambda email: quotas.subject_key(secret, email))
     exports = Limiter(*EXPORTS)
+    saves, resaves = Limiter(*FEEDBACK_SAVES), Limiter(*FEEDBACK_RETRIES)
+    withdrawals = Limiter(*FEEDBACK_WITHDRAWALS)
+
+    def subject(user: User) -> str:
+        """Whom a limit counts, as the quota of questions does: the address under a secret,
+        so that an account deleted and made again does not start from nothing."""
+        assert auth is not None  # there is no signed-in person without accounts
+        return quotas.subject_key(auth.secret, user.email)
+
     guest_sources, guest_ratings = Limiter(*GUEST_SOURCES), Limiter(*GUEST_RATINGS)
     guest_ratings_all = Limiter(*GUEST_RATINGS_ALL)
 
@@ -672,8 +698,10 @@ def create_app(
     def housekeeping() -> None:
         """What must happen whether or not anybody is using the site: deletions that did
         not finish are completed, deletions are written to the list outside the database,
-        and counts of questions older than they are kept go."""
+        and counts older than they are kept go."""
         assert auth is not None and account is not None
+        for limiter in (saves, resaves, withdrawals):  # the notice says how long they last
+            limiter.forget()
         if not state.get("replayed", False):
             # A database whose list of deletions has not been applied may be a restored
             # one: nothing is completed from its marks and nothing is written to the list
@@ -1127,11 +1155,16 @@ def create_app(
         return SourceOut(**found)
 
     @app.post("/feedback", dependencies=[Depends(authorised)])
-    def save_feedback(case: FeedbackIn) -> dict[str, bool]:
+    def save_feedback(case: FeedbackIn, http: Request) -> dict[str, bool]:
         """Store a question and answer the person chose to save. Never traced, and no log
-        line: one with the moment of the request could be matched to the row."""
+        line: one with the moment of the request could be matched to the row. The limit
+        counts requests per person, in memory, and knows nothing of what was saved."""
+        user = _user(http)
+        new = user is None or saves.allow(subject(user))
+        if user is not None and not new and not resaves.allow(subject(user)):
+            raise HTTPException(status_code=429, detail=FEEDBACK_STOPPED)
         try:
-            state["service"].save_feedback(case)
+            saved = state["service"].save_feedback(case, new=new)
         except FeedbackRefused as refused:
             raise HTTPException(status_code=422, detail=str(refused)) from refused
         except Exception as error:
@@ -1139,12 +1172,17 @@ def create_app(
             # log line with the moment of the request could be matched to it.
             log.error("feedback not saved: %s", type(error).__name__)
             raise HTTPException(status_code=500, detail="not saved") from None
+        if not saved:
+            raise HTTPException(status_code=429, detail=FEEDBACK_TOO_OFTEN)
         return {"saved": True}
 
     @app.post("/feedback/withdraw", dependencies=[Depends(authorised)])
-    def withdraw_feedback(request: WithdrawIn) -> dict[str, bool]:
+    def withdraw_feedback(request: WithdrawIn, http: Request) -> dict[str, bool]:
         """Delete the submission saved under this code. A body, not a URL, so the code
         never reaches an access log."""
+        user = _user(http)
+        if user is not None and not withdrawals.allow(subject(user)):
+            raise HTTPException(status_code=429, detail="too many withdrawals")
         try:
             withdrawn = state["service"].withdraw_feedback(request.withdraw_code)
         except Exception as error:

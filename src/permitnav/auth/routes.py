@@ -87,6 +87,17 @@ class Limiter:
             events.popleft()
         return events
 
+    def _forget(self, now: float) -> None:
+        self._swept = now
+        for key in [k for k, v in self._events.items() if not v or v[-1] <= now - self._window]:
+            del self._events[key]
+
+    def forget(self) -> None:
+        """Drop the keys with nothing recent now, not at some later event: for a limit that
+        people are told is forgotten after its time."""
+        with self._lock:
+            self._forget(self._now())
+
     def full(self, key: str) -> bool:
         key = hashlib.sha256(key.encode()).hexdigest()
         with self._lock:
@@ -99,10 +110,7 @@ class Limiter:
         now = self._now()
         with self._lock:
             if now - self._swept >= self._window or len(self._events) >= self.MOST_KEYS:
-                self._swept = now  # forget keys with nothing recent: occasionally, not per call
-                stale = [k for k, v in self._events.items() if not v or v[-1] <= now - self._window]
-                for k in stale:
-                    del self._events[k]
+                self._forget(now)  # occasionally, not per call
             events = self._recent(key, now)
             if events is None:
                 if len(self._events) >= self.MOST_KEYS:

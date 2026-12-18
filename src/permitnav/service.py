@@ -186,12 +186,12 @@ class AnswerService:
             "text": text,
         }
 
-    def save_feedback(self, case: Any) -> None:
+    def save_feedback(self, case: Any, new: bool = True) -> bool:
         """Store what the person chose to save (api.FeedbackIn); see permitnav.feedback."""
         from permitnav import feedback
 
         with db.connect(self.database_url) as conn:
-            feedback.save(
+            saved = feedback.save(
                 conn,
                 case.withdraw_code,
                 case.question,
@@ -200,8 +200,10 @@ class AnswerService:
                 case.kind,
                 case.as_of,
                 case.cited,
+                new=new,
             )
             conn.commit()
+            return saved
 
     def withdraw_feedback(self, code: str) -> bool:
         from permitnav import feedback

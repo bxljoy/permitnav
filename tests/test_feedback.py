@@ -71,6 +71,17 @@ def test_withdrawing_needs_the_code_and_removes_the_row(conn: psycopg.Connection
 
 
 @pytest.mark.db
+def test_a_save_that_may_only_replace_stores_nothing_new(conn) -> None:
+    add_unit(conn)
+    assert feedback.save(conn, CODE, *ARGS, new=False) is False
+    assert feedback.waiting(conn) == []
+    assert feedback.save(conn, CODE, *ARGS) is True
+    assert feedback.save(conn, CODE, "Redigerad?", *ARGS[1:], new=False) is True
+    (case,) = feedback.waiting(conn)
+    assert case.question == "Redigerad?"
+
+
+@pytest.mark.db
 def test_identifiers_are_refused_wherever_they_are(conn: psycopg.Connection) -> None:
     email = " kontakta anna.svensson@example.com"
     question, answer, comment, kind, as_of, cited = ARGS

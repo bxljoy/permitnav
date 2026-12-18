@@ -56,12 +56,16 @@ class FakeService:
         self.counted = [*getattr(self, "counted", []), count]
         return self.counts
 
-    def save_feedback(self, case) -> None:
+    def save_feedback(self, case, new=True) -> bool:
         from permitnav.feedback import FeedbackRefused, identifiers_in
 
         if identifiers_in(case.question, case.answer, case.comment):
             raise FeedbackRefused("The text contains an email address. Remove it and save again.")
-        self.feedback = {**getattr(self, "feedback", {}), case.withdraw_code: case}
+        stored = getattr(self, "feedback", {})
+        if not new and case.withdraw_code not in stored:
+            return False
+        self.feedback = {**stored, case.withdraw_code: case}
+        return True
 
     def withdraw_feedback(self, code: str) -> bool:
         return getattr(self, "feedback", {}).pop(code, None) is not None
@@ -880,7 +884,7 @@ def test_a_crash_outside_answering_is_logged_without_its_message_too(caplog) -> 
     secret = "Failing row contains (Anna, Volvo, ...)"
 
     class Broken(FakeService):
-        def save_feedback(self, case) -> None:
+        def save_feedback(self, case, new=True) -> bool:
             raise RuntimeError(secret)
 
         def withdraw_feedback(self, code: str) -> bool:

@@ -228,6 +228,11 @@ export async function saveFeedback(token: string, feedback: FeedbackCase, code: 
     const detail = await response.json().then((b: { detail?: unknown }) => b.detail, () => null);
     throw new ApiError(typeof detail === "string" ? detail : "This could not be saved as written. Check the text and the date, and try again.");
   }
+  if (response.status === 429) {
+    // the account's limit, in the server's words; without them, nothing is known
+    const detail = await response.json().then((b: { detail?: unknown } | null) => b?.detail, () => null);
+    if (typeof detail === "string") throw new ApiError(detail);
+  }
   if (!response.ok) throw new ApiError(SAVE_UNSURE); // a proxy error can follow a completed save
 }
 
