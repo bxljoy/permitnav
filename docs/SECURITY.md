@@ -182,11 +182,12 @@ and the feedback table opened.
   mean storing whose they are, which the form promises not to do. A restart, so also a
   deployment, starts the counts again. A request refused for its form is not counted.
 
-### Follow-up: the browser's copy of the feedback check
+### The browser's copy of the feedback check
 
-Open. `web/src/feedback.ts` looks for an email address with the pattern the server had
-before, as the person types. A long text without spaces can slow down that person's own tab,
-nobody else's; CodeQL did not report it. The server's shorter pattern fits there too.
+`web/src/feedback.ts` looks for an email address as the person types, with the server's
+pattern. It had the same slow form as alert #3, which CodeQL did not report here, and could
+slow down only that person's own tab. It is rewritten in the same way, and
+`web/src/feedback.test.ts` holds it to proportional time and to finding what it did before.
 
 ### Tool and database maintenance
 

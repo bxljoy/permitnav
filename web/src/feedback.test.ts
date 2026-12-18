@@ -39,6 +39,45 @@ describe("identifiersIn", () => {
   });
 });
 
+describe("looking for an email address", () => {
+  // As it was: slow on long texts, and the definition of what must still be found.
+  const BEFORE = /[\p{L}\p{N}_.+-]+@[\p{L}\p{N}_-]+\.[\p{L}\p{N}_-]+/u;
+  const found = (text: string) => identifiersIn(text).includes("an email address");
+
+  it("finds exactly what it did before", () => {
+    // Every text of up to six characters that matter, then longer ones made of other scripts,
+    // emoji, halves of them, and white space. The same ones every time.
+    let short = [""];
+    const texts = [...short];
+    for (let n = 1; n <= 6; n++) {
+      short = short.flatMap((t) => [..."a.@ +-"].map((c) => t + c));
+      texts.push(...short);
+    }
+    const kinds = ["a", "Z", "9", "_", "å", "漢", "\u0301", "𝒜", "😀", "\ud83d", ".", ".", "@", "@", "+", "-", "!", " ", "\n", "\u00a0"];
+    let seed = 20261218;
+    const next = (below: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * below);
+    };
+    for (let i = 0; i < 50_000; i++) texts.push(Array.from({ length: 1 + next(30) }, () => kinds[next(kinds.length)]).join(""));
+    const differs = texts.filter((t) => found(t) !== BEFORE.test(t));
+    expect(differs).toEqual([]);
+    const hits = texts.filter(found).length;
+    expect(hits).toBeGreaterThan(1000); // the texts try both answers
+    expect(texts.length - hits).toBeGreaterThan(1000);
+  });
+
+  // Far longer than the form lets in: in proportion to the length this takes milliseconds,
+  // with its square most of a minute, so the limit does not depend on the machine's speed.
+  it.each([["letters", "a".repeat(300_000)], ["around an @", "a".repeat(200_000) + "@" + "a".repeat(200_000)]])(
+    "does not slow down with length: %s",
+    (_, text) => {
+      expect(found(text)).toBe(false);
+    },
+    10_000,
+  );
+});
+
 describe("what the form starts from", () => {
   const response = {
     kind: "answered",
