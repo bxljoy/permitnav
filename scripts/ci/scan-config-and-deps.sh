@@ -9,11 +9,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 input=$scratch/input
 cache=$scratch/cache
 report=$root/scripts/ci/security-report.py
-
-scan_error() {
-  echo "::error title=Security scanner error::$1" >&2
-  exit 1
-}
+# shellcheck source=scripts/ci/trivy-common.sh
+source "$root/scripts/ci/trivy-common.sh"
 
 # Stage only declared public inputs; never scan .env, state, private data, or caches.
 stage() {
@@ -30,20 +27,13 @@ git ls-files -z -- ':(glob)infra/**/*.tf' > "$scratch/iac-files"
 while IFS= read -r -d '' file; do stage "$file"; done < "$scratch/iac-files"
 [[ -f $input/infra/main.tf ]] || scan_error 'No Terraform root to scan.'
 
-# Use a private, fresh OCI DB cache for this job only; never restore a PR-writable cache.
-# Run away from the checkout so Trivy cannot load a PR-supplied trivy.yaml.
 cd "$scratch"
-"$trivy" --cache-dir "$cache" image --no-progress --skip-version-check --timeout 4m \
-  --db-repository ghcr.io/aquasecurity/trivy-db:2 --download-db-only >"$scratch/scanner.log" 2>&1 \
-  || scan_error 'Could not download the Trivy vulnerability database.'
-db=$(python3 "$report" database "$cache/db")
+fetch_database
 "$trivy" --cache-dir "$cache" fs --no-progress --skip-version-check --timeout 2m \
   --scanners vuln --include-dev-deps --skip-db-update --offline-scan --ignorefile '' \
   --format json --output "$scratch/locks.json" "$input" >"$scratch/scanner.log" 2>&1 \
   || scan_error 'Trivy lockfile analysis failed.'
-[[ $db == "$(python3 "$report" database "$cache/db")" ]] \
-  || scan_error 'The Trivy DB snapshot changed during the scan.'
-printf 'Trivy DB (updated UTC and SHA-256): `%s`\n\n' "$db"
+same_database
 python3 "$report" locks "$scratch/locks.json"
 
 # Embedded rules are pinned with the binary. Static HCL only; no real plan or tfvars.

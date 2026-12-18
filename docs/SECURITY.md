@@ -34,15 +34,63 @@ request any report from this binary in CI. The CLI's license is MIT.
 invoke a model, or use production secrets. Neither job is a required check yet. A
 finding is reported without failing the job; failure to download, verify, extract,
 analyze, upload CodeQL results, or validate expected reports fails the job. Inspect the
-job, not just the PR's overall mergeability. No scheduled security workflow is added.
+job, not just the PR's overall mergeability.
+
+It also runs **once a day** and by hand (Actions, Security review, Run workflow), so that an
+advisory published for unchanged code is found. Those runs do the Trivy checks below and the
+image scan, not CodeQL, whose pinned queries say the same of unchanged code. GitHub starts
+scheduled runs late, often by hours. The nightly `CI` run keeps the two existing audits.
 
 | Check | What it covers | What it does not establish |
 | --- | --- | --- |
 | CodeQL | Python, JS/TS and GitHub Actions source using built-in security queries, without building the application. Review native Code Scanning alerts and the full-run job summary; PR annotations alone are not the baseline. | Business rules, correct ownership/access boundaries, runtime data handling, or dependencies. |
 | Trivy lockfiles | `uv.lock` and `web/package-lock.json`, including dev, optional Python extras and transitive packages represented in those locks. Report includes package counts. | Whether every locked package ships in production, exploitability, OS or installed packages, provenance, or full license coverage. |
+| Image scan | The PermitNav API image as published, read from the registry by digest: Debian packages and the installed Python packages. After each merge (in `CI`, once the image is pushed) and daily. | What the VM runs at that moment, images of PRs, Caddy and PostgreSQL's images, software that is in no package list, or whether a finding can be exploited here. |
 | Trivy IaC | Dockerfile and tracked Terraform source, using rules embedded in the pinned binary. | A real Terraform plan, live GCP IAM/firewalls, Caddy policy, or built images. |
 | Compose assertions | Render both Compose files with dummy values, without starting services. Check that Caddy publishes only TCP 80/443 and no other service publishes ports. Report privileged mode, extra capabilities/devices, host network/PID/IPC, and direct bind mounts other than the read-only Caddyfile. | Live settings, Caddy routing, host paths behind named-volume driver options, other namespace settings, or general container hardening. |
 | Existing audits/Dependabot | Retains the Python all-extras audit, npm runtime audit, dependency alerts and update PRs. | Advisory feeds and package matching differ; matching inventory or zero findings does not prove equivalence. |
+
+### The image scan
+
+- **Which image:** after a merge, the image of exactly that commit. Daily, the latest one
+  published from `main`, whether or not a build ran or passed that day; the report says when
+  it is of an older commit than the newest. The tag is turned into a digest first, and the
+  report names the commit, the digest and the platform. A registry that does not answer fails
+  the job: an older image is never scanned in its place.
+- **Not the deployed image by itself.** The VM deploys the same image by the same digest, but
+  later, and keeps the old one if a deploy fails. To check, compare the report's digest with
+  `PERMITNAV_IMAGE` in the VM's `.env`, or its commit with the last line of the
+  `permitnav-deploy` log.
+- **Three counts:** *CVEs* are different advisories, *packages* are different packages at a
+  version, and *findings* are one for each CVE in each installed copy. All Critical findings
+  are listed, and the High ones with a fix; the rest are counted.
+- **Unsupported Debian** is said at the top and as a warning: without security support,
+  missing findings prove nothing. The date is kept in `security-report.py`
+  (`SUPPORTED_UNTIL`), because the pinned Trivy has none for Debian 13. A release that is not
+  listed there gives a warning too: add it, with its date from debian.org, when the base
+  image moves to it.
+- **Findings leave the job green**, with a warning on the run. The job **fails** when the
+  scan is not complete: Trivy not verified, database missing or older than 24 hours, image
+  missing, another image or platform than asked for, or a report that is malformed or lacks
+  Debian's packages or the application's. The VM's deploy waits for neither.
+
+### Weekly review
+
+Nobody is notified of a finding: a green run sends no email, so somebody has to look. GitHub
+emails about a scheduled run that failed, if the account's Actions notifications are on.
+
+1. Open the newest daily run of `Security review`. **Check its date:** GitHub stops schedules
+   after 60 days without activity in the repository.
+2. Read the warnings, then the image report: an unsupported system first, then Critical, then
+   High with a fix. Compare with last week's.
+3. For each new one, ask whether PermitNav uses the affected part, and whether a visitor can
+   reach it. Severity alone does not say: a Medium in the web server can matter more than a
+   Critical in a tool nobody runs.
+4. Act on what matters with a PR, and keep details of how it could be exploited here out of
+   public text. The VM deploys new commits only, so a rebuilt base image also takes a commit.
+
+**By 4 January 2027**, after two weeks of daily runs, decide how findings should reach the
+maintainer. Until then no job gets a further write permission or an outside service.
 
 Review results using the run URL, commit, and printed DB timestamp/hash. Summaries omit raw
 reports, code snippets, secret matches, rendered Compose values, and scanner debug logs.
@@ -189,11 +237,36 @@ pattern. It had the same slow form as alert #3, which CodeQL did not report here
 slow down only that person's own tab. It is rewritten in the same way, and
 `web/src/feedback.test.ts` holds it to proportional time and to finding what it did before.
 
+### Follow-up: High findings with a fix in the API image
+
+Open; to be a change of its own, once the image scan has run on `main`. On 2026-12-18: five
+CVEs in Debian's glibc, OpenSSL, zstd and shadow packages, and no Critical ones. They come
+from the base image as its publisher last built it (24 November 2026), not from a stale
+cache: our image starts with the same layers as the current `python:3.12-slim`, and all 87
+Debian packages have the same versions. Rebuilding alone does not remove them. The change
+must update those packages only, and show with a scan of the built image that they are gone.
+
+### Follow-up: scan and update Caddy and PostgreSQL's images
+
+Open; the scan and any update are separate changes. Both images are named by tags, and the
+VM keeps the image it first pulled: on 2026-12-18 its PostgreSQL image was older than the one
+the tag named, on an older Debian. Scan what is deployed, by digest. Trivy does not report on
+PostgreSQL's own packages there, which do not come from Debian: follow its release notes too.
+An update of the database's image needs a plan of its own, with a backup and a rebuild of
+text indexes: another Debian can sort text differently.
+
+### Follow-up: a smaller API image
+
+Open; not a vulnerability by itself. The image holds uv's download cache (a second copy of
+most Python packages, with some build tools), the base image's unused `pip`, and `uv` itself.
+Leaving them out would shrink the image and remove findings in code that never runs.
+
 ### Tool and database maintenance
 
-Review tool and verifier pins monthly and following upstream security advisories. For
-Trivy, validate the official archive hash and exact Aqua Sigstore release identity with
-the hash-pinned Cosign binary. Review [Aqua's March 2026 advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)
+Review tool and verifier pins monthly and following upstream security advisories. Trivy is
+fetched in one place for every scan, `scripts/ci/install-trivy.sh`: validate the official
+archive hash and exact Aqua Sigstore release identity with the hash-pinned Cosign binary.
+Review [Aqua's March 2026 advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)
 and newer advisories before changing versions. Review CodeQL Action commit and official
 bundle digest together; this pilot uses the fix for [GHSA-r4rr-x8p7-qv2x](https://github.com/github/codeql-action/security/advisories/GHSA-r4rr-x8p7-qv2x).
 Before accepting an update, run the focused report fixtures and check a full hosted scan.
