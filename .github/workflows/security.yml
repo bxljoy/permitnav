@@ -84,3 +84,27 @@ jobs:
         run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
       - name: Scan the latest published image
         run: bash scripts/ci/scan-image.sh "$RUNNER_TEMP/permitnav-trivy/trivy" >> "$GITHUB_STEP_SUMMARY"
+
+  caddy:
+    # The temporary Caddy image (deploy/caddy/README.md): can it go, and what is known of it?
+    name: Temporary Caddy image (report only)
+    if: >-
+      github.repository == 'bxljoy/permitnav'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for an official release with the fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-caddy-release.sh >> "$GITHUB_STEP_SUMMARY"
+      - name: Fetch and verify Trivy
+        if: ${{ !cancelled() }} # the scan does not depend on the step above
+        run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
+      - name: Scan the image production names, or else the current one
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/scan-caddy-image.sh "$RUNNER_TEMP/permitnav-trivy/trivy" >> "$GITHUB_STEP_SUMMARY"

@@ -28,12 +28,7 @@ read -r commit behind tag_digest digest <<< "$found"
 
 cd "$scratch"
 fetch_database
-mkdir tmp # the image's layers, unpacked while they are read
-TMPDIR=$scratch/tmp "$trivy" --cache-dir "$cache" image --no-progress --skip-version-check \
-  --image-src remote --platform linux/amd64 --scanners vuln --pkg-types os,library \
-  --list-all-pkgs --skip-db-update --offline-scan --ignorefile '' --timeout 8m \
-  --format json --output "$scratch/image.json" "ghcr.io/$image@$digest" \
-  >"$scratch/scanner.log" 2>&1 || scan_error 'Trivy image analysis failed.'
+scan_remote "ghcr.io/$image@$digest"
 summary=$(python3 "$report" image "$scratch/image.json" "$digest")
 
 if [[ -n ${2:-} ]]; then

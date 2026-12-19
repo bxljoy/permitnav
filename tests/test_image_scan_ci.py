@@ -5,6 +5,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import urllib.error
@@ -417,3 +418,162 @@ def test_a_database_that_is_old_or_of_another_schema_is_refused(tmp_path: Path) 
             check=False,
         )
         assert result.returncode == 1 and result.stdout == "", (version, age)
+
+
+# --- the temporary Caddy image (deploy/caddy/) ----------------------------------------------------
+
+binary = script("check-caddy-binary")
+
+
+def caddy_scan() -> dict[str, Any]:
+    payload = scan()
+    payload["Metadata"]["OS"] = {"Family": "alpine", "Name": "3.24.4"}
+    payload["Results"][0]["Type"] = "alpine"
+    payload["Results"][1] = {
+        "Class": "lang-pkgs",
+        "Type": "gobinary",
+        "Target": "usr/bin/caddy",
+        "Packages": [
+            {"Name": "github.com/caddyserver/caddy/v2", "Version": "v2.11.9"},
+            {"Name": "golang.org/x/net", "Version": "v0.64.0"},
+            {"Name": "stdlib", "Version": "v1.27.5"},
+        ],
+    }
+    return payload
+
+
+def test_the_caddy_report_names_the_versions_inside(capsys: pytest.CaptureFixture[str]) -> None:
+    reporter.image(caddy_scan(), DIGEST, "caddy", today=date(2028, 6, 1))
+    out, err = capsys.readouterr()
+    assert "Alpine 3.24.4" in out and "`stdlib@v1.27.5`" in out and err == ""
+    reporter.image(caddy_scan(), DIGEST, "caddy", today=date(2028, 6, 2))
+    assert "::warning title=Unsupported operating system" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("spoil", ["other-system", "no-program", "elsewhere", "api-image"])
+def test_a_caddy_scan_without_the_program_is_not_one(spoil: str) -> None:
+    payload = caddy_scan()
+    if spoil == "other-system":
+        payload["Metadata"]["OS"]["Family"] = "debian"
+    elif spoil == "no-program":
+        del payload["Results"][1]
+    elif spoil == "elsewhere":
+        payload["Results"][1]["Target"] = "usr/bin/other"
+    else:
+        payload = scan()
+    with pytest.raises(reporter.ScanError):
+        reporter.image(payload, DIGEST, "caddy")
+
+
+def go_version(side: int, **other: str) -> str:
+    """What `go version -m` prints for the official program (0) or ours (1)."""
+    versions = {name: pair[side] for name, pair in binary.CHANGES.items()} | {"example.org/a": "v1"}
+    versions |= other
+    lines = [f"caddy: {versions.pop('go')}", "\tpath\tcaddy", "\tmod\tcaddy\t(devel)\t"]
+    lines += [f"\tdep\t{name}\t{version}\th1:x=" for name, version in versions.items()]
+    return "\n".join([*lines, "\tbuild\t-trimpath=true", f"\tbuild\tvcs.time={side}"])
+
+
+def compare(candidate: str, left: set[str] = frozenset()) -> list[str]:  # type: ignore[assignment]
+    official, ours = binary.program(go_version(0)), binary.program(candidate)
+    return binary.compare(official, ours, binary.FIXED | {"CVE-1"}, {"CVE-1"} | left)
+
+
+def test_only_the_explained_differences_pass() -> None:
+    assert compare(go_version(1)) == []
+    assert compare(go_version(0))  # the official program itself is not ours
+    assert "example.org/a" in compare(go_version(1, **{"example.org/a": "v2"}))[0]
+    assert "example.org/b" in compare(go_version(1, **{"example.org/b": "v1"}))[0]
+    assert "go: " in compare(go_version(1, go="go1.27.4"))[0]
+    assert "settings" in compare(go_version(1) + "\n\tbuild\tDefaultGODEBUG=x=1")[0]
+    assert "still there" in compare(go_version(1), {"CVE-2026-97044"})[0]
+
+
+def test_a_comparison_that_would_prove_nothing_fails() -> None:
+    both = binary.program(go_version(0)), binary.program(go_version(1))
+    assert "nothing is proved" in binary.compare(*both, set(), set())[0]
+    for cut in ("", '{"osv": {"id": "GO-1"}}', '{"SBOM": {}}'):
+        with pytest.raises(ValueError):
+            binary.vulnerabilities(cut)
+
+
+def test_advisories_are_named_by_their_cve() -> None:
+    answer = [
+        {"SBOM": {}},
+        {"osv": {"id": "GO-1", "aliases": ["GHSA-x", "CVE-2000-0001"]}},
+        {"osv": {"id": "GO-2"}},
+        {"osv": {"id": "GO-3"}},  # looked at, and not in the program
+        {"finding": {"osv": "GO-1"}},
+        {"finding": {"osv": "GO-2"}},
+    ]
+    text = "\n".join(json.dumps(one, indent=1) for one in answer)
+    assert binary.vulnerabilities(text) == {"CVE-2000-0001", "GO-2"}
+
+
+@pytest.mark.parametrize(
+    ("latest", "option", "status", "said"),
+    [
+        ("v2.11.9", "--refuse", 0, "still the latest"),
+        ("v2.11.10", "", 0, "Caddy v2.11.10 is out"),
+        ("v2.11.10", "--refuse", 1, "Caddy v2.11.10 is out"),
+        ("", "", 1, "Could not compare"),
+        ("<html>", "", 1, "Could not compare"),
+    ],
+)
+def test_an_official_release_is_noticed(
+    tmp_path: Path, latest: str, option: str, status: int, said: str
+) -> None:
+    (tmp_path / "gh").write_text(
+        "#!/bin/sh\n"
+        f"""case "$*" in *releases/latest*) printf '%s' '{latest}'; [ -n '{latest}' ];;\n"""
+        """*) printf 'require (\\n\\tgolang.org/x/net v0.64.0\\n)\\n';; esac\n"""
+    )
+    (tmp_path / "gh").chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(CI / "check-caddy-release.sh"), *filter(None, [option])],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=CI.parents[1],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    assert result.returncode == status
+    assert said in result.stdout + result.stderr
+    if "is out" in said:
+        assert "golang.org/x/net v0.64.0" in result.stdout
+        assert ("::error" if status else "::warning") in result.stderr
+
+
+def test_only_the_job_on_main_can_publish_the_caddy_image() -> None:
+    text = (CI.parents[1] / ".github/workflows/caddy-image.yml").read_text()
+    top, *jobs = re.split(r"^  (?=[a-z]+:\n)", text.split("\njobs:\n")[1], flags=re.M)
+    assert "pull_request_target" not in text and not top.strip()
+    assert "\npermissions:\n  contents: read\n" in text.split("\njobs:\n")[0]
+    writers = [job for job in jobs if ": write" in job]
+    publish, current = writers
+    assert publish.startswith("publish:") and current.startswith("current:")
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in publish
+    assert "needs: [publish, verify]" in current  # named "current" only after it has passed
+    assert ":current" not in publish
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"GITHUB_TOKEN"}
+    build = next(job for job in jobs if job.startswith("build:"))
+    assert "secrets." not in build and "ghcr.io" not in build
+
+
+def test_the_comparison_with_the_official_image(capsys: pytest.CaptureFixture[str]) -> None:
+    official, ours = caddy_scan(), caddy_scan()
+    fixed = [finding(cve, "HIGH", "libssl3") for cve in sorted(reporter.FIXED_IN_ALPINE)]
+    kept = finding("CVE-2000-0001", "HIGH", "a")
+    official["Results"][0]["Vulnerabilities"] = [*fixed, kept]
+    ours["Results"][0]["Vulnerabilities"] = [kept]
+    reporter.compared(official, ours)
+    out, err = capsys.readouterr()
+    assert "Left: `CVE-2000-0001` (High)" in out and "New: none" in out and err == ""
+    ours["Results"][1]["Vulnerabilities"] = [finding("CVE-2000-0002", "LOW", "b")]
+    reporter.compared(official, ours)
+    out, err = capsys.readouterr()
+    assert "New: `CVE-2000-0002` (Low)" in out and "::warning" in err
+    with pytest.raises(reporter.ScanError, match="Still in"):
+        reporter.compared(official, official)
+    with pytest.raises(reporter.ScanError, match="Not found in the official"):
+        reporter.compared(ours, ours)
