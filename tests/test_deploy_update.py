@@ -16,7 +16,9 @@ STAND_INS = {
     "docker": """
 case "$*" in
   pull*) exit 0 ;;
-  *State.Health*) if broken api; then echo unhealthy; else echo healthy; fi ;;
+  *State.Health*)
+    if [ -s "$T/starting" ]; then sed -i.old 1d "$T/starting"; echo starting
+    elif broken api; then echo unhealthy; else echo healthy; fi ;;
   *RepoDigests*) last=${!#}; echo "images@sha256:${last##*sha-}" ;;
   *"config --format json"*)
     if broken config; then exit 1; fi
@@ -72,10 +74,13 @@ class Vm:
         (root / "update.sh").write_text(text)
 
     def git(self, *args: str, where: Path | None = None) -> str:
+        # Inside a git hook, GIT_DIR and the like would point at the developer's own repository
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         who = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
         return subprocess.run(
             ["git", *who, *args],
             cwd=where or self.source,
+            env=env,
             check=True,
             capture_output=True,
             text=True,
@@ -219,15 +224,32 @@ def test_a_version_whose_checks_have_not_passed_is_left(vm: Vm, conclusion: str 
 
 
 def test_an_api_that_is_starting_does_not_excuse_a_broken_web_server(vm: Vm) -> None:
-    """After a restart of the VM, say: Caddy answers 502 before the deploy, and so works."""
+    """After a restart of the VM, say: the API is waited for, and then the site is there."""
     new = vm.commit("deploy/Caddyfile", "new")
-    vm.broken("api", "always")
+    (vm.root / "starting").write_text("\n" * 5)
     vm.broken("web", new)
-    docker = vm.root / "bin/docker"  # the API has come up by the time of the deploy
-    docker.write_text(docker.read_text() + 'case "$*" in *"up -d"*) rm -f "$T/api-broken";; esac\n')
     status, said = vm.update()
     assert status == 1 and "does not answer over HTTPS); rolled back" in said
     assert vm.runs == (vm.old, vm.old)
+
+
+def test_a_database_that_is_away_does_not_excuse_a_broken_web_server(vm: Vm) -> None:
+    new = vm.commit("deploy/Caddyfile", "new")
+    vm.broken("answer", vm.old)
+    (vm.root / "answer").write_text('{"detail":"database unavailable"}\n503 0.012345')
+    vm.broken("web", new)
+    status, said = vm.update()
+    assert status == 1 and f"deploy of {new[:7]} failed (the site does not answer" in said
+    assert vm.runs == (vm.old, vm.old)
+
+
+def test_a_repaired_api_is_kept_when_the_web_server_is_broken_too(vm: Vm) -> None:
+    vm.broken("api", vm.old)
+    vm.broken("answer", "always")
+    (vm.root / "answer").write_text("\n502 0.012345")
+    new = vm.commit("code", "repaired")
+    status, said = vm.update()
+    assert status == 0 and "--severity=ERROR" in said and vm.runs == (new, new)
 
 
 def test_a_web_server_that_kept_crashing_before_does_not_hold_up_a_version(vm: Vm) -> None:

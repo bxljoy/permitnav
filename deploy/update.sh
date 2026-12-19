@@ -124,12 +124,12 @@ set_image() { # the image Compose runs, kept in the VM's .env so a reboot runs i
   chmod 600 "$tmp" && mv "$tmp" "$APP/.env"
 }
 
-api_is_healthy() {
-  [ "$(docker inspect -f '{{.State.Health.Status}}' permitnav-api-1 2>/dev/null)" = healthy ]
+api_is() { # healthy, unhealthy or starting
+  [ "$(docker inspect -f '{{.State.Health.Status}}' permitnav-api-1 2>/dev/null)" = "$1" ]
 }
 healthy() {
   for _ in $(seq 1 60); do # up to 5 minutes: a first start loads the embedding model
-    api_is_healthy && return 0
+    api_is healthy && return 0
     sleep 5
   done
   return 1
@@ -153,13 +153,11 @@ site_answers() { # the API's own good answer through Caddy, as the uptime check 
     --resolve "$domain:443:127.0.0.1" "https://$domain/health" 2>/dev/null) || asked=$?
   [ "$asked" = 0 ] && [[ $answer == *'"ok"'*$'\n'"200 "* ]]
 }
-caddy_works() { # the site answers, or it is the API that keeps it from answering
+caddy_works() { # the site answers, or it is plainly the API that keeps it from answering
   site_answers && return 0
-  case "$asked" in
-    28) [[ ${answer##* } =~ [1-9] ]] ;; # too slow, after a good connection: the API hangs
-    0) ! api_is_healthy ;;              # an error from Caddy while the API is away
-    *) return 1 ;;
-  esac
+  [[ $answer == *"database unavailable"* ]] && return 0 # the API's own error, through Caddy
+  # Too slow, after a good connection: the API hangs
+  [ "$asked" = 28 ] && [[ ${answer##* } =~ [1-9] ]]
 }
 twice() { # what to ask, how often; twice in a row: what keeps crashing answers now and then
   local answers=0
@@ -179,8 +177,8 @@ why= # what did not work, for the report
 works() {
   healthy || { why="the API is not healthy"; return 1; }
   read_domain
-  # If Caddy did not work before, going back would not bring it back, and this version may be its
-  # repair: then only the API decides, and the report says so.
+  # If the site was away before, going back would not bring it back, and this version may be
+  # its repair: then only the API decides, and the report says so.
   [ "$web_before" = 0 ] || twice site_answers 12 || { why="the site does not answer over HTTPS"; return 1; }
 }
 
@@ -203,8 +201,11 @@ if [ "$migrations_changed" = 1 ]; then
     "$APP/deploy/backup.sh" || fail "deploy of $short stopped: the pre-migration backup failed"
 fi
 
+# Was the site there before? An API that is starting, after a reboot say, is waited for; one
+# that does not come up is a version not worth going back to.
 web_before=1
 read_domain
+if api_is starting; then healthy || true; fi
 twice caddy_works 4 || web_before=0
 
 if deploy "$target" "$new_image" "$current" && works; then
