@@ -2,8 +2,9 @@
 # Deploy on merge, pull-based (phase 3): a systemd timer runs this every 5 minutes. When
 # origin/main has a new commit whose required checks passed, the VM checks it out (for the
 # Compose files and the Caddyfile), pulls the API image CI built for that commit and runs it
-# by digest, waits for the health check, and rolls back to the previous commit and image if
-# the new one does not become healthy. The VM never builds: it runs exactly what CI built.
+# by digest, waits until the API is healthy and the site answers over HTTPS through Caddy, and
+# rolls back to the previous commit and images if not. The VM never builds: it runs exactly
+# what CI built.
 #
 # Pull, not push: GitHub needs no credentials for the VM, and nothing outside can reach in;
 # the VM only reads the public repository. The ruleset on main already requires the checks;
@@ -131,7 +132,39 @@ healthy() {
   return 1
 }
 
+# The site as a visitor reaches it, over HTTPS with a certificate browsers accept. Asked on
+# this machine, so that DNS and the way here play no part.
+domain=$(sed -n 's/^DOMAIN=//p' "$APP/.env" | tail -1 | tr -d "\"' ")
+ask() {
+  curl -sS -o /dev/null --max-time 10 --noproxy '*' "$@" \
+    --resolve "$domain:443:127.0.0.1" "https://$domain/health" 2>/dev/null
+}
+caddy_answers() { ask; }         # anything, also that the API is away
+site_answers() { ask --fail; }   # the API's own good answer, through Caddy
+twice() { # what to ask, how often; twice in a row: what keeps crashing answers now and then
+  local answers=0
+  for _ in $(seq 1 "$2"); do
+    if "$1"; then
+      answers=$((answers + 1))
+      [ "$answers" -ge 2 ] && return 0
+    else
+      answers=0
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+why= # what did not work, for the report
+works() {
+  healthy || { why="the API is not healthy"; return 1; }
+  # If Caddy was away before, going back would not bring it back, and this version may be its
+  # repair: then only the API decides, and the report says so.
+  [ "$web_before" = 0 ] || twice site_answers 12 || { why="the site does not answer over HTTPS"; return 1; }
+}
+
 deploy() { # commit, image, previous commit; each step checked (set -e is off inside `if`)
+  why="the containers did not start"
   git -c advice.detachedHead=false checkout -q "$1" || return 1
   set_image "$2" || return 1
   "${C[@]}" up -d --remove-orphans || return 1
@@ -149,19 +182,27 @@ if [ "$migrations_changed" = 1 ]; then
     "$APP/deploy/backup.sh" || fail "deploy of $short stopped: the pre-migration backup failed"
 fi
 
-if deploy "$target" "$new_image" "$current" && healthy; then
+web_before=1
+twice caddy_answers 4 || web_before=0
+
+if deploy "$target" "$new_image" "$current" && works; then
   docker image prune -af >/dev/null || true # images no container uses; a rollback re-pulls
   rm -f "$FAILED"
+  if [ "$web_before" = 0 ] && ! twice site_answers 12; then
+    report ERROR "deployed $short (was ${current:0:7}), but the site does not answer over HTTPS, as before the deploy: look at Caddy and its certificate"
+    exit 0
+  fi
   report INFO "deployed $short (was ${current:0:7})"
   exit 0
 fi
 
+reason=$why
 mkdir -p "$STATE" && echo "$target" > "$FAILED"
 if [ "$migrations_changed" = 1 ]; then
   # Old code on a migrated schema may look healthy and still fail: no automatic rollback.
-  fail "deploy of $short failed after migrating the database; NOT rolled back. Fix forward, or restore the pre-migration backup, check out ${current:0:7} and set PERMITNAV_IMAGE=${old_image:-<empty: build>} in .env (infra/README.md)"
+  fail "deploy of $short failed ($reason) after migrating the database; NOT rolled back. Fix forward, or restore the pre-migration backup, check out ${current:0:7} and set PERMITNAV_IMAGE=${old_image:-<empty: build>} in .env (infra/README.md)"
 fi
-if deploy "$current" "$old_image" "$target" && healthy; then
-  fail "deploy of $short failed; rolled back to ${current:0:7}"
+if deploy "$current" "$old_image" "$target" && works; then
+  fail "deploy of $short failed ($reason); rolled back to ${current:0:7}"
 fi
-fail "deploy of $short failed and the rollback to ${current:0:7} is not healthy"
+fail "deploy of $short failed ($reason) and the rollback to ${current:0:7} is not healthy either ($why)"

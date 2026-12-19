@@ -64,7 +64,7 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   the `caddy_logs` volume, a new one each midnight UTC, removed after 30 days (`deploy/Caddyfile`).
 - **Updates deploy themselves:** every 5 minutes the VM checks `main`; for a new commit whose
   required checks passed, it pulls the API image CI built (`ghcr.io/bxljoy/permitnav-api`,
-  run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy
+  run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy or the site stops answering over HTTPS
   (`deploy/update.sh`; `journalctl -u permitnav-deploy.service`; results in the
   `permitnav-deploy` log). A failed commit is skipped until a newer one arrives. To deploy now:
   `sudo systemctl start permitnav-deploy.service`. Changes to `infra/` (Terraform, the startup

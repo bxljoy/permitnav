@@ -256,13 +256,6 @@ the base image has them all, remove the step.
 A build reuses its cached layers: a still newer update of the same packages arrives only when
 that step or the base image changes. The daily scan shows when one is needed.
 
-### Follow-up: a health check of Caddy in the deploy
-
-Open. `deploy/update.sh` waits for the API's health only, so a web server that does not start
-or serve would be neither reported nor rolled back. It should also ask for a page over HTTPS
-through Caddy, and treat a failure as it treats an unhealthy API. Until then a change of
-Caddy's image or Caddyfile is checked by hand, with `deploy/caddy/check-site.sh`.
-
 ### Follow-up: scan and update PostgreSQL's image
 
 Open; the scan and any update are separate changes. The image is named by a tag, and a tag

@@ -70,8 +70,8 @@ A change of its own, with the owner's approval:
    anew too, as after every merge, and the site answers 502 until it has loaded its model.
 5. When the `permitnav-deploy` log says `deployed`, from another computer:
    `bash deploy/caddy/check-site.sh <domain>`. A 502 before that is the API starting; no
-   connection, or a wrong certificate, is Caddy. The deploy's own health check does not look
-   at Caddy, so a broken one is **not** rolled back by itself.
+   connection, or a wrong certificate, is Caddy. The deploy itself asks for a page over HTTPS
+   and rolls back if none comes, but it does not look at headers, redirects or logs.
 
 ### Rolling back
 
