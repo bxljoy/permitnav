@@ -18,6 +18,8 @@ case "$*" in
   pull*) exit 0 ;;
   *State.Health*) if broken api; then echo unhealthy; else echo healthy; fi ;;
   *RepoDigests*) last=${!#}; echo "images@sha256:${last##*sha-}" ;;
+  *"config --format json"*)
+    echo '{"services": {"caddy": {"environment": {"DOMAIN": "'"$(cat "$T/domain")"'"}}}}' ;;
   *"up -d"*) if broken up; then exit 1; fi ;;
 esac""",
     "curl": """
@@ -25,7 +27,8 @@ case "$*" in
   *api.github.com*) cat "$T/checks.json" ;;
   *https://site.test/health*)
     case "$*" in *"--resolve site.test:443:127.0.0.1"*) ;; *) exit 9 ;; esac
-    if broken web; then exit 7; fi
+    if broken web; then echo 0.000000; exit 7; fi
+    if broken slow; then echo 0.012345; exit 28; fi
     if broken api; then case "$*" in *--fail*) exit 22 ;; esac; fi ;;
   *) exit 9 ;;
 esac""",
@@ -52,9 +55,8 @@ class Vm:
         (self.source / "deploy").mkdir()
         self.old = self.commit("deploy/Caddyfile", "old")
         self.git("clone", "-q", str(self.source), str(self.app), where=root)
-        (self.app / ".env").write_text(
-            f'A=1\nDOMAIN="site.test"\nPERMITNAV_IMAGE=images@sha256:{self.old}\n'
-        )
+        (self.app / ".env").write_text(f"A=1\nPERMITNAV_IMAGE=images@sha256:{self.old}\n")
+        (root / "domain").write_text("site.test")
         (self.app / ".git/info/exclude").write_text(".env\n")
         text = SCRIPT.read_text()
         for path, here in (
@@ -236,3 +238,21 @@ fi
     curl.write_text(curl.read_text().replace(COMMON, COMMON + flaky))
     status, said = vm.update()
     assert status == 0 and "as before" in said and vm.runs == (new, new)
+
+
+def test_an_api_that_hangs_does_not_excuse_a_broken_web_server(vm: Vm) -> None:
+    new = vm.commit("deploy/Caddyfile", "new")
+    vm.broken("slow", vm.old)
+    vm.broken("web", new)
+    status, said = vm.update()
+    assert status == 1 and f"deploy of {new[:7]} failed (the site does not answer" in said
+    assert vm.runs == (vm.old, vm.old)
+
+
+def test_a_site_name_that_cannot_be_read_is_said_once_and_nothing_is_deployed(vm: Vm) -> None:
+    vm.commit("code", "new")
+    (vm.root / "domain").write_text("")
+    status, said = vm.update()
+    assert status == 0 and "cannot read the site's name" in said
+    assert vm.runs == (vm.old, vm.old)
+    assert vm.update() == (0, "")

@@ -133,14 +133,25 @@ healthy() {
 }
 
 # The site as a visitor reaches it, over HTTPS with a certificate browsers accept. Asked on
-# this machine, so that DNS and the way here play no part.
-domain=$(sed -n 's/^DOMAIN=//p' "$APP/.env" | tail -1 | tr -d "\"' ")
+# this machine, so that DNS and the way here play no part. The name is the one Compose gives
+# Caddy: Compose has its own rules for quotes and comments in .env.
+domain=$("${C[@]}" config --format json 2>/dev/null | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DOMAIN"])
+' 2>/dev/null) || domain=
+[[ $domain =~ ^[A-Za-z0-9.-]+$ ]] ||
+  note_once "$target" "deploy of $short waiting: cannot read the site's name (DOMAIN in .env) from the Compose files"
 ask() {
   curl -sS -o /dev/null --max-time 10 --noproxy '*' "$@" \
     --resolve "$domain:443:127.0.0.1" "https://$domain/health" 2>/dev/null
 }
-caddy_answers() { ask; }         # anything, also that the API is away
-site_answers() { ask --fail; }   # the API's own good answer, through Caddy
+caddy_answers() { # anything, also that the API is away
+  local tls status=0
+  tls=$(ask -w '%{time_appconnect}') || status=$?
+  # 28, too slow: if the connection was made, with a good certificate, it is the API that hangs
+  [ "$status" = 0 ] || { [ "$status" = 28 ] && [[ $tls =~ [1-9] ]]; }
+}
+site_answers() { ask --fail; } # the API's own good answer, through Caddy
 twice() { # what to ask, how often; twice in a row: what keeps crashing answers now and then
   local answers=0
   for _ in $(seq 1 "$2"); do
