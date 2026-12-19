@@ -136,6 +136,12 @@ def released(version: str) -> Web:
         (Web(minor="13"), "PostgreSQL 17.13 is out"),
         (released("1.0.1"), "pgvector 1.0.1 is out"),
         (released("1.10.0"), "pgvector 1.10.0 is out"),
+        (  # our own line, after 1.0.0 was read
+            Web(
+                changes="## 0.8.8 (2027-01-05)\n\n- x\n\n## 1.0.0 (2026-12-08)\n\n- x\n\n" + CHANGES
+            ),
+            "pgvector 0.8.8 is out",
+        ),
         (Web(index=b'{"manifests": [1]}'), "a newer build"),
     ],
 )
@@ -150,7 +156,7 @@ def test_something_newer_is_warned_about(
 def test_a_pgvector_somebody_has_read_does_not_warn_every_day(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert versions.pgvector("0.8.7", released("1.9.0").changes, read="1.10.0")
+    assert versions.pgvector("0.8.7", released("1.9.0").changes, read={"1.9.0"})
     out, err = capsys.readouterr()
     assert "released since: 1.9.0." in out and "have been read" in out and err == ""
 

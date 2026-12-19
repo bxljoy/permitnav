@@ -25,10 +25,10 @@ MANIFEST = "https://registry-1.docker.io/v2/{}/manifests/{}"
 DEBIAN = {"12": "bookworm", "13": "trixie"}
 TRIES = 3
 PGVECTOR_PAGE = "https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md"
-# The newest pgvector release whose changes somebody has read against our use of it. Its list
-# names no CVEs and seldom says that a fix is one of security, so every later release gives a
-# warning until it has been read, and this raised (docs/SECURITY.md, "The database image").
-PGVECTOR_READ = "1.0.0"
+# The pgvector releases whose changes somebody has read against our use of it. The list names
+# no CVEs and seldom says that a fix is one of security, so every other release newer than ours
+# gives a warning until it is read and added (docs/SECURITY.md, "The database image").
+PGVECTOR_READ = {"1.0.0"}
 INDEX = (
     "application/vnd.oci.image.index.v1+json, "
     "application/vnd.docker.distribution.manifest.list.v2+json"
@@ -124,7 +124,7 @@ def pgvector(ours, body, read=PGVECTOR_READ):
         print(f"- pgvector {ours} is the latest release.")
         return False
     print(f"- pgvector: the image has {ours}; released since: {', '.join(newer)}.")
-    if unread := [v for v in newer if numbers(v) > numbers(read)]:
+    if unread := [v for v in newer if v not in read]:
         print(f"  **Not read yet: {', '.join(unread)}.** See what they fix: {PGVECTOR_PAGE}")
         warn(f"pgvector {unread[-1]} is out; the image has {ours}. Read what it fixes.")
     else:

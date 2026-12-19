@@ -272,7 +272,7 @@ into the image. Their fixes come as new versions.
 | --- | --- |
 | A newer build of the tag | Debian's updates, with the same pgvector. PostgreSQL's minor version may be another: compare it, and read its release notes if so. |
 | A newer PostgreSQL 17 release | Read its release notes first: some ask for indexes to be rebuilt. No dump is needed within 17. |
-| A newer pgvector | Read its changes and upgrade notes against how we use it, then raise `PGVECTOR_READ` in `check-database-versions.py` and note the result below. Until then the report warns: the list seldom says that a fix is one of security. Another first or second number is a change of behaviour: compare retrieval before and after. |
+| A newer pgvector | Read its changes and upgrade notes against how we use it, then add it to `PGVECTOR_READ` in `check-database-versions.py` and note the result below. Until then the report warns: the list seldom says that a fix is one of security. Another first or second number is a change of behaviour: compare retrieval before and after. |
 | The end of support, or another Debian | Not with these steps. It needs a plan of its own: dump into a new volume, because text can sort differently. |
 
 **0.8.7 will probably not be built again.** Builds of earlier pgvector versions stopped when the
