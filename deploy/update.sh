@@ -139,11 +139,13 @@ healthy() {
 # this machine, so that DNS and the way here play no part.
 domain=
 read_domain() { # as Compose gives it to Caddy: it has its own rules for quotes and comments
-  domain=$("${C[@]}" config --format json 2>/dev/null | python3 -c '
+  local name
+  name=$("${C[@]}" config --format json 2>/dev/null | python3 -c '
 import json, sys
 print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DOMAIN"])
-' 2>/dev/null) || domain=
-  [[ $domain =~ ^[A-Za-z0-9.-]+$ ]] || domain=
+' 2>/dev/null) || name=
+  # Not found, in a new version that names things differently, say: the one known before stays
+  if [[ $name =~ ^[A-Za-z0-9.-]+$ ]]; then domain=$name; fi
 }
 site_answers() { # the API's own good answer through Caddy, as the uptime check wants it
   answer= asked=1

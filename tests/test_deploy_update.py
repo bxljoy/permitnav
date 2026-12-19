@@ -287,6 +287,14 @@ def test_compose_files_that_cannot_be_read_do_not_hold_up_their_repair(vm: Vm) -
     assert vm.update() == (0, f"--severity=INFO deployed {new[:7]} (was {vm.old[:7]})")
 
 
+def test_a_version_whose_compose_files_name_things_differently_is_judged_by_the_site(
+    vm: Vm,
+) -> None:
+    new = vm.commit("deploy/compose.prod.yml", "another name for the service")
+    vm.broken("config", new)
+    assert vm.update() == (0, f"--severity=INFO deployed {new[:7]} (was {vm.old[:7]})")
+
+
 def test_a_site_name_that_cannot_be_read_is_said(vm: Vm) -> None:
     new = vm.commit("code", "new")
     (vm.root / "domain").write_text("")
