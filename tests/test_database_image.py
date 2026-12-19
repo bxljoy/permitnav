@@ -88,6 +88,9 @@ CHANGES = """## 1.0.1 (unreleased)
 """
 
 
+TAG = versions.MANIFEST.format("pgvector/pgvector", "0.8.7-pg17-bookworm")
+
+
 class Web:
     def __init__(self, minor: str = "12", changes: str = CHANGES, index: bytes = INDEX) -> None:
         self.postgres = json.dumps(
@@ -103,13 +106,16 @@ class Web:
 
     def __call__(self, url: str, headers: dict[str, str]) -> bytes:
         self.asked.append(url)
-        if self.away and self.away in url:
+        if url == self.away:
             raise self.error
-        if "postgresql.org" in url:
+        if url == versions.POSTGRES:
             return self.postgres
-        if "CHANGELOG" in url:
+        if url == versions.PGVECTOR:
             return self.changes
-        return b'{"token": "t"}' if "/token?" in url else self.index
+        if url == versions.TOKEN.format("pgvector/pgvector"):
+            return b'{"token": "t"}'
+        assert url == TAG
+        return self.index
 
 
 def check(web: Web, payload: Any = None, day: date = date(2026, 12, 19)) -> None:
@@ -123,7 +129,7 @@ def test_nothing_newer_is_said_without_a_warning(capsys: pytest.CaptureFixture[s
     out, err = capsys.readouterr()
     assert "17.12 is the latest 17 release" in out and "pgvector 0.8.7 is the latest" in out
     assert "no newer build" in out and "Do not wait" not in out and err == ""
-    assert web.asked[-1].endswith("/pgvector/pgvector/manifests/0.8.7-pg17-bookworm")
+    assert web.asked[-1] == TAG
 
 
 def released(version: str) -> Web:
@@ -171,7 +177,9 @@ def test_the_end_of_support_is_warned_about(capsys: pytest.CaptureFixture[str]) 
     assert "PostgreSQL 17 is no longer supported" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("away", ["postgresql.org", "CHANGELOG", "/token?", "/manifests/"])
+@pytest.mark.parametrize(
+    "away", [versions.POSTGRES, versions.PGVECTOR, versions.TOKEN.format("pgvector/pgvector"), TAG]
+)
 @pytest.mark.parametrize("error", [OSError("down"), http.client.IncompleteRead(b"")])
 def test_not_being_able_to_tell_fails_and_the_rest_is_still_said(
     away: str, error: Exception, capsys: pytest.CaptureFixture[str]
@@ -180,7 +188,7 @@ def test_not_being_able_to_tell_fails_and_the_rest_is_still_said(
     web.away, web.error = away, error
     with pytest.raises(versions.CheckError, match="Could not ask"):
         check(web)
-    assert len([u for u in web.asked if away in u]) == 3
+    assert web.asked.count(away) == 3
     assert capsys.readouterr().out.count("\n- ") == 2
 
 
