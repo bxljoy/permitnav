@@ -88,7 +88,11 @@ CADDY = {"github.com/caddyserver/caddy/v2", "golang.org/x/net", "stdlib"}
 # The last day of Debian's full support (debian.org/releases). Kept here because the pinned
 # Trivy has no real date for 13, and takes a release it does not know for a supported one.
 # Alpine's is from alpinelinux.org/releases.
-SUPPORTED_UNTIL = {"debian 13": date(2028, 8, 9), "alpine 3.24": date(2028, 6, 1)}
+SUPPORTED_UNTIL = {
+    "debian 12": date(2028, 6, 30),  # long-term support: the full one ended in July 2026
+    "debian 13": date(2028, 8, 9),
+    "alpine 3.24": date(2028, 6, 1),
+}
 
 
 def warn_of_support(system, today):
@@ -128,6 +132,24 @@ def caddy_contents(results):
         raise ScanError("Trivy did not inventory the Caddy program.")
     main = ", ".join(f"`{label(f'{name}@{modules[name]}')}`" for name in sorted(CADDY))
     return f"Caddy program: {len(modules)} Go modules, with {main}."
+
+
+def database_contents(results):
+    """PostgreSQL comes from its own project's packages, not Debian's."""
+    versions = {
+        p["Name"]: p.get("Version", "")
+        for r in results
+        if r["Class"] == "os-pkgs"
+        for p in r.get("Packages") or []
+    }
+    server = [f"{n} {v}" for n, v in versions.items() if re.fullmatch(r"postgresql-\d+", n)]
+    gosu = [r for r in results if r["Type"] == "gobinary" and r["Target"] == "usr/local/bin/gosu"]
+    if len(server) != 1 or not gosu:
+        raise ScanError("Trivy did not inventory the database image.")
+    return (
+        f"Server: `{label(server[0].replace(' ', '@'))}`. Findings in `stdlib` are in `gosu`,"
+        "\nwhich only gives up root rights when the container starts."
+    )
 
 
 # The findings in Alpine's packages that deploy/caddy/Dockerfile updates them for.
@@ -174,10 +196,12 @@ def image(payload, digest, kind="api", today=None):
         raise ScanError("Trivy scanned another platform than linux/amd64.")
     results = payload["Results"] or []
     system = [p for r in results if r["Class"] == "os-pkgs" for p in r.get("Packages") or []]
-    family = {"api": "debian", "caddy": "alpine"}[kind]
+    family = "alpine" if kind == "caddy" else "debian"
     if metadata["OS"]["Family"] != family or not metadata["OS"]["Name"] or not system:
         raise ScanError(f"Trivy did not inventory the image's {family.capitalize()} packages.")
-    contents = (python_contents if kind == "api" else caddy_contents)(results)
+    contents = {"api": python_contents, "caddy": caddy_contents, "database": database_contents}[
+        kind
+    ](results)
 
     # One entry for each CVE in each installed copy of a package, as Trivy counts findings.
     found = []
@@ -228,7 +252,9 @@ def image(payload, digest, kind="api", today=None):
     for (severity, cve), packages in sorted(grouped.items()):
         where = ", ".join(sorted(packages))
         print(f"- `{SEVERITIES[severity]}` `{label(cve)}`: {where}")
-    warn_of_serious(found, "Image" if kind == "api" else "Caddy image")
+    warn_of_serious(
+        found, {"api": "Image", "caddy": "Caddy image", "database": "Database image"}[kind]
+    )
 
 
 def iac(payload):

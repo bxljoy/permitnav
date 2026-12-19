@@ -2,7 +2,10 @@
 # the CLI still runs natively (on a Mac, so bge-m3 can use the GPU): `docker compose up db`.
 services:
   db:
-    image: pgvector/pgvector:pg17
+    # PostgreSQL 17.12 with pgvector 0.8.7 on Debian 12, for production too; CI tests the same
+    # (tests/test_database_image.py). By digest, because the tag moved to another Debian, which
+    # can sort text differently and so break text indexes. To change it: docs/SECURITY.md.
+    image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     environment:
       POSTGRES_USER: permitnav
       POSTGRES_PASSWORD: permitnav   # local development only
