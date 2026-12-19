@@ -19,6 +19,7 @@ case "$*" in
   *State.Health*) if broken api; then echo unhealthy; else echo healthy; fi ;;
   *RepoDigests*) last=${!#}; echo "images@sha256:${last##*sha-}" ;;
   *"config --format json"*)
+    if broken config; then exit 1; fi
     echo '{"services": {"caddy": {"environment": {"DOMAIN": "'"$(cat "$T/domain")"'"}}}}' ;;
   *"up -d"*) if broken up; then exit 1; fi ;;
 esac""",
@@ -27,9 +28,11 @@ case "$*" in
   *api.github.com*) cat "$T/checks.json" ;;
   *https://site.test/health*)
     case "$*" in *"--resolve site.test:443:127.0.0.1"*) ;; *) exit 9 ;; esac
-    if broken web; then echo 0.000000; exit 7; fi
-    if broken slow; then echo 0.012345; exit 28; fi
-    if broken api; then case "$*" in *--fail*) exit 22 ;; esac; fi ;;
+    if broken web; then printf '\\n000 0.000000'; exit 7; fi
+    if broken slow; then printf '\\n000 0.012345'; exit 28; fi
+    if broken answer; then cat "$T/answer"; exit; fi
+    if broken api; then printf '\\n502 0.012345'; exit; fi
+    printf '{"status":"ok"}\\n200 0.012345' ;;
   *) exit 9 ;;
 esac""",
     "gcloud": """shift 3; echo "$2 $1" >> "$T/reports" """,
@@ -199,7 +202,7 @@ def test_one_good_answer_between_failures_is_not_enough(vm: Vm) -> None:
     curl = vm.root / "bin/curl"
     flaky = f"""
 if [[ $* == *site.test* && $(git -C "$T/app" rev-parse HEAD) == {new} ]]; then
-  n=$(cat "$T/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/n"; exit $((n % 2))
+  n=$(cat "$T/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/n"; [ $((n % 2)) = 0 ] || exit 7
 fi
 """
     curl.write_text(curl.read_text().replace(COMMON, COMMON + flaky))
@@ -232,7 +235,7 @@ def test_a_web_server_that_kept_crashing_before_does_not_hold_up_a_version(vm: V
     curl = vm.root / "bin/curl"
     flaky = """
 if [[ $* == *site.test* ]]; then
-  n=$(cat "$T/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/n"; exit $((n % 2))
+  n=$(cat "$T/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/n"; [ $((n % 2)) = 0 ] || exit 7
 fi
 """
     curl.write_text(curl.read_text().replace(COMMON, COMMON + flaky))
@@ -249,10 +252,34 @@ def test_an_api_that_hangs_does_not_excuse_a_broken_web_server(vm: Vm) -> None:
     assert vm.runs == (vm.old, vm.old)
 
 
-def test_a_site_name_that_cannot_be_read_is_said_once_and_nothing_is_deployed(vm: Vm) -> None:
-    vm.commit("code", "new")
+def test_compose_files_that_cannot_be_read_do_not_hold_up_their_repair(vm: Vm) -> None:
+    """Left checked out by a deploy that migrated the database, and so was not rolled back."""
+    vm.broken("config", vm.old)
+    new = vm.commit("deploy/compose.prod.yml", "repaired")
+    assert vm.update() == (0, f"--severity=INFO deployed {new[:7]} (was {vm.old[:7]})")
+
+
+def test_a_site_name_that_cannot_be_read_is_said(vm: Vm) -> None:
+    new = vm.commit("code", "new")
     (vm.root / "domain").write_text("")
     status, said = vm.update()
-    assert status == 0 and "cannot read the site's name" in said
-    assert vm.runs == (vm.old, vm.old)
-    assert vm.update() == (0, "")
+    assert status == 0 and said.startswith("--severity=ERROR") and "DOMAIN" in said
+    assert vm.runs == (new, new)
+
+
+def test_a_web_server_that_only_gave_errors_before_does_not_hold_up_a_version(vm: Vm) -> None:
+    """A wrong upstream in the Caddyfile, say: the API is healthy, every answer is a 502."""
+    vm.broken("answer", "always")
+    (vm.root / "answer").write_text("\n502 0.012345")
+    new = vm.commit("code", "new")
+    status, said = vm.update()
+    assert status == 0 and "as before" in said and vm.runs == (new, new)
+
+
+@pytest.mark.parametrize("answer", ["\n200 0.012345", "\n308 0.012345", "<html>\n200 0.012345"])
+def test_an_answer_that_is_not_the_apis_is_not_enough(vm: Vm, answer: str) -> None:
+    """Caddy gives an empty 200 when nothing in the Caddyfile matches."""
+    new = vm.commit("deploy/Caddyfile", "new")
+    vm.broken("answer", new)
+    (vm.root / "answer").write_text(answer)
+    assert vm.update()[0] == 1 and vm.runs == (vm.old, vm.old)

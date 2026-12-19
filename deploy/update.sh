@@ -124,34 +124,43 @@ set_image() { # the image Compose runs, kept in the VM's .env so a reboot runs i
   chmod 600 "$tmp" && mv "$tmp" "$APP/.env"
 }
 
+api_is_healthy() {
+  [ "$(docker inspect -f '{{.State.Health.Status}}' permitnav-api-1 2>/dev/null)" = healthy ]
+}
 healthy() {
   for _ in $(seq 1 60); do # up to 5 minutes: a first start loads the embedding model
-    [ "$(docker inspect -f '{{.State.Health.Status}}' permitnav-api-1 2>/dev/null)" = healthy ] && return 0
+    api_is_healthy && return 0
     sleep 5
   done
   return 1
 }
 
 # The site as a visitor reaches it, over HTTPS with a certificate browsers accept. Asked on
-# this machine, so that DNS and the way here play no part. The name is the one Compose gives
-# Caddy: Compose has its own rules for quotes and comments in .env.
-domain=$("${C[@]}" config --format json 2>/dev/null | python3 -c '
+# this machine, so that DNS and the way here play no part.
+domain=
+read_domain() { # as Compose gives it to Caddy: it has its own rules for quotes and comments
+  domain=$("${C[@]}" config --format json 2>/dev/null | python3 -c '
 import json, sys
 print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DOMAIN"])
 ' 2>/dev/null) || domain=
-[[ $domain =~ ^[A-Za-z0-9.-]+$ ]] ||
-  note_once "$target" "deploy of $short waiting: cannot read the site's name (DOMAIN in .env) from the Compose files"
-ask() {
-  curl -sS -o /dev/null --max-time 10 --noproxy '*' "$@" \
-    --resolve "$domain:443:127.0.0.1" "https://$domain/health" 2>/dev/null
+  [[ $domain =~ ^[A-Za-z0-9.-]+$ ]] || domain=
 }
-caddy_answers() { # anything, also that the API is away
-  local tls status=0
-  tls=$(ask -w '%{time_appconnect}') || status=$?
-  # 28, too slow: if the connection was made, with a good certificate, it is the API that hangs
-  [ "$status" = 0 ] || { [ "$status" = 28 ] && [[ $tls =~ [1-9] ]]; }
+site_answers() { # the API's own good answer through Caddy, as the uptime check wants it
+  answer= asked=1
+  [ -n "$domain" ] || return 1
+  asked=0
+  answer=$(curl -sS --max-time 10 --noproxy '*' -w '\n%{http_code} %{time_appconnect}' \
+    --resolve "$domain:443:127.0.0.1" "https://$domain/health" 2>/dev/null) || asked=$?
+  [ "$asked" = 0 ] && [[ $answer == *'"ok"'*$'\n'"200 "* ]]
 }
-site_answers() { ask --fail; } # the API's own good answer, through Caddy
+caddy_works() { # the site answers, or it is the API that keeps it from answering
+  site_answers && return 0
+  case "$asked" in
+    28) [[ ${answer##* } =~ [1-9] ]] ;; # too slow, after a good connection: the API hangs
+    0) ! api_is_healthy ;;              # an error from Caddy while the API is away
+    *) return 1 ;;
+  esac
+}
 twice() { # what to ask, how often; twice in a row: what keeps crashing answers now and then
   local answers=0
   for _ in $(seq 1 "$2"); do
@@ -169,7 +178,8 @@ twice() { # what to ask, how often; twice in a row: what keeps crashing answers 
 why= # what did not work, for the report
 works() {
   healthy || { why="the API is not healthy"; return 1; }
-  # If Caddy was away before, going back would not bring it back, and this version may be its
+  read_domain
+  # If Caddy did not work before, going back would not bring it back, and this version may be its
   # repair: then only the API decides, and the report says so.
   [ "$web_before" = 0 ] || twice site_answers 12 || { why="the site does not answer over HTTPS"; return 1; }
 }
@@ -194,13 +204,14 @@ if [ "$migrations_changed" = 1 ]; then
 fi
 
 web_before=1
-twice caddy_answers 4 || web_before=0
+read_domain
+twice caddy_works 4 || web_before=0
 
 if deploy "$target" "$new_image" "$current" && works; then
   docker image prune -af >/dev/null || true # images no container uses; a rollback re-pulls
   rm -f "$FAILED"
   if [ "$web_before" = 0 ] && ! twice site_answers 12; then
-    report ERROR "deployed $short (was ${current:0:7}), but the site does not answer over HTTPS, as before the deploy: look at Caddy and its certificate"
+    report ERROR "deployed $short (was ${current:0:7}), but the site does not answer over HTTPS, as before the deploy: look at Caddy, its certificate and DOMAIN in .env"
     exit 0
   fi
   report INFO "deployed $short (was ${current:0:7})"
