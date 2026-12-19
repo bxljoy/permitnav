@@ -79,9 +79,11 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   digest>` in `.env` (the alert names it; empty means build from the checkout), then
   `sudo $C up -d` and `sudo $C up -d --force-recreate caddy` (Caddy does not see a changed
   Caddyfile otherwise). **If that commit's `docker-compose.yml` names the database image by
-  the tag `pg17`** (before 2026-12-19), first put the digest from `main` in its place: the tag
-  is another Debian now, which must not start on this data (`docs/SECURITY.md`, "The database
-  image").
+  the tag `pg17`** (before 2026-12-19), first give the image we run that name on the VM:
+  `sudo docker tag pgvector/pgvector@sha256:<the digest in main's docker-compose.yml>
+  pgvector/pgvector:pg17`. Compose would otherwise download what the tag means now, another
+  Debian, which must not start on this data (`docs/SECURITY.md`, "The database image"). Do not
+  edit the file instead: the next deploy cannot check out over it.
 - **Daily refresh (02:30 UTC):** fetches every source (statutes, Migrationsverket, rulings, the
   amendment register, the SFS feed, new amending-act PDFs and Lifos position papers),
   ingests what changed, dates

@@ -25,9 +25,9 @@ MANIFEST = "https://registry-1.docker.io/v2/{}/manifests/{}"
 DEBIAN = {"12": "bookworm", "13": "trixie"}
 TRIES = 3
 PGVECTOR_PAGE = "https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md"
-SECURITY = re.compile(
+SERIOUS = re.compile(
     r"CVE-\d|overflow|out[- ]of[- ]bounds|use[- ]after[- ]free|uninitiali[sz]ed|memory safety"
-    r"|security|vulnerab",
+    r"|security|vulnerab|segfault|segmentation|crash|corrupt",
     re.I,
 )
 INDEX = (
@@ -109,14 +109,16 @@ def numbers(version):
 
 
 def pgvector(ours, body):
-    """Every release since ours; a warning for one in our own line, or that reads like a
-    security fix: the list of changes names no CVEs, only "Fixed buffer overflow with ...".
+    """Every release since ours; a warning for one in our own line, or that reads like a fix of
+    something serious: the list names no CVEs, only "Fixed buffer overflow with ...".
     Returns whether there is a newer one."""
     parts = re.split(r"^## +", body.decode(), flags=re.M)[1:]
     releases = {}
     for part in parts:
         if match := re.match(r"(\d+\.\d+\.\d+) \(\d{4}-\d\d-\d\d\)", part):
-            releases[match[1]] = bool(SECURITY.search(part))
+            releases[match[1]] = bool(SERIOUS.search(part))
+        elif not re.match(r"\S+ \(unreleased\)", part):
+            raise CheckError("pgvector's list of changes has a heading of another form.")
     if ours not in releases:
         raise CheckError("pgvector's list of changes does not have our version.")
     newer = sorted((v for v in releases if numbers(v) > numbers(ours)), key=numbers)
@@ -127,8 +129,8 @@ def pgvector(ours, body):
     same_line = [v for v in newer if numbers(v)[:2] == numbers(ours)[:2]]
     print(f"- pgvector: the image has {ours}; released since: {', '.join(newer)}.")
     if serious:
-        print(f"  **Changes that read like security fixes** in: {', '.join(serious)}.")
-        warn(f"pgvector {serious[-1]} may fix a vulnerability; the image has {ours}.")
+        print(f"  **Changes that read like fixes of something serious** in: {', '.join(serious)}.")
+        warn(f"pgvector {serious[-1]} may fix something serious; the image has {ours}.")
     elif same_line:
         warn(f"pgvector {same_line[-1]} is out; the image has {ours}.")
     print("  Judged by words only, so read them: " + PGVECTOR_PAGE)

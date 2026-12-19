@@ -133,11 +133,15 @@ def test_nothing_newer_is_said_without_a_warning(capsys: pytest.CaptureFixture[s
         (Web(changes="## 0.8.10 (2027-01-01)\n\n- x\n\n" + CHANGES), "pgvector 0.8.10 is out"),
         (
             Web(changes="## 1.0.0 (2026-12-08)\n\n- CVE-2000-0002\n\n" + CHANGES),
-            "pgvector 1.0.0 may fix a vulnerability",
+            "pgvector 1.0.0 may fix something serious",
         ),
         (
             Web(changes="## 1.0.1 (2027-01-01)\n\n- Fixed buffer overflow with x\n\n" + CHANGES),
-            "pgvector 1.0.1 may fix a vulnerability",
+            "pgvector 1.0.1 may fix something serious",
+        ),
+        (
+            Web(changes="## 1.0.1 (2027-01-01)\n\n- Fixed segmentation fault\n\n" + CHANGES),
+            "pgvector 1.0.1 may fix something serious",
         ),
         (Web(index=b'{"manifests": [1]}'), "a newer build"),
     ],
@@ -183,6 +187,7 @@ def test_not_being_able_to_tell_fails_and_the_rest_is_still_said(
         Web(minor="11"),
         Web(minor="x"),
         Web(changes="<html>"),
+        Web(changes="## 0.8.8 - 2027-01-01\n\n- x\n\n" + CHANGES),
         Web(index=b"<html>"),
         Web(index=b"{}"),
     ],
