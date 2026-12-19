@@ -192,13 +192,19 @@ def test_a_site_that_was_away_before_does_not_hold_up_a_version(vm: Vm) -> None:
 
 
 def test_nothing_is_rolled_back_over_a_migrated_database(vm: Vm) -> None:
-    (vm.app / "deploy/backup.sh").write_text("#!/bin/sh\n")
+    (vm.app / "deploy/backup.sh").write_text('#!/bin/sh\necho backup >> "$T/calls"\n')
     (vm.app / "deploy/backup.sh").chmod(0o755)
     new = vm.commit("migrations/1.sql", "select 1")
     vm.broken("web", new)
     status, said = vm.update()
     assert status == 1 and "NOT rolled back" in said and "does not answer over HTTPS" in said
     assert vm.runs == (new, new)
+    # The deploy follows the backup at once: what is written in between would be lost
+    calls = (vm.root / "calls").read_text().splitlines()
+    between = calls[
+        calls.index("backup") + 1 : next(i for i, c in enumerate(calls) if "up -d" in c)
+    ]
+    assert not [c for c in between if c.startswith(("curl", "sleep"))]
 
 
 def test_one_good_answer_between_failures_is_not_enough(vm: Vm) -> None:

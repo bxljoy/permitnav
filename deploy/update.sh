@@ -193,20 +193,21 @@ deploy() { # commit, image, previous commit; each step checked (set -e is off in
   fi
 }
 
-migrations_changed=0
-git diff --quiet "$current" "$target" -- migrations/ || migrations_changed=1
-if [ "$migrations_changed" = 1 ]; then
-  # The new code migrates the database on start; take a backup first.
-  BACKUP_BUCKET=$(sed -n 's/^BACKUP_BUCKET=//p' /etc/permitnav-backup.env) \
-    "$APP/deploy/backup.sh" || fail "deploy of $short stopped: the pre-migration backup failed"
-fi
-
 # Was the site there before? An API that is starting, after a reboot say, is waited for; one
 # that does not come up is a version not worth going back to.
 web_before=1
 read_domain
 if api_is starting; then healthy || true; fi
 twice caddy_works 4 || web_before=0
+
+migrations_changed=0
+git diff --quiet "$current" "$target" -- migrations/ || migrations_changed=1
+if [ "$migrations_changed" = 1 ]; then
+  # The new code migrates the database on start; take a backup first, with nothing slow after
+  # it: what visitors write from here on is not in it.
+  BACKUP_BUCKET=$(sed -n 's/^BACKUP_BUCKET=//p' /etc/permitnav-backup.env) \
+    "$APP/deploy/backup.sh" || fail "deploy of $short stopped: the pre-migration backup failed"
+fi
 
 if deploy "$target" "$new_image" "$current" && works; then
   docker image prune -af >/dev/null || true # images no container uses; a rollback re-pulls
