@@ -256,16 +256,57 @@ the base image has them all, remove the step.
 A build reuses its cached layers: a still newer update of the same packages arrives only when
 that step or the base image changes. The daily scan shows when one is needed.
 
-### Follow-up: scan and update PostgreSQL's image
+### The database image
 
-Open; the scan and any update are separate changes. The image is named by a tag, and a tag
-can move after the VM has pulled it: scan what is deployed, by digest. Trivy does not report
-on PostgreSQL's own packages there, which do not come from Debian: follow its release notes
-too. An update needs a plan of its own, with a backup and a check of text indexes: another
-Debian can sort text differently.
+Production and CI run one PostgreSQL image, named by digest in `docker-compose.yml` and in the
+three jobs of `ci.yml` (`tests/test_database_image.py` keeps them equal). It was named by the
+tag `pg17` until 2026-12-19. That tag had moved to another Debian, which can sort text
+differently: started on the existing data, it could make text indexes miss rows.
 
-Caddy's part is done: production names a temporary image with fixes by digest, and the daily
-scan is of that digest (`deploy/caddy/README.md`).
+The daily `Security review` scans this image (report only) and says whether its makers have
+something newer. The scan alone is not enough: it knows Debian's advisories, not those of
+PostgreSQL, which comes from its own project's packages, or of pgvector, which is compiled
+into the image. Their fixes come as new versions.
+
+| The report says | What to do |
+| --- | --- |
+| A newer build of the tag | Debian's updates, with the same pgvector. PostgreSQL's minor version may be another: compare it, and read its release notes if so. |
+| A newer PostgreSQL 17 release | Read its release notes first: some ask for indexes to be rebuilt. No dump is needed within 17. |
+| A newer pgvector | Read its changes and upgrade notes against how we use it, then add it to `PGVECTOR_READ` in `check-database-versions.py` and note the result below. Until then the report warns: the list seldom says that a fix is one of security. Another first or second number is a change of behaviour: compare retrieval before and after. |
+| The end of support, or another Debian | Not with these steps. It needs a plan of its own: dump into a new volume, because text can sort differently. |
+
+**0.8.7 will probably not be built again.** Builds of earlier pgvector versions stopped when the
+next one came out, and 1.0.0 came out on 2026-12-08. The next PostgreSQL 17 or Debian update is
+then likely to come only with pgvector 1.x. That is a change of behaviour with a comparison of
+retrieval, so plan for it before an urgent fix needs it: releases of PostgreSQL 17 come about
+every three months. The same Debian (`-bookworm`) keeps it apart from a change of Debian.
+
+**Read so far: 1.0.0** (2026-12-19). None of its fixes asks for an update now. We have one HNSW
+index and no IVFFlat one, do not use iterative index scans, and the index was made on an empty
+table, so the fix for parallel builds on changed rows does not concern it.
+
+**To change the image**, always in a pull request of its own:
+
+1. Take the index digest of the full tag, such as `0.8.7-pg17-bookworm`, never of `pg17`:
+   `docker buildx imagetools inspect pgvector/pgvector:<tag>`. It must have `linux/amd64`.
+2. Compare versions inside the old and new image: PostgreSQL, pgvector, and the Debian release
+   with its C library (`ldd --version`). Another C library means a plan of its own, see above.
+3. Scan both by the same database, and compare.
+4. Change the digest in all four places, and the versions in the comment beside it. The tests
+   and the retrieval eval then run on the new image.
+5. Check that a recent backup can be restored. Merging restarts the database: choose a time
+   away from the nightly jobs (02:30 and 03:30 UTC), and look at the site afterwards.
+6. A new pgvector also needs `ALTER EXTENSION vector UPDATE`, as a step of its own: after it,
+   the old image no longer fits.
+
+**Never go back to a tag.** A deploy that fails goes back to the commit before by itself, with
+the image still on the VM. After one that succeeded, the clean-up removes names no container
+uses: a revert of the change that brought the digest (2026-12-19) would then download what
+`pg17` means that day, another Debian, and start it on the existing data. To undo a change of
+image, make a new one that names the earlier digest.
+
+**If the registry no longer has the digest**, the VM keeps running from its own copy, but a new
+VM could not start. The daily scan then fails: move to a newer build soon.
 
 ### Follow-up: a smaller API image
 
