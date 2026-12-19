@@ -270,10 +270,16 @@ into the image. Their fixes come as new versions.
 
 | The report says | What to do |
 | --- | --- |
-| A newer build of the same versions | Debian's updates. Look at what the scan lists; take it with the steps below. |
+| A newer build of the tag | Debian's updates, with the same pgvector. PostgreSQL's minor version may be another: compare it, and read its release notes if so. |
 | A newer PostgreSQL 17 release | Read its release notes first: some ask for indexes to be rebuilt. No dump is needed within 17. |
-| A newer pgvector | Read its changes and upgrade notes. Another first or second number is a change of behaviour: compare retrieval before and after. |
+| A newer pgvector | Read its changes and upgrade notes: they seldom say that something is a security fix, and the report goes by words. Another first or second number is a change of behaviour: compare retrieval before and after. |
 | The end of support, or another Debian | Not with these steps. It needs a plan of its own: dump into a new volume, because text can sort differently. |
+
+**0.8.7 will probably not be built again.** Builds of earlier pgvector versions stopped when the
+next one came out, and 1.0.0 came out on 2026-12-08. The next PostgreSQL 17 or Debian update is
+then likely to come only with pgvector 1.x. That is a change of behaviour with a comparison of
+retrieval, so plan for it before an urgent fix needs it: releases of PostgreSQL 17 come about
+every three months. The same Debian (`-bookworm`) keeps it apart from a change of Debian.
 
 **To change the image**, always in a pull request of its own:
 

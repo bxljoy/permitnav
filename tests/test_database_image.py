@@ -3,6 +3,7 @@ downloaded."""
 
 import copy
 import hashlib
+import http.client
 import importlib.util
 import json
 import re
@@ -97,12 +98,13 @@ class Web:
         ).encode()
         self.changes, self.index = changes.encode(), index
         self.away = ""
+        self.error: Exception = OSError("down")
         self.asked: list[str] = []
 
     def __call__(self, url: str, headers: dict[str, str]) -> bytes:
         self.asked.append(url)
         if self.away and self.away in url:
-            raise OSError("down")
+            raise self.error
         if "postgresql.org" in url:
             return self.postgres
         if "CHANGELOG" in url:
@@ -120,7 +122,7 @@ def test_nothing_newer_is_said_without_a_warning(capsys: pytest.CaptureFixture[s
     check(web)
     out, err = capsys.readouterr()
     assert "17.12 is the latest 17 release" in out and "pgvector 0.8.7 is the latest" in out
-    assert "no rebuild" in out and err == ""
+    assert "no newer build" in out and "Do not wait" not in out and err == ""
     assert web.asked[-1].endswith("/pgvector/pgvector/manifests/0.8.7-pg17-bookworm")
 
 
@@ -131,7 +133,11 @@ def test_nothing_newer_is_said_without_a_warning(capsys: pytest.CaptureFixture[s
         (Web(changes="## 0.8.10 (2027-01-01)\n\n- x\n\n" + CHANGES), "pgvector 0.8.10 is out"),
         (
             Web(changes="## 1.0.0 (2026-12-08)\n\n- CVE-2000-0002\n\n" + CHANGES),
-            "pgvector 1.0.0 is out",
+            "pgvector 1.0.0 may fix a vulnerability",
+        ),
+        (
+            Web(changes="## 1.0.1 (2027-01-01)\n\n- Fixed buffer overflow with x\n\n" + CHANGES),
+            "pgvector 1.0.1 may fix a vulnerability",
         ),
         (Web(index=b'{"manifests": [1]}'), "a newer build"),
     ],
@@ -149,7 +155,8 @@ def test_another_line_of_pgvector_is_said_but_does_not_warn_every_day(
 ) -> None:
     check(Web(changes="## 1.0.0 (2026-12-08)\n\n- Faster\n\n" + CHANGES))
     out, err = capsys.readouterr()
-    assert "released since: 1.0.0. CVEs their changes name: none" in out and err == ""
+    assert "released since: 1.0.0." in out and "read them" in out and err == ""
+    assert "Do not wait for one" in out
 
 
 def test_the_end_of_support_is_warned_about(capsys: pytest.CaptureFixture[str]) -> None:
@@ -158,11 +165,12 @@ def test_the_end_of_support_is_warned_about(capsys: pytest.CaptureFixture[str]) 
 
 
 @pytest.mark.parametrize("away", ["postgresql.org", "CHANGELOG", "/token?", "/manifests/"])
+@pytest.mark.parametrize("error", [OSError("down"), http.client.IncompleteRead(b"")])
 def test_not_being_able_to_tell_fails_and_the_rest_is_still_said(
-    away: str, capsys: pytest.CaptureFixture[str]
+    away: str, error: Exception, capsys: pytest.CaptureFixture[str]
 ) -> None:
     web = Web()
-    web.away = away
+    web.away, web.error = away, error
     with pytest.raises(versions.CheckError, match="Could not ask"):
         check(web)
     assert len([u for u in web.asked if away in u]) == 3

@@ -3,12 +3,13 @@
 
 Trivy knows Debian's advisories, not PostgreSQL's and pgvector's own. Their fixes come as new
 versions, so this compares the versions inside the scanned image with what each project has
-published, and the image with the one its tag names now: a rebuild of the same versions brings
-Debian's updates. Prints Markdown, and a warning for what should be looked at. Not being able
-to tell is a failure, never "nothing newer".
+published, and the image with the one its tag names now: a newer build brings Debian's
+updates, and maybe PostgreSQL's. Prints Markdown, and a warning for what should be looked at.
+Not being able to tell is a failure, never "nothing newer".
 """
 
 import hashlib
+import http.client
 import json
 import re
 import sys
@@ -23,6 +24,12 @@ TOKEN = "https://auth.docker.io/token?service=registry.docker.io&scope=repositor
 MANIFEST = "https://registry-1.docker.io/v2/{}/manifests/{}"
 DEBIAN = {"12": "bookworm", "13": "trixie"}
 TRIES = 3
+PGVECTOR_PAGE = "https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md"
+SECURITY = re.compile(
+    r"CVE-\d|overflow|out[- ]of[- ]bounds|use[- ]after[- ]free|uninitiali[sz]ed|memory safety"
+    r"|security|vulnerab",
+    re.I,
+)
 INDEX = (
     "application/vnd.oci.image.index.v1+json, "
     "application/vnd.docker.distribution.manifest.list.v2+json"
@@ -42,7 +49,7 @@ def ask(get, what, url, headers=None, wait=5):
     for left in reversed(range(TRIES)):
         try:
             return get(url, headers or {})
-        except OSError:  # also an HTTP error status, and a timeout
+        except (OSError, http.client.HTTPException):  # an error status, a timeout, a cut
             if left:
                 time.sleep(wait)
     raise CheckError(f"Could not ask about {what}.")
@@ -102,38 +109,49 @@ def numbers(version):
 
 
 def pgvector(ours, body):
-    """Every release since ours; a warning for one in our own line, or that names a CVE."""
+    """Every release since ours; a warning for one in our own line, or that reads like a
+    security fix: the list of changes names no CVEs, only "Fixed buffer overflow with ...".
+    Returns whether there is a newer one."""
     parts = re.split(r"^## +", body.decode(), flags=re.M)[1:]
     releases = {}
     for part in parts:
         if match := re.match(r"(\d+\.\d+\.\d+) \(\d{4}-\d\d-\d\d\)", part):
-            releases[match[1]] = sorted(set(re.findall(r"CVE-\d{4}-\d{4,7}", part)))
+            releases[match[1]] = bool(SECURITY.search(part))
     if ours not in releases:
         raise CheckError("pgvector's list of changes does not have our version.")
     newer = sorted((v for v in releases if numbers(v) > numbers(ours)), key=numbers)
     if not newer:
         print(f"- pgvector {ours} is the latest release.")
-        return
-    cves = sorted({cve for v in newer for cve in releases[v]})
+        return False
+    serious = [v for v in newer if releases[v]]
     same_line = [v for v in newer if numbers(v)[:2] == numbers(ours)[:2]]
-    print(
-        f"- pgvector: the image has {ours}; released since: {', '.join(newer)}."
-        f" CVEs their changes name: {', '.join(cves) or 'none'}."
-        " https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md"
-    )
-    if same_line or cves:
-        warn(f"pgvector {(same_line or newer)[-1]} is out; the image has {ours}.")
+    print(f"- pgvector: the image has {ours}; released since: {', '.join(newer)}.")
+    if serious:
+        print(f"  **Changes that read like security fixes** in: {', '.join(serious)}.")
+        warn(f"pgvector {serious[-1]} may fix a vulnerability; the image has {ours}.")
+    elif same_line:
+        warn(f"pgvector {same_line[-1]} is out; the image has {ours}.")
+    print("  Judged by words only, so read them: " + PGVECTOR_PAGE)
+    return True
 
 
-def rebuilt(digest, tag, body):
+def rebuilt(digest, tag, body, superseded):
     if not isinstance(json.loads(body).get("manifests"), list):
         raise CheckError("The image's tag has no readable index.")
     now = "sha256:" + hashlib.sha256(body).hexdigest()
-    if now == digest:
-        print(f"- The tag `{tag}` still names this image: no rebuild with Debian's updates.")
-    else:
-        print(f"- **The tag `{tag}` names a newer build** of the same versions: `{now}`")
-        warn(f"There is a newer build of the same versions ({tag}).")
+    if now != digest:
+        print(
+            f"- **The tag `{tag}` names a newer build**, with the same pgvector; PostgreSQL's"
+            f" minor version may be another: `{now}`"
+        )
+        warn(f"There is a newer build of {tag}.")
+        return
+    print(f"- The tag `{tag}` still names this image: there is no newer build of it.")
+    if superseded:
+        print(
+            "  **Do not wait for one:** builds of a pgvector version have stopped when the next"
+            " came out. Updates of Debian and PostgreSQL then come with a newer pgvector only."
+        )
 
 
 def check(payload, reference, get=fetch, today=None, wait=5):
@@ -148,6 +166,12 @@ def check(payload, reference, get=fetch, today=None, wait=5):
 
     print("#### Newer versions\n")
     failed = []
+    superseded = False
+
+    def extension():
+        nonlocal superseded
+        superseded = pgvector(vector, ask(get, "pgvector", PGVECTOR, wait=wait))
+
     for what, look in (
         (
             "PostgreSQL",
@@ -158,8 +182,8 @@ def check(payload, reference, get=fetch, today=None, wait=5):
                 today or datetime.now(UTC).date(),
             ),
         ),
-        ("pgvector", lambda: pgvector(vector, ask(get, "pgvector", PGVECTOR, wait=wait))),
-        ("the image", lambda: rebuilt(digest, tag, registry())),
+        ("pgvector", extension),
+        ("the image", lambda: rebuilt(digest, tag, registry(), superseded)),
     ):
         try:
             look()
