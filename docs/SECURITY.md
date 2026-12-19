@@ -237,14 +237,23 @@ pattern. It had the same slow form as alert #3, which CodeQL did not report here
 slow down only that person's own tab. It is rewritten in the same way, and
 `web/src/feedback.test.ts` holds it to proportional time and to finding what it did before.
 
-### Follow-up: High findings with a fix in the API image
+### High findings with a fix in the API image
 
-Open; to be a change of its own, once the image scan has run on `main`. On 2026-12-18: five
-CVEs in Debian's glibc, OpenSSL, zstd and shadow packages, and no Critical ones. They come
-from the base image as its publisher last built it (24 November 2026), not from a stale
-cache: our image starts with the same layers as the current `python:3.12-slim`, and all 87
-Debian packages have the same versions. Rebuilding alone does not remove them. The change
-must update those packages only, and show with a scan of the built image that they are gone.
+On 2026-12-18 the image had five such CVEs, in Debian's glibc, OpenSSL, zstd and shadow
+packages, and no Critical ones. They came from the base image as its publisher last built it
+(24 November 2026), not from a stale cache: our image started with the same layers as the
+current `python:3.12-slim`, so building again did not remove them.
+
+The Dockerfile now updates those eight packages, and no others, and fails the build if one is
+older than its fixed version. A scan of the image built that way, on 2026-12-19, no longer
+found any of the five, or any other High finding with a fix.
+
+When the scan lists a new High finding with a fix, first see
+whether a newer base image has it. If not, add the package and its fixed version there. Once
+the base image has them all, remove the step.
+
+A build reuses its cached layers: a still newer update of the same packages arrives only when
+that step or the base image changes. The daily scan shows when one is needed.
 
 ### Follow-up: scan and update Caddy and PostgreSQL's images
 
