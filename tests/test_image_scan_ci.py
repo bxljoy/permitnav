@@ -613,3 +613,12 @@ def test_the_daily_scan_is_of_the_caddy_image_production_names(
         assert "does not name one" in result.stderr and not (tmp_path / "asked").exists()
     else:
         assert (tmp_path / "asked").read_text().strip().endswith(f"permitnav-caddy{asked}")
+
+
+def test_the_caddy_image_is_checked_again_whenever_a_pull_request_would_check_it() -> None:
+    text = (CI.parents[1] / ".github/workflows/caddy-image.yml").read_text()
+    pull_request, push = re.findall(r"^    paths: \[(.*)\]$", text, flags=re.M)
+    assert pull_request == push
+    compared = re.search(r"git diff --quiet .* -- (.*); then", text)
+    assert compared
+    assert compared[1].replace("'", "").split() == push.replace("/**", "").split(", ")

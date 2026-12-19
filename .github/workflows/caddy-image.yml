@@ -7,7 +7,8 @@ on:
     paths: [deploy/caddy/**, deploy/Caddyfile, .github/workflows/caddy-image.yml, scripts/ci/*caddy*, scripts/ci/*trivy*, scripts/ci/security-report.py]
   push:
     branches: [main]
-    paths: [deploy/caddy/**, .github/workflows/caddy-image.yml]
+    # The same: after a repair of a check, a new image is published and checked
+    paths: [deploy/caddy/**, deploy/Caddyfile, .github/workflows/caddy-image.yml, scripts/ci/*caddy*, scripts/ci/*trivy*, scripts/ci/security-report.py]
 
 permissions:
   contents: read
@@ -125,7 +126,7 @@ jobs:
         env:
           IMAGE: ${{ needs.publish.outputs.image }}
         run: |
-          if ! git diff --quiet "$GITHUB_SHA" HEAD -- deploy/caddy .github/workflows/caddy-image.yml; then
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- deploy/caddy deploy/Caddyfile .github/workflows/caddy-image.yml 'scripts/ci/*caddy*' 'scripts/ci/*trivy*' scripts/ci/security-report.py; then
             echo "A newer change has its own image; the tag stays." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
