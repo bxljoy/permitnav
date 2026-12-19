@@ -126,23 +126,16 @@ def test_nothing_newer_is_said_without_a_warning(capsys: pytest.CaptureFixture[s
     assert web.asked[-1].endswith("/pgvector/pgvector/manifests/0.8.7-pg17-bookworm")
 
 
+def released(version: str) -> Web:
+    return Web(changes=f"## {version} (2027-01-01)\n\n- Fixed x\n\n" + CHANGES)
+
+
 @pytest.mark.parametrize(
     ("web", "said"),
     [
         (Web(minor="13"), "PostgreSQL 17.13 is out"),
-        (Web(changes="## 0.8.10 (2027-01-01)\n\n- x\n\n" + CHANGES), "pgvector 0.8.10 is out"),
-        (
-            Web(changes="## 1.0.0 (2026-12-08)\n\n- CVE-2000-0002\n\n" + CHANGES),
-            "pgvector 1.0.0 may fix something serious",
-        ),
-        (
-            Web(changes="## 1.0.1 (2027-01-01)\n\n- Fixed buffer overflow with x\n\n" + CHANGES),
-            "pgvector 1.0.1 may fix something serious",
-        ),
-        (
-            Web(changes="## 1.0.1 (2027-01-01)\n\n- Fixed segmentation fault\n\n" + CHANGES),
-            "pgvector 1.0.1 may fix something serious",
-        ),
+        (released("1.0.1"), "pgvector 1.0.1 is out"),
+        (released("1.10.0"), "pgvector 1.10.0 is out"),
         (Web(index=b'{"manifests": [1]}'), "a newer build"),
     ],
 )
@@ -154,13 +147,17 @@ def test_something_newer_is_warned_about(
     assert len(warnings) == 1 and warnings[0].startswith("::warning") and said in warnings[0]
 
 
-def test_another_line_of_pgvector_is_said_but_does_not_warn_every_day(
+def test_a_pgvector_somebody_has_read_does_not_warn_every_day(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    check(Web(changes="## 1.0.0 (2026-12-08)\n\n- Faster\n\n" + CHANGES))
+    assert versions.pgvector("0.8.7", released("1.9.0").changes, read="1.10.0")
     out, err = capsys.readouterr()
-    assert "released since: 1.0.0." in out and "read them" in out and err == ""
-    assert "Do not wait for one" in out
+    assert "released since: 1.9.0." in out and "have been read" in out and err == ""
+
+
+def test_an_older_pgvector_is_not_waited_for(capsys: pytest.CaptureFixture[str]) -> None:
+    check(released("1.0.1"))
+    assert "Do not wait for one" in capsys.readouterr().out
 
 
 def test_the_end_of_support_is_warned_about(capsys: pytest.CaptureFixture[str]) -> None:

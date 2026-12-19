@@ -25,11 +25,10 @@ MANIFEST = "https://registry-1.docker.io/v2/{}/manifests/{}"
 DEBIAN = {"12": "bookworm", "13": "trixie"}
 TRIES = 3
 PGVECTOR_PAGE = "https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md"
-SERIOUS = re.compile(
-    r"CVE-\d|overflow|out[- ]of[- ]bounds|use[- ]after[- ]free|uninitiali[sz]ed|memory safety"
-    r"|security|vulnerab|segfault|segmentation|crash|corrupt",
-    re.I,
-)
+# The newest pgvector release whose changes somebody has read against our use of it. Its list
+# names no CVEs and seldom says that a fix is one of security, so every later release gives a
+# warning until it has been read, and this raised (docs/SECURITY.md, "The database image").
+PGVECTOR_READ = "1.0.0"
 INDEX = (
     "application/vnd.oci.image.index.v1+json, "
     "application/vnd.docker.distribution.manifest.list.v2+json"
@@ -108,15 +107,14 @@ def numbers(version):
     return tuple(map(int, version.split(".")))
 
 
-def pgvector(ours, body):
-    """Every release since ours; a warning for one in our own line, or that reads like a fix of
-    something serious: the list names no CVEs, only "Fixed buffer overflow with ...".
-    Returns whether there is a newer one."""
+def pgvector(ours, body, read=PGVECTOR_READ):
+    """Every release since ours, and a warning for those nobody has read. Returns whether
+    there is a newer one."""
     parts = re.split(r"^## +", body.decode(), flags=re.M)[1:]
-    releases = {}
+    releases = []
     for part in parts:
         if match := re.match(r"(\d+\.\d+\.\d+) \(\d{4}-\d\d-\d\d\)", part):
-            releases[match[1]] = bool(SERIOUS.search(part))
+            releases.append(match[1])
         elif not re.match(r"\S+ \(unreleased\)", part):
             raise CheckError("pgvector's list of changes has a heading of another form.")
     if ours not in releases:
@@ -125,15 +123,12 @@ def pgvector(ours, body):
     if not newer:
         print(f"- pgvector {ours} is the latest release.")
         return False
-    serious = [v for v in newer if releases[v]]
-    same_line = [v for v in newer if numbers(v)[:2] == numbers(ours)[:2]]
     print(f"- pgvector: the image has {ours}; released since: {', '.join(newer)}.")
-    if serious:
-        print(f"  **Changes that read like fixes of something serious** in: {', '.join(serious)}.")
-        warn(f"pgvector {serious[-1]} may fix something serious; the image has {ours}.")
-    elif same_line:
-        warn(f"pgvector {same_line[-1]} is out; the image has {ours}.")
-    print("  Judged by words only, so read them: " + PGVECTOR_PAGE)
+    if unread := [v for v in newer if numbers(v) > numbers(read)]:
+        print(f"  **Not read yet: {', '.join(unread)}.** See what they fix: {PGVECTOR_PAGE}")
+        warn(f"pgvector {unread[-1]} is out; the image has {ours}. Read what it fixes.")
+    else:
+        print("  Their changes have been read (docs/SECURITY.md).")
     return True
 
 
