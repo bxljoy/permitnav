@@ -55,7 +55,10 @@ services:
     restart: unless-stopped
 
   caddy:
-    image: caddy:2.11.9   # 2.11 is the first that closes a log file by the clock (roll_at)
+    # Caddy 2.11.9 with security fixes, built by us until an official release has them: why,
+    # how to roll back and when it goes, deploy/caddy/README.md. (2.11 is the first version
+    # that closes a log file by the clock: roll_at.)
+    image: ghcr.io/bxljoy/permitnav-caddy@sha256:fdf31de0d5306f8738e97ef439d7a088e77e00f5cb049534660bb7230116d570
     ports:
       - "80:80"
       - "443:443"
