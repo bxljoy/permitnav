@@ -284,11 +284,13 @@ def acme(name, images, life, scratch):
             orders = docker("logs", f"{site.name}-pebble").count("/order-plz")
             expect("certificates ordered", orders, 1)
             return
-        soon = datetime.now(UTC) + timedelta(seconds=75)
+        soon = datetime.now(UTC) + timedelta(
+            seconds=120
+        )  # a minute's lead or more, whatever the second
         first = start(images[0], soon.strftime("%H:%M"))
         until("renewal", lambda: (s := serial(site)) and s != first, life + 30)
         until("logs rolled by the clock", lambda: int(site.sh(
-            "caddy", "ls /var/log/caddy | grep -c '^access-.*log' || true")) > 0, 90)  # fmt: skip
+            "caddy", "ls /var/log/caddy | grep -c '^access-.*log' || true")) > 0, 150)  # fmt: skip
         expect("logging after the roll", site.status("/after-roll", "-k"), "200")
         until("a line in the new log", lambda: "/after-roll" in site.sh(
             "caddy", "cat /var/log/caddy/access.log"), 10)  # fmt: skip

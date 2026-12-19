@@ -526,7 +526,8 @@ def test_an_official_release_is_noticed(
     (tmp_path / "gh").write_text(
         "#!/bin/sh\n"
         f"""case "$*" in *releases/latest*) printf '%s' '{latest}'; [ -n '{latest}' ];;\n"""
-        """*) printf 'require (\\n\\tgolang.org/x/net v0.64.0\\n)\\n';; esac\n"""
+        """*) printf 'require (\\n\\tgolang.org/x/net v0.64.0\\n"""
+        """\\tgithub.com/klauspost/compress v1.20.2\\n)\\n';; esac\n"""
     )
     (tmp_path / "gh").chmod(0o755)
     result = subprocess.run(
@@ -541,6 +542,7 @@ def test_an_official_release_is_noticed(
     assert said in result.stdout + result.stderr
     if "is out" in said:
         assert "golang.org/x/net v0.64.0" in result.stdout
+        assert "klauspost/compress v1.20.2" in result.stdout
         assert ("::error" if status else "::warning") in result.stderr
 
 
@@ -577,3 +579,37 @@ def test_the_comparison_with_the_official_image(capsys: pytest.CaptureFixture[st
         reporter.compared(official, official)
     with pytest.raises(reporter.ScanError, match="Not found in the official"):
         reporter.compared(ours, ours)
+
+
+@pytest.mark.parametrize(
+    ("line", "asked"),
+    [
+        ("image: caddy:2.11.9", ":current"),
+        ("# image: ghcr.io/bxljoy/permitnav-caddy", ":current"),
+        (f"image: ghcr.io/bxljoy/permitnav-caddy@{DIGEST}", f"@{DIGEST}"),
+        (f'image: "ghcr.io/bxljoy/permitnav-caddy:sha-1@{DIGEST}"  # why', f"@{DIGEST}"),
+        ("image: ghcr.io/bxljoy/permitnav-caddy:sha-1", None),
+    ],
+)
+def test_the_daily_scan_is_of_the_caddy_image_production_names(
+    tmp_path: Path, line: str, asked: str | None
+) -> None:
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/ci").symlink_to(CI)
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy/compose.prod.yml").write_text(f"services:\n  caddy:\n    {line}\n")
+    (tmp_path / "docker").write_text(f'#!/bin/sh\necho "$*" > {tmp_path}/asked; exit 1\n')
+    (tmp_path / "docker").chmod(0o755)
+    result = subprocess.run(
+        ["bash", "scripts/ci/scan-caddy-image.sh", "/no/trivy"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    assert result.returncode == 1 and "::error" in result.stderr
+    if asked is None:
+        assert "does not name one" in result.stderr and not (tmp_path / "asked").exists()
+    else:
+        assert (tmp_path / "asked").read_text().strip().endswith(f"permitnav-caddy{asked}")

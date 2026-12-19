@@ -10,7 +10,11 @@ set -euo pipefail
 
 trivy=${1:?Pass the path to the verified Trivy executable}
 ours=ghcr.io/bxljoy/permitnav-caddy
-named=$(grep -oE "image: $ours@sha256:[0-9a-f]{64}" deploy/compose.prod.yml | cut -d' ' -f2 || true)
+# Any way of writing it, with a tag or quotes; a mention without one digest is an error below
+named=
+if lines=$(grep -E "^[^#]*$ours" deploy/compose.prod.yml); then
+  named=$ours@$(grep -oE 'sha256:[0-9a-f]{64}' <<< "$lines" || true)
+fi
 reference=${2:-${named:-$ours:current}}
 official=${3:-}
 ci=$PWD/scripts/ci
@@ -22,6 +26,8 @@ cache=$scratch/cache
 # shellcheck source=scripts/ci/trivy-common.sh
 source "$ci/trivy-common.sh"
 
+[[ -n ${2:-} || -z $named || $named =~ ^$ours@sha256:[0-9a-f]{64}$ ]] \
+  || scan_error 'deploy/compose.prod.yml does not name one Caddy image by digest.'
 # It is published as one plain image, without an index: the digest is of exactly what runs.
 docker buildx imagetools inspect --raw "$reference" > "$scratch/manifest" 2>/dev/null \
   || scan_error 'Could not read the Caddy image from its registry. Is it published, and public?'

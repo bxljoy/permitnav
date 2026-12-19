@@ -58,8 +58,8 @@ production Caddyfile in this image and the official one side by side, with test 
 A change of its own, with the owner's approval:
 
 1. Run `scripts/ci/check-caddy-release.sh`. If there is a newer official release, use that.
-2. Once only: GitHub makes a new package private. Make `permitnav-caddy` public in its
-   settings, and see that it can be pulled without an account, as the VM does:
+2. Once only, best right after the first publication: GitHub makes a new package private.
+   Make `permitnav-caddy` public in its settings, and see that it can be pulled without an account, as the VM does:
    `DOCKER_CONFIG=$(mktemp -d) docker pull --platform linux/amd64 ghcr.io/bxljoy/permitnav-caddy@sha256:<digest>`.
 3. Write down the image that runs now:
    `sudo docker inspect -f '{{.Image}} {{.Config.Image}}' permitnav-caddy-1` and
@@ -90,9 +90,11 @@ A change of its own, with the owner's approval:
 ## Going back to the official image
 
 The daily `Security review` run warns when Caddy has a newer release, and the workflow then
-refuses to publish this image again. The official image can return when it was built with Go
-1.27.5 or newer and `golang.org/x/net` 0.64.0 or newer; see
-`docker run --rm caddy:<version> caddy build-info`. Then:
+refuses to publish this image again. The official image can return when it has everything this
+one was built for. `docker run --rm caddy:<version> sh -c 'caddy build-info; apk info -v'`
+must show at least: Go 1.27.5, `golang.org/x/net` 0.64.0, `klauspost/compress` 1.20.2, and the
+Alpine packages in the table above. If only Alpine's are missing, weigh that: Caddy does not
+use them. Then:
 
 1. Compare it with this image as above, and name it in `deploy/compose.prod.yml` by digest.
 2. Once it runs, remove this folder, the `Caddy image` workflow, the `caddy` job in

@@ -94,6 +94,9 @@ jobs:
       && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,6 +105,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/check-caddy-release.sh >> "$GITHUB_STEP_SUMMARY"
+      - name: Log in to GHCR (a new package is private at first)
+        if: ${{ !cancelled() }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Fetch and verify Trivy
         if: ${{ !cancelled() }} # the scan does not depend on the step above
         run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"

@@ -125,8 +125,7 @@ jobs:
         env:
           IMAGE: ${{ needs.publish.outputs.image }}
         run: |
-          newest=$(git rev-list -1 HEAD -- deploy/caddy .github/workflows/caddy-image.yml)
-          if [[ $newest != "$GITHUB_SHA" ]]; then
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- deploy/caddy .github/workflows/caddy-image.yml; then
             echo "A newer change has its own image; the tag stays." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

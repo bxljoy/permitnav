@@ -16,9 +16,9 @@ if [[ $ours == "$latest" ]]; then
   exit 0
 fi
 modules=$(gh api -H 'Accept: application/vnd.github.raw' "repos/caddyserver/caddy/contents/go.mod?ref=$latest")
-net=$(awk '$1 == "golang.org/x/net" {print $2}' <<< "$modules")
-[[ $net =~ $version ]] || net='an unknown version'
-printf '**Caddy %s is out** (ours is built from %s). It requires golang.org/x/net %s.\n' "$latest" "$ours" "$net"
+requires() { awk -v name="$1" '$1 == name {print $2}' <<< "$modules" | grep -E "$version" || echo '(unknown)'; }
+printf '**Caddy %s is out** (ours is built from %s). It requires golang.org/x/net %s\n' "$latest" "$ours" "$(requires golang.org/x/net)"
+printf 'and github.com/klauspost/compress %s.\n' "$(requires github.com/klauspost/compress)"
 printf 'See "Going back to the official image" in deploy/caddy/README.md.\n\n'
 if [[ ${1:-} == --refuse ]]; then
   echo "::error title=Caddy release::Caddy $latest is out: use it instead of publishing our own build." >&2
