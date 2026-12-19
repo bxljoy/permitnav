@@ -46,6 +46,7 @@ scheduled runs late, often by hours. The nightly `CI` run keeps the two existing
 | CodeQL | Python, JS/TS and GitHub Actions source using built-in security queries, without building the application. Review native Code Scanning alerts and the full-run job summary; PR annotations alone are not the baseline. | Business rules, correct ownership/access boundaries, runtime data handling, or dependencies. |
 | Trivy lockfiles | `uv.lock` and `web/package-lock.json`, including dev, optional Python extras and transitive packages represented in those locks. Report includes package counts. | Whether every locked package ships in production, exploitability, OS or installed packages, provenance, or full license coverage. |
 | Image scan | The PermitNav API image as published, read from the registry by digest: Debian packages and the installed Python packages. After each merge (in `CI`, once the image is pushed) and daily. | What the VM runs at that moment, images of PRs, Caddy and PostgreSQL's images, software that is in no package list, or whether a finding can be exploited here. |
+| Temporary Caddy image | `ghcr.io/bxljoy/permitnav-caddy` (`deploy/caddy/`): compared with the official image and scanned when built; scanned daily, with a look for an official release that replaces it. | What the VM runs, and PostgreSQL's image. |
 | Trivy IaC | Dockerfile and tracked Terraform source, using rules embedded in the pinned binary. | A real Terraform plan, live GCP IAM/firewalls, Caddy policy, or built images. |
 | Compose assertions | Render both Compose files with dummy values, without starting services. Check that Caddy publishes only TCP 80/443 and no other service publishes ports. Report privileged mode, extra capabilities/devices, host network/PID/IPC, and direct bind mounts other than the read-only Caddyfile. | Live settings, Caddy routing, host paths behind named-volume driver options, other namespace settings, or general container hardening. |
 | Existing audits/Dependabot | Retains the Python all-extras audit, npm runtime audit, dependency alerts and update PRs. | Advisory feeds and package matching differ; matching inventory or zero findings does not prove equivalence. |
@@ -255,7 +256,18 @@ the base image has them all, remove the step.
 A build reuses its cached layers: a still newer update of the same packages arrives only when
 that step or the base image changes. The daily scan shows when one is needed.
 
+### Follow-up: a health check of Caddy in the deploy
+
+Open. `deploy/update.sh` waits for the API's health only, so a web server that does not start
+or serve would be neither reported nor rolled back. It should also ask for a page over HTTPS
+through Caddy, and treat a failure as it treats an unhealthy API. Until then a change of
+Caddy's image or Caddyfile is checked by hand, with `deploy/caddy/check-site.sh`.
+
 ### Follow-up: scan and update Caddy and PostgreSQL's images
+
+For Caddy, a temporary image with fixes is built and scanned (`deploy/caddy/README.md`);
+using it in production is a change of its own.
+
 
 Open; the scan and any update are separate changes. Both images are named by tags, and a tag
 can move after the VM has pulled it: scan what is deployed, by digest. Trivy does not report

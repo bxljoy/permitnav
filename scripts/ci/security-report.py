@@ -84,27 +84,86 @@ def locks(payload):
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 # Installed packages the image cannot work without: a scan that does not see them is not one.
 INSTALLED = {"permitnav", "fastapi", "psycopg", "torch"}
+CADDY = {"github.com/caddyserver/caddy/v2", "golang.org/x/net", "stdlib"}
 # The last day of Debian's full support (debian.org/releases). Kept here because the pinned
 # Trivy has no real date for 13, and takes a release it does not know for a supported one.
-SUPPORTED_UNTIL = {"13": date(2028, 8, 9)}
+# Alpine's is from alpinelinux.org/releases.
+SUPPORTED_UNTIL = {"debian 13": date(2028, 8, 9), "alpine 3.24": date(2028, 6, 1)}
 
 
 def warn_of_support(system, today):
-    release = label(system["Name"])
-    until = SUPPORTED_UNTIL.get(system["Name"].split(".")[0])
+    family, parts = system["Family"], system["Name"].split(".")
+    release = f"{family.capitalize()} {label(system['Name'])}"
+    until = SUPPORTED_UNTIL.get(f"{family} {'.'.join(parts[: 2 if family == 'alpine' else 1])}")
     if system.get("EOSL") or (until and today > until):
         title = "Unsupported operating system"
-        why = f"Debian {release} no longer gets full security support"
+        why = f"{release} no longer gets full security support"
     elif until is None:
         title = "Support of the operating system not known"
-        why = f"Debian {release} is not in SUPPORTED_UNTIL (scripts/ci/security-report.py)"
+        why = f"{release} is not in SUPPORTED_UNTIL (scripts/ci/security-report.py)"
     else:
         return
     print(f"**{title}.** {why}: missing findings prove nothing.\n")
     warn(title, f"{why}.")
 
 
-def image(payload, digest, today=None):
+def python_contents(results):
+    python = [p for r in results if r["Type"] == "python-pkg" for p in r.get("Packages") or []]
+    ours = {p["Name"] for p in python if p.get("FilePath", "").startswith("app/.venv/")}
+    if not ours >= INSTALLED:
+        raise ScanError("Trivy did not inventory the application's Python packages.")
+    return (
+        f"Python: {len(ours)} packages in the application,\n{len(python)} installed copies in all."
+    )
+
+
+def caddy_contents(results):
+    modules = {
+        p["Name"]: p.get("Version", "")
+        for r in results
+        if r["Type"] == "gobinary" and r["Target"] == "usr/bin/caddy"
+        for p in r.get("Packages") or []
+    }
+    if not modules.keys() >= CADDY:
+        raise ScanError("Trivy did not inventory the Caddy program.")
+    main = ", ".join(f"`{label(f'{name}@{modules[name]}')}`" for name in sorted(CADDY))
+    return f"Caddy program: {len(modules)} Go modules, with {main}."
+
+
+# The findings in Alpine's packages that deploy/caddy/Dockerfile updates them for.
+FIXED_IN_ALPINE = {f"CVE-2026-{n}" for n in (38754, 107494, 124709, 124747, 140044)}
+
+
+def compared(official, ours):
+    """What our Caddy image has fewer, and more, than the official one."""
+    cves = []
+    for payload in (official, ours):
+        caddy_contents(payload["Results"])  # or it is not a scan of Caddy
+        cves.append(
+            {
+                v["VulnerabilityID"]: v["Severity"].capitalize()
+                for r in payload["Results"]
+                for v in r.get("Vulnerabilities") or []
+            }
+        )
+    before, after = cves
+    if unproved := FIXED_IN_ALPINE - before.keys():
+        raise ScanError(f"Not found in the official image: {', '.join(sorted(unproved))}.")
+    if left := FIXED_IN_ALPINE & after.keys():
+        raise ScanError(f"Still in our Caddy image: {', '.join(sorted(left))}.")
+    print("Compared with the official image, by the same database:\n")
+    for what, names, where in (
+        ("Gone", before.keys() - after.keys(), before),
+        ("Left", before.keys() & after.keys(), after),
+        ("New", after.keys() - before.keys(), after),
+    ):
+        listed = ", ".join(f"`{label(n)}` ({label(where[n])})" for n in sorted(names))
+        print(f"- {what}: {listed or 'none'}")
+    if after.keys() - before.keys():
+        warn("Caddy image", "Our image has findings that the official one does not have.")
+
+
+def image(payload, digest, kind="api", today=None):
     metadata = payload["Metadata"]
     config = metadata["ImageConfig"]
     if payload["SchemaVersion"] != 2 or payload["ArtifactType"] != "container_image":
@@ -115,12 +174,10 @@ def image(payload, digest, today=None):
         raise ScanError("Trivy scanned another platform than linux/amd64.")
     results = payload["Results"] or []
     system = [p for r in results if r["Class"] == "os-pkgs" for p in r.get("Packages") or []]
-    python = [p for r in results if r["Type"] == "python-pkg" for p in r.get("Packages") or []]
-    ours = {p["Name"] for p in python if p.get("FilePath", "").startswith("app/.venv/")}
-    if metadata["OS"]["Family"] != "debian" or not metadata["OS"]["Name"] or not system:
-        raise ScanError("Trivy did not inventory the image's Debian packages.")
-    if not ours >= INSTALLED:
-        raise ScanError("Trivy did not inventory the application's Python packages.")
+    family = {"api": "debian", "caddy": "alpine"}[kind]
+    if metadata["OS"]["Family"] != family or not metadata["OS"]["Name"] or not system:
+        raise ScanError(f"Trivy did not inventory the image's {family.capitalize()} packages.")
+    contents = (python_contents if kind == "api" else caddy_contents)(results)
 
     # One entry for each CVE in each installed copy of a package, as Trivy counts findings.
     found = []
@@ -137,9 +194,8 @@ def image(payload, digest, today=None):
             found.append({**item, "Type": result["Type"]})
 
     warn_of_support(metadata["OS"], today or datetime.now(UTC).date())
-    print(f"Debian {label(metadata['OS']['Name'])}: {len(system)} packages.")
-    print(f"Python: {len(ours)} packages in the application,")
-    print(f"{len(python)} installed copies in all.\n")
+    release = f"{family.capitalize()} {label(metadata['OS']['Name'])}"
+    print(f"{release}: {len(system)} packages.\n{contents}\n")
     print("| Severity | CVEs | Packages | Findings | CVEs with a fix |")
     print("| --- | --- | --- | --- | --- |")
     for severity in SEVERITIES:
@@ -172,7 +228,7 @@ def image(payload, digest, today=None):
     for (severity, cve), packages in sorted(grouped.items()):
         where = ", ".join(sorted(packages))
         print(f"- `{SEVERITIES[severity]}` `{label(cve)}`: {where}")
-    warn_of_serious(found, "Image")
+    warn_of_serious(found, "Image" if kind == "api" else "Caddy image")
 
 
 def iac(payload):
@@ -277,6 +333,8 @@ def main():
             database(path)
         elif mode == "codeql":
             codeql(path)
+        elif mode == "compared":
+            compared(json.loads(path.read_text()), json.loads(Path(*rest).read_text()))
         elif mode == "image":
             image(json.loads(path.read_text()), *rest)
         else:

@@ -1,0 +1,135 @@
+name: Caddy image
+
+# PermitNav's temporary Caddy image (deploy/caddy/README.md). Not a required check, and
+# nothing here deploys: production names its Caddy image by digest in deploy/compose.prod.yml.
+on:
+  pull_request:
+    paths: [deploy/caddy/**, deploy/Caddyfile, .github/workflows/caddy-image.yml, scripts/ci/*caddy*, scripts/ci/*trivy*, scripts/ci/security-report.py]
+  push:
+    branches: [main]
+    # The same: after a repair of a check, a new image is published and checked
+    paths: [deploy/caddy/**, deploy/Caddyfile, .github/workflows/caddy-image.yml, scripts/ci/*caddy*, scripts/ci/*trivy*, scripts/ci/security-report.py]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caddy-image-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    # A pull request's image goes to a registry inside the job and nowhere else.
+    name: Build and check (not published)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      registry:
+        image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports: ["127.0.0.1:5000:5000"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for an official release with the fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-caddy-release.sh >> "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        id: build
+        run: bash scripts/ci/build-caddy-image.sh localhost:5000/permitnav-caddy:pr >> "$GITHUB_OUTPUT"
+      - name: Fetch and verify Trivy
+        run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
+      - name: Compare with the official image, and scan
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: bash scripts/ci/verify-caddy-image.sh "$RUNNER_TEMP/permitnav-trivy/trivy" "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish
+    if: github.repository == 'bxljoy/permitnav' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish only while there is no newer official release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-caddy-release.sh --refuse >> "$GITHUB_STEP_SUMMARY"
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        id: build
+        run: bash scripts/ci/build-caddy-image.sh "ghcr.io/bxljoy/permitnav-caddy:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  verify:
+    # The published image itself, by digest: production may only name one that passed here.
+    name: Check the published image
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR (a new package is private at first)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fetch and verify Trivy
+        run: bash scripts/ci/install-trivy.sh "$RUNNER_TEMP/permitnav-trivy"
+      - name: Compare with the official image, and scan
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: bash scripts/ci/verify-caddy-image.sh "$RUNNER_TEMP/permitnav-trivy/trivy" "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+  current:
+    # The tag the daily scan follows: only an image that passed, and only of the newest
+    # change, so that running an old job again does not move it back.
+    name: Name it the current one
+    needs: [publish, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move the tag
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- deploy/caddy deploy/Caddyfile .github/workflows/caddy-image.yml 'scripts/ci/*caddy*' 'scripts/ci/*trivy*' scripts/ci/security-report.py; then
+            echo "A newer change has its own image; the tag stays." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The same single image under another name: the digest must not change
+          docker buildx imagetools create --prefer-index=false --tag "${IMAGE%@*}:current" "$IMAGE"
+          [[ $(docker buildx imagetools inspect "${IMAGE%@*}:current" --format '{{.Manifest.Digest}}') == "${IMAGE#*@}" ]]
