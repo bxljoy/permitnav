@@ -64,7 +64,7 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   the `caddy_logs` volume, a new one each midnight UTC, removed after 30 days (`deploy/Caddyfile`).
 - **Updates deploy themselves:** every 5 minutes the VM checks `main`; for a new commit whose
   required checks passed, it pulls the API image CI built (`ghcr.io/bxljoy/permitnav-api`,
-  run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy
+  run by digest; the VM never builds) and starts it; it is rolled back if it does not become healthy or the site stops answering over HTTPS
   (`deploy/update.sh`; `journalctl -u permitnav-deploy.service`; results in the
   `permitnav-deploy` log). A failed commit is skipped until a newer one arrives. To deploy now:
   `sudo systemctl start permitnav-deploy.service`. Changes to `infra/` (Terraform, the startup
@@ -77,7 +77,8 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
 - **Rolling back by hand** (e.g. after a failed deploy that migrated the database): restore the
   backup if needed, `sudo git checkout <commit>`, set `PERMITNAV_IMAGE=<that commit's image
   digest>` in `.env` (the alert names it; empty means build from the checkout), then
-  `sudo $C up -d`.
+  `sudo $C up -d` and `sudo $C up -d --force-recreate caddy` (Caddy does not see a changed
+  Caddyfile otherwise).
 - **Daily refresh (02:30 UTC):** fetches every source (statutes, Migrationsverket, rulings, the
   amendment register, the SFS feed, new amending-act PDFs and Lifos position papers),
   ingests what changed, dates
