@@ -263,17 +263,16 @@ or serve would be neither reported nor rolled back. It should also ask for a pag
 through Caddy, and treat a failure as it treats an unhealthy API. Until then a change of
 Caddy's image or Caddyfile is checked by hand, with `deploy/caddy/check-site.sh`.
 
-### Follow-up: scan and update Caddy and PostgreSQL's images
+### Follow-up: scan and update PostgreSQL's image
 
-For Caddy, a temporary image with fixes is built and scanned (`deploy/caddy/README.md`);
-using it in production is a change of its own.
-
-
-Open; the scan and any update are separate changes. Both images are named by tags, and a tag
+Open; the scan and any update are separate changes. The image is named by a tag, and a tag
 can move after the VM has pulled it: scan what is deployed, by digest. Trivy does not report
 on PostgreSQL's own packages there, which do not come from Debian: follow its release notes
-too. An update of the database's image needs a plan of its own, with a backup and a check of
-text indexes: another Debian can sort text differently.
+too. An update needs a plan of its own, with a backup and a check of text indexes: another
+Debian can sort text differently.
+
+Caddy's part is done: production names a temporary image with fixes by digest, and the daily
+scan is of that digest (`deploy/caddy/README.md`).
 
 ### Follow-up: a smaller API image
 
