@@ -68,6 +68,10 @@ export function conversationOwner(): string | null {
   }
 }
 
+export function isOwnerKey(key: string | null): boolean {
+  return key === null || key === STORED_OWNER; // null: the whole storage was cleared
+}
+
 /** Forget whose conversation this browser held and how they left the list of conversations:
  * for an account that has been deleted, of which nothing is to stay here. */
 export function forgetAccount(): void {

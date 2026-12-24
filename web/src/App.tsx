@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { account, ApiError, GUEST, GUEST_DAILY_LIMIT, needsAccount, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, TOKEN_REFUSED, TOKEN_REFUSED_SIGN_IN, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
-import { answerKey, arrived, grouped, loadSide, saveSide, storedCount, claimConversation, conversationId, conversationOwner, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
+import { answerKey, arrived, grouped, isOwnerKey, loadSide, saveSide, storedCount, claimConversation, conversationId, conversationOwner, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
   addPending,
@@ -78,6 +78,62 @@ function enter(owner: string): void {
 
 /** Whose the browser's conversation is while nobody is signed in and no token is used. */
 const VISITOR = "guest";
+
+/** Whether this tab still owns the browser's stored conversation and withdrawal codes.
+ * When another tab signs into an account (or switches owners), a stale tab keeps its own
+ * state in memory only, so it cannot write guest codes into the account's storage or clear
+ * the account's codes. */
+export function ownsBrowserReports(expectedOwner: string): boolean {
+  const current = conversationOwner();
+  return current === null || current === expectedOwner;
+}
+
+export const STALE_SAVE =
+  "You signed in or switched accounts in another tab, so this answer cannot be saved from here. Reload the page to continue.";
+export const STALE_SAVE_WITHDRAWN =
+  "You signed in or switched accounts in another tab while this was being saved, so the save was withdrawn. Reload the page to continue.";
+export const STALE_SAVE_PENDING =
+  "You signed in or switched accounts in another tab while this was being saved, and it could not be withdrawn just now. It will be withdrawn automatically as soon as PermitNav can be reached.";
+
+/** Thrown when another tab took over browser storage before or during a feedback save.
+ * `settled`: true when nothing remains stored on the server (never sent, or already withdrawn). */
+export class StaleTabError extends Error {
+  constructor(
+    message: string,
+    readonly settled: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/** Save an answer for review while ensuring browser ownership is respected.
+ * - Rejects before sending if another tab already took over storage.
+ * - If another tab takes over while the save is in flight, withdraws the save and keeps its
+ *   code in `STORED_PENDING` until withdrawal succeeds, without touching `STORED_REPORTS`. */
+export async function submitReport(args: {
+  owner: string;
+  code: string;
+  save: () => Promise<void>;
+  discard: (code: string) => Promise<boolean>;
+  isLost: () => boolean;
+  onSaved: () => void;
+}): Promise<void> {
+  if (!ownsBrowserReports(args.owner)) {
+    throw new StaleTabError(STALE_SAVE, true);
+  }
+  addPending(args.code); // before it leaves: the code must outlive a reload or a lost reply
+  await args.save();
+  if (args.isLost()) {
+    await args.discard(args.code);
+    return;
+  }
+  if (!ownsBrowserReports(args.owner)) {
+    const withdrawn = await args.discard(args.code);
+    throw new StaleTabError(withdrawn ? STALE_SAVE_WITHDRAWN : STALE_SAVE_PENDING, withdrawn);
+  }
+  args.onSaved();
+  removePending(args.code); // kept with the answer now
+}
 
 /** Today's date where the server counts its days (YYYY-MM-DD). */
 export function swedishDay(now = new Date()): string {
@@ -178,7 +234,17 @@ export default function App() {
       setNotice(null);
       setGate({ at: "in", token: GUEST, config });
     };
-    return <SignInScreen config={config} message={notice} onGuest={config.guest_questions ? asGuest : undefined} />;
+    const hasReports = Object.keys(loadReports()).length > 0;
+    const isGuest = conversationOwner() === VISITOR;
+    return (
+      <SignInScreen
+        config={config}
+        message={notice}
+        onGuest={config.guest_questions ? asGuest : undefined}
+        guestReports={hasReports && isGuest}
+        accountReports={hasReports && !isGuest}
+      />
+    );
   }
   if (gate.at === "finish") {
     const leave = () => {
@@ -260,7 +326,21 @@ export function NoticeLinks() {
  * sent by email, or with Google when the server offers it. The page is never given a token:
  * the server keeps the session in a cookie this page cannot read. What is said about the
  * service here is said in the words the service itself uses once the person is in. */
-export function SignInScreen({ config, message, sent = null, onGuest }: { config: AuthConfig; message: string | null; sent?: string | null; onGuest?: () => void }) {
+export function SignInScreen({
+  config,
+  message,
+  sent = null,
+  onGuest,
+  guestReports = false,
+  accountReports = false,
+}: {
+  config: AuthConfig;
+  message: string | null;
+  sent?: string | null;
+  onGuest?: () => void;
+  guestReports?: boolean;
+  accountReports?: boolean;
+}) {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [busy, setBusy] = useState(false);
@@ -372,10 +452,24 @@ export function SignInScreen({ config, message, sent = null, onGuest }: { config
           )}
           {onGuest && !sentTo && (
             <p className="guest-way">
-              <button type="button" className="quiet" onClick={onGuest}>
+              <button
+                type="button"
+                className="quiet"
+                title={
+                  accountReports
+                    ? "Clears this browser's notes of answers saved for review, which can then no longer be withdrawn from here."
+                    : undefined
+                }
+                onClick={onGuest}
+              >
                 Continue without an account
               </button>
               {config.guest_questions ? <span className="muted small"> {config.guest_questions} questions a day</span> : null}
+            </p>
+          )}
+          {guestReports && (
+            <p className="muted small" role="note">
+              Signing in clears your current conversation from this browser; anything you saved for review from it can then no longer be withdrawn from here.
             </p>
           )}
           <p className="muted small card-foot">
@@ -523,7 +617,7 @@ export interface GuestTerms {
  * `left`: as the server counted it with the last answer; null before the first. `refused`:
  * a question was just refused at a limit, in the server's words above this note: only the
  * way on is said here. */
-export function GuestNote({ terms, left, refused, onSignIn }: { terms: GuestTerms; left: number | null; refused?: boolean; onSignIn: () => void }) {
+export function GuestNote({ terms, left, refused, hasReports, onSignIn }: { terms: GuestTerms; left: number | null; refused?: boolean; hasReports?: boolean; onSignIn: () => void }) {
   const more = terms.account ? `Sign in for up to ${terms.account} a day` : "Sign in to ask more";
   const count = refused
     ? ""
@@ -539,7 +633,16 @@ export function GuestNote({ terms, left, refused, onSignIn }: { terms: GuestTerm
         {more}
         {terms.keeps ? ", and to keep your conversations." : "."}
       </span>
-      <button type="button" className="primary small" onClick={onSignIn}>
+      <button
+        type="button"
+        className="primary small"
+        title={
+          hasReports
+            ? "Signing in clears this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
+            : undefined
+        }
+        onClick={onSignIn}
+      >
         Sign in
       </button>
     </p>
@@ -568,6 +671,8 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
   const deleted = useRef(new Set<string>()); // conversations deleted from the account in this visit
   const generation = useRef(0); // bumped by Delete: a late answer to a deleted conversation is dropped
   const end = useRef<HTMLDivElement>(null);
+  const myOwner = guest ? VISITOR : ownerOf(email ?? null);
+  const [stale, setStale] = useState(() => !ownsBrowserReports(myOwner));
   const [reports, setReports] = useState<Reports>(() => loadReports()); // answers saved for review
   const alive = useRef(true);
   const [recorded, setRecorded] = useState(false); // this token's questions are kept with their text
@@ -586,7 +691,8 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
       );
     }
     const onStorage = (e: StorageEvent) => {
-      if (isReportsKey(e.key)) setReports(loadReports()); // another tab saved or withdrew
+      if (isOwnerKey(e.key)) setStale(!ownsBrowserReports(myOwner));
+      if (isReportsKey(e.key) && ownsBrowserReports(myOwner)) setReports(loadReports()); // another tab saved or withdrew
     };
     // Saves from an earlier visit that were never confirmed (the tab closed, the network
     // was down when Cancel was pressed): nothing shows them, so they are withdrawn.
@@ -708,39 +814,51 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
 
   /** Withdraw a save that was sent and will not be kept. Its code stays in the browser
    * until the server confirms (also when it never stored it), so a failure is retried. */
-  async function discard(code: string) {
+  async function discard(code: string): Promise<boolean> {
     try {
       await withdrawFeedback(token, code);
       removePending(code);
+      return true;
     } catch {
       // unreachable or signed out: tried again on the next visit or when back online
+      return false;
     }
   }
 
   /** Save an answer for review. If the conversation is gone by the time the server has
-   * replied (deleted, or signed out), nobody could withdraw the row any more: remove it. */
+   * replied (deleted, or signed out), or another tab took over storage, withdraw it so no
+   * unwithdrawable row is left behind. */
   async function report(answerAt: string, feedback: FeedbackCase, code: string) {
     const mine = generation.current;
     const where = kept ? current : null;
-    addPending(code); // before it leaves: the code must outlive a reload or a lost reply
-    await saveFeedback(token, feedback, code);
-    // In an account, looking at another conversation meanwhile loses nothing: the answer is
-    // still there and is found again by its id. Only its deletion makes the save unreachable.
-    const lost = where ? deleted.current.has(where) : generation.current !== mine;
-    if (lost || !alive.current) return discard(code);
-    setReports((r) => addReport(r, answerAt, code));
-    removePending(code); // kept with the answer now
+    try {
+      await submitReport({
+        owner: myOwner,
+        code,
+        save: () => saveFeedback(token, feedback, code),
+        discard,
+        isLost: () => (where ? deleted.current.has(where) : generation.current !== mine) || !alive.current,
+        onSaved: () => setReports((r) => addReport(r, answerAt, code)),
+      });
+    } catch (err) {
+      if (err instanceof StaleTabError && alive.current) setStale(true);
+      throw err;
+    }
   }
 
   async function withdraw(answerAt: string, code: string) {
     await withdrawFeedback(token, code);
-    setReports((r) => removeReport(r, answerAt));
+    setReports((r) => {
+      if (ownsBrowserReports(myOwner)) return removeReport(r, answerAt);
+      const { [answerAt]: _gone, ...rest } = r;
+      return rest;
+    });
   }
 
   // Block bodies: an effect must return nothing or a cleanup function. scrollIntoView returns a
   // Promise in current browsers, which React would later call as a cleanup and crash.
   useEffect(() => {
-    if (!kept) saveTurns(turns); // an account's conversation is the server's to keep
+    if (!kept && ownsBrowserReports(myOwner)) saveTurns(turns); // an account's conversation is the server's to keep
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `kept` does not change while signed in
   }, [turns]);
   useEffect(() => {
@@ -844,7 +962,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
   /** Delete the browser's own conversation (no account, or one that keeps none). */
   function deleteConversation() {
     leave(); // stop waiting for an answer nobody will see
-    setReports(clearReports());
+    setReports(ownsBrowserReports(myOwner) ? clearReports() : {});
   }
 
   /** Delete one of the account's conversations, the one shown or another. From the account
@@ -964,7 +1082,17 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
             )}
             {guest ? (
               // Not while an answer is on its way: leaving would lose it, and it is counted.
-              <button type="button" className="primary small" disabled={!!pending} onClick={onSignIn}>
+              <button
+                type="button"
+                className="primary small"
+                disabled={!!pending}
+                title={
+                  Object.keys(reports).length > 0
+                    ? "Signing in clears this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
+                    : undefined
+                }
+                onClick={onSignIn}
+              >
                 Sign in
               </button>
             ) : (
@@ -1022,6 +1150,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
               kept={kept}
               unsaved={turn.unsaved}
               visitor={!!guest}
+              stale={stale}
               onRate={(helpful) => rateAnswer(turn.at, turn.response, helpful)}
               onReport={(feedback, code) => report(answerKey(turn, kept), feedback, code)}
               onWithdraw={(code) => withdraw(answerKey(turn, kept), code)}
@@ -1033,7 +1162,9 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
         {pending && <Pending started={pending.started} stages={pending.stages} followOn={pending.followOn} />}
         {error && <p className="error" role="alert">{error}</p>}
         {/* At a limit of asking without an account, the note below is the way on. */}
-        {guest && (turns.length > 0 || needsAccount(error)) && !pending && <GuestNote terms={guest} left={left} refused={needsAccount(error)} onSignIn={onSignIn} />}
+        {guest && (turns.length > 0 || needsAccount(error)) && !pending && (
+          <GuestNote terms={guest} left={left} refused={needsAccount(error)} hasReports={Object.keys(reports).length > 0} onSignIn={onSignIn} />
+        )}
         <div ref={end} />
       </main>
 
@@ -1201,17 +1332,18 @@ interface AnswerProps {
   rated?: "helpful" | "not_helpful";
   kept?: boolean; // the conversation is saved to the person's account
   unsaved?: boolean; // ... and this answer could not be
-  visitor?: boolean; // asked without an account: saving an answer for review takes one
+  visitor?: boolean; // asked without an account: signing in clears this conversation and its withdrawal codes
+  stale?: boolean; // another tab took over browser storage (signed in or switched accounts)
   onRate: (helpful: boolean) => Promise<void>;
   onReport: (feedback: FeedbackCase, code: string) => Promise<void>;
   onWithdraw: (code: string) => Promise<void>;
-  onDiscard: (code: string) => Promise<void>;
+  onDiscard: (code: string) => Promise<unknown>;
   onSignedOut: (message: string) => void;
   onOpen: (c: Citation) => void;
   active?: Citation;
 }
 
-export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
+export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, stale, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
@@ -1337,8 +1469,14 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         <button type="button" className="quiet small" onClick={copy}>
           {copied ? "Copied" : "Copy answer"}
         </button>
-        {response.kind !== "failed" && !reported && !reporting && !visitor && (
-          <button type="button" className="quiet small" onClick={() => setReporting(true)}>
+        {response.kind !== "failed" && !reported && !reporting && (
+          <button
+            type="button"
+            className="quiet small"
+            disabled={stale}
+            title={stale ? STALE_SAVE : undefined}
+            onClick={() => setReporting(true)}
+          >
             Report a problem
           </button>
         )}
@@ -1381,9 +1519,10 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
           onDone={() => setReporting(false)}
           onSignedOut={onSignedOut}
           kept={kept}
+          stale={stale}
         />
       )}
-      {reported && <FeedbackSaved onWithdraw={() => onWithdraw(reported)} onSignedOut={onSignedOut} />}
+      {reported && <FeedbackSaved visitor={visitor} onWithdraw={() => onWithdraw(reported)} onSignedOut={onSignedOut} />}
     </article>
   );
 }
@@ -1392,14 +1531,15 @@ interface FeedbackFormProps {
   question: string;
   response: AskResponse;
   onSave: (feedback: FeedbackCase, code: string) => Promise<void>;
-  onDiscard: (code: string) => Promise<void>; // withdraw a save that was sent and not kept
+  onDiscard: (code: string) => Promise<unknown>; // withdraw a save that was sent and not kept
   onDone: () => void; // saved or cancelled: close the form
   onSignedOut: (message: string) => void;
   kept?: boolean; // the conversation itself is saved to the person's account
+  stale?: boolean; // another tab took over browser storage (signed in or switched accounts)
 }
 
 /** Shows everything that would be saved; nothing is sent before "Save for review". */
-export function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept }: FeedbackFormProps) {
+export function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept, stale }: FeedbackFormProps) {
   const [asked, setAsked] = useState(() => clip(question, MAX_QUESTION_CHARS));
   const [answer, setAnswer] = useState(() => answerForReview(response));
   const [comment, setComment] = useState("");
@@ -1413,7 +1553,7 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
   const lastSave = useRef<Promise<unknown>>(Promise.resolve());
   const found = identifiersIn(asked, answer, comment);
   const dated = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
-  const ready = asked.trim().length > 0 && answer.trim().length > 0 && dated && found.length === 0 && !saving;
+  const ready = !stale && asked.trim().length > 0 && answer.trim().length > 0 && dated && found.length === 0 && !saving;
   const kind = response.kind === "failed" ? "answered" : response.kind;
 
   // Leaving the form (Cancel, or the conversation deleted) with a save that may have been
@@ -1441,6 +1581,12 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
       onDone();
     } catch (err) {
       if (err instanceof ApiError && err.signedOut) return onSignedOut(err.message);
+      if (err instanceof StaleTabError) {
+        if (err.settled) sent.current = false; // never sent, or already withdrawn
+        setError(err.message);
+        setSaving(false);
+        return;
+      }
       setError(err instanceof ApiError ? err.message : SAVE_UNSURE);
       setSaving(false);
     }
@@ -1489,6 +1635,11 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
           The text contains {found.join(" and ")}. Remove it before saving.
         </p>
       )}
+      {stale && !error && (
+        <p className="error" role="alert">
+          {STALE_SAVE}
+        </p>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="feedback-actions">
         <button type="submit" className="primary" disabled={!ready}>
@@ -1507,7 +1658,7 @@ function todayIso(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-function FeedbackSaved({ onWithdraw, onSignedOut }: { onWithdraw: () => Promise<void>; onSignedOut: (message: string) => void }) {
+function FeedbackSaved({ visitor, onWithdraw, onSignedOut }: { visitor?: boolean; onWithdraw: () => Promise<void>; onSignedOut: (message: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1529,7 +1680,7 @@ function FeedbackSaved({ onWithdraw, onSignedOut }: { onWithdraw: () => Promise<
       <button type="button" className="quiet small" onClick={withdraw} disabled={busy}>
         {busy ? "Withdrawing…" : "Withdraw it"}
       </button>
-      <span className="muted"> You can withdraw it from here until you delete this conversation or sign out.</span>
+      <span className="muted"> You can withdraw it from here until you delete this conversation or {visitor ? "sign in" : "sign out"}.</span>
       {error && <span className="error"> {error}</span>}
     </p>
   );

@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean; mcp?: boolean };
 
-export const UPDATED = "18 December 2026";
+export const UPDATED = "24 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -121,8 +121,8 @@ export function Privacy({ told }: { told: Told }) {
           )}
           {guests && (
             <li>
-              If you ask without an account, our server keeps nothing you type. It counts how many questions come from
-              your internet address that day.
+              If you ask without an account, our server keeps nothing you type, unless you save an answer for review. It
+              counts how many questions come from your internet address that day.
             </li>
           )}
           <li>
@@ -205,11 +205,12 @@ export function Privacy({ told }: { told: Told }) {
           <>
             <h2>What we keep when you ask without an account</h2>
             <p>
-              Nothing you type is stored on our server. The conversation is kept in your browser's own storage on your
-              device, and "Delete conversation" removes it; it is not moved to an account if you sign in later. Your
-              questions are still sent to the AI model providers below to be answered, and a technical record without
-              any text is made of each, as described under "Who receives what you type". Saving an answer for review
-              needs an account.
+              Nothing you type is stored on our server, unless you save an answer for review (see "If you report a
+              problem with an answer" below). The conversation is kept in your browser's own storage on your device, and
+              "Delete conversation" removes it; it is not moved to an account if you sign in later. If you save an
+              answer for review, your browser keeps the code to withdraw it until you delete the conversation or sign
+              in. Your questions are still sent to the AI model providers below to be answered, and a technical record
+              without any text is made of each, as described under "Who receives what you type".
             </p>
             <p>
               <strong>How much is asked from your internet address:</strong> asking without an account is limited to a
@@ -220,6 +221,12 @@ export function Privacy({ told }: { told: Told }) {
               workplace or a mobile network: the count is then shared too. Our server also keeps how many questions
               were asked without an account by everyone together each day, for 35 days; that number says nothing about
               who asked.
+            </p>
+            <p>
+              <strong>How often answers are saved for review or withdrawn from your internet address:</strong> the times
+              of those requests, to keep to limits per internet address and for all visitors without an account
+              together. They are held only in our server's working memory, under a key of the same kind, never with
+              what you saved, and are forgotten after about 24 hours.
             </p>
           </>
         )}
@@ -416,10 +423,19 @@ export function Privacy({ told }: { told: Told }) {
             deleted account for the same reason.
           </li>
           {guests && (
-            <li>
-              <strong>The count of questions asked from an internet address without an account:</strong> until
-              shortly after the day ends, Swedish time, under the key described above.
-            </li>
+            <>
+              <li>
+                <strong>The count of questions asked from an internet address without an account:</strong> until
+                shortly after the day ends, Swedish time, under the key described above.
+              </li>
+              <li>
+                <strong>
+                  The times at which answers were saved for review or withdrawn from an internet address without an
+                  account:
+                </strong>{" "}
+                about 24 hours, in our server's working memory only, under a key of the same kind.
+              </li>
+            </>
           )}
           <li>
             <strong>The web server's log:</strong> at most 30 days. It holds the internet address, path and time of

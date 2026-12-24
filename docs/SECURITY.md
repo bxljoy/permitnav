@@ -216,20 +216,32 @@ what is stored under the same code (`FEEDBACK_RETRIES`): the page asks a person 
 was not confirmed to save again. After that a request is refused before its text is checked
 and the feedback table opened.
 
-- **Who is counted:** the address, as for the limit on questions, so that deleting an account
-  and making it again does not start the count again.
-- **Privacy:** the counts are kept in memory only, under a keyed hash of the address. They
-  hold when requests came, and nothing of what was saved or under which code. Nothing is
-  logged. They are forgotten within ten minutes of their time being up, which the privacy
-  notice tells people.
+Where asking without an account is enabled, visitors without an account may also save answers
+for review and withdraw them, under separate per-address (IPv4 or IPv6 `/64`) and global caps:
+5 saves per address and 50 across all visitors in 24 hours (`GUEST_FEEDBACK_SAVES`,
+`GUEST_FEEDBACK_SAVES_ALL`), with 10 replace-only retries per address and 100 across all
+visitors (`GUEST_FEEDBACK_RETRIES`, `GUEST_FEEDBACK_RETRIES_ALL`), and 30 withdrawals per
+address and 300 across all visitors in an hour (`GUEST_FEEDBACK_WITHDRAWALS`,
+`GUEST_FEEDBACK_WITHDRAWALS_ALL`).
+
+- **Who is counted:** for signed-in people, the email address, as for the limit on questions,
+  so that deleting an account and making it again does not start the count again; for visitors
+  without an account, the internet address (or IPv6 `/64` network) plus the shared cap across
+  all such visitors, so rotating addresses cannot fill the 500-row queue.
+- **Privacy:** the counts are kept in memory only, under a keyed hash of the email or internet
+  address. They hold when requests came, and nothing of what was saved or under which code.
+  Nothing is logged. They are forgotten within ten minutes of their time being up, which the
+  privacy notice tells people.
 - **Who is not limited:** holders of an access token, which is nobody's account (the same as
-  for the other limits of an account). Visitors without an account cannot save.
-- **What is left:** a refused request still uses a worker and looks up the session in the
-  database, as any signed-in request does. While registration is open, one person can use
-  several addresses, and 13 of them can fill the 500 unreviewed rows in a day; one alone can
-  in 13 days if nothing is reviewed meanwhile. A limit on one person's unreviewed rows would
-  mean storing whose they are, which the form promises not to do. A restart, so also a
-  deployment, starts the counts again. A request refused for its form is not counted.
+  for the other limits of an account).
+- **What is left:** a refused request still uses a worker (and looks up the session in the
+  database for signed-in requests). While registration is open, one person can use several
+  addresses, and 13 of them can fill the 500 unreviewed rows in a day; one alone can in 13
+  days if nothing is reviewed meanwhile. Visitors without an account are capped globally at 50
+  saves a day, so rotating addresses cannot fill the queue in a day or crowd out accounts. A
+  limit on one person's unreviewed rows would mean storing whose they are, which the form
+  promises not to do. A restart, so also a deployment, starts the counts again. A request
+  refused for its form is not counted.
 
 ### The browser's copy of the feedback check
 

@@ -1,10 +1,12 @@
 // The answer card and the source panel, rendered to markup: what a person is shown for each
 // kind of answer, and that nothing is shown that the server did not send.
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, ASK_PRIVACY, Composer, FeedbackForm, FinishScreen, LEAVE_OUT, GuestNote, NoticeLinks, Sidebar, SignInScreen, SourcePanel, swedishDay, TRY, UNSAVED_NOTE } from "./App";
+import { Answer, ASK_PRIVACY, Composer, FeedbackForm, FinishScreen, LEAVE_OUT, GuestNote, NoticeLinks, ownsBrowserReports, Sidebar, SignInScreen, SourcePanel, STALE_SAVE, STALE_SAVE_PENDING, STALE_SAVE_WITHDRAWN, StaleTabError, submitReport, swedishDay, TRY, UNSAVED_NOTE } from "./App";
 import type { AuthConfig } from "./api";
+import { claimConversation, isOwnerKey, ownerOf } from "./conversation";
+import { loadPending, loadReports, removePending } from "./feedback";
 
 const LAW: Citation = {
   marker: "S1", unit_id: "sfs:2005:716/6ckap/2§", heading: "6 c kap. 2 §", url: "https://lagen.example/2",
@@ -380,15 +382,159 @@ describe("asking without an account", () => {
     expect(swedishDay(new Date("2026-06-30T22:01:00Z"))).toBe("2026-07-01");
   });
 
-  it("leaves out saving an answer for review, which takes an account, and keeps the click", () => {
+  it("allows saving an answer for review without an account and says withdrawal lasts until delete or sign in", () => {
     const html = renderToStaticMarkup(
       <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" visitor onRate={nothing} onReport={nothing} onWithdraw={nothing}
         onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} />,
     );
-    expect(html).not.toContain("Report a problem");
+    expect(html).toContain("Report a problem");
     expect(html).toContain("Helpful?");
     expect(html).toContain("Copy answer");
-    expect(card(response())).toContain("Report a problem"); // with a way in, as before
+    const savedGuest = words(
+      renderToStaticMarkup(
+        <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" visitor reported="code-1" onRate={nothing} onReport={nothing} onWithdraw={nothing}
+          onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} />,
+      ),
+    );
+    expect(savedGuest).toContain("You can withdraw it from here until you delete this conversation or sign in.");
+    const savedAccount = words(
+      renderToStaticMarkup(
+        <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" reported="code-1" onRate={nothing} onReport={nothing} onWithdraw={nothing}
+          onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} />,
+      ),
+    );
+    expect(savedAccount).toContain("You can withdraw it from here until you delete this conversation or sign out.");
+  });
+
+  it("warns before signing in or continuing as a guest would clear saved-for-review withdrawal codes", () => {
+    const open = { enabled: true, registration: "open" as const, daily_questions: 30, guest_questions: 5 };
+    const plain = renderToStaticMarkup(<SignInScreen config={open} message={null} onGuest={() => {}} />);
+    expect(plain).not.toContain("no longer be withdrawn from here");
+    const withGuestReports = words(renderToStaticMarkup(<SignInScreen config={open} message={null} onGuest={() => {}} guestReports />));
+    expect(withGuestReports).toContain("Signing in clears your current conversation from this browser; anything you saved for review from it can then no longer be withdrawn from here.");
+    const withAccountReports = renderToStaticMarkup(<SignInScreen config={open} message={null} onGuest={() => {}} accountReports />);
+    expect(withAccountReports).toContain("Clears this browser&#x27;s notes of answers saved for review, which can then no longer be withdrawn from here.");
+    const noteWithReports = renderToStaticMarkup(<GuestNote terms={{ daily: 5, account: 30, keeps: true }} left={3} hasReports onSignIn={() => {}} />);
+    expect(noteWithReports).toContain("Signing in clears this conversation from this browser. What you saved for review can then no longer be withdrawn from here.");
+  });
+
+  it("stops writing to shared browser storage once another tab claims it for an account", () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => kept.get(k) ?? null,
+        setItem: (k: string, v: string) => void kept.set(k, v),
+        removeItem: (k: string) => void kept.delete(k),
+      },
+    });
+    try {
+      expect(ownsBrowserReports("guest")).toBe(true); // no owner yet
+      claimConversation("guest");
+      expect(ownsBrowserReports("guest")).toBe(true);
+      const anna = ownerOf("anna@example.org");
+      claimConversation(anna); // another tab signed into Anna's account
+      expect(ownsBrowserReports("guest")).toBe(false);
+      expect(ownsBrowserReports(anna)).toBe(true);
+      expect(isOwnerKey("permitnav.conversation.owner")).toBe(true);
+      expect(isOwnerKey(null)).toBe(true);
+      expect(isOwnerKey("permitnav.reports.v1")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("invalidates open feedback forms and Report a problem buttons when another tab signs in", () => {
+    const staleForm = renderToStaticMarkup(
+      <FeedbackForm question="Q?" response={response()} stale onSave={async () => {}} onDiscard={async () => {}} onDone={() => {}} onSignedOut={() => {}} />,
+    );
+    expect(staleForm).toContain(STALE_SAVE);
+    expect(staleForm).toMatch(/<button type="submit" class="primary" disabled=""/);
+    const staleAnswer = renderToStaticMarkup(
+      <Answer response={response()} at="2026-11-29T10:00:00Z" question="Q?" visitor stale onRate={nothing} onReport={nothing} onWithdraw={nothing}
+        onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} />,
+    );
+    expect(staleAnswer).toMatch(/disabled=""[^>]*>Report a problem<\/button>/);
+  });
+
+  it("refuses pre-submission saves from a stale guest tab and keeps pending codes for in-flight sign-in races until withdrawal succeeds", async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => kept.get(k) ?? null,
+        setItem: (k: string, v: string) => void kept.set(k, v),
+        removeItem: (k: string) => void kept.delete(k),
+      },
+    });
+    try {
+      const anna = ownerOf("anna@example.org");
+      // Case 1: another tab already signed into Anna's account before submission.
+      claimConversation(anna);
+      const saveStale = vi.fn(async () => {});
+      const discardStale = vi.fn(async () => true);
+      const onSavedStale = vi.fn();
+      await expect(
+        submitReport({
+          owner: "guest",
+          code: "code-stale",
+          save: saveStale,
+          discard: discardStale,
+          isLost: () => false,
+          onSaved: onSavedStale,
+        }),
+      ).rejects.toMatchObject({ message: STALE_SAVE, settled: true });
+      expect(saveStale).not.toHaveBeenCalled();
+      expect(discardStale).not.toHaveBeenCalled();
+      expect(onSavedStale).not.toHaveBeenCalled();
+      expect(loadReports()).toEqual({});
+      expect(loadPending()).toEqual({});
+
+      // Case 2: another tab signs in while the guest save is in flight; withdrawal succeeds.
+      claimConversation("guest");
+      const discardOk = vi.fn(async (c: string) => {
+        removePending(c);
+        return true;
+      });
+      const onSavedOk = vi.fn();
+      await expect(
+        submitReport({
+          owner: "guest",
+          code: "code-race-ok",
+          save: async () => {
+            claimConversation(anna); // Tab 2 signs in mid-request
+          },
+          discard: discardOk,
+          isLost: () => false,
+          onSaved: onSavedOk,
+        }),
+      ).rejects.toSatisfy((e: unknown) => e instanceof StaleTabError && e.message === STALE_SAVE_WITHDRAWN && e.settled);
+      expect(discardOk).toHaveBeenCalledWith("code-race-ok");
+      expect(onSavedOk).not.toHaveBeenCalled();
+      expect(loadReports()).toEqual({});
+      expect(loadPending()).toEqual({});
+
+      // Case 3: another tab signs in mid-request and withdrawal fails (offline); pending code stays.
+      claimConversation("guest");
+      const discardFail = vi.fn(async () => false);
+      const onSavedFail = vi.fn();
+      await expect(
+        submitReport({
+          owner: "guest",
+          code: "code-race-pending",
+          save: async () => {
+            claimConversation(anna); // Tab 2 signs in mid-request
+          },
+          discard: discardFail,
+          isLost: () => false,
+          onSaved: onSavedFail,
+        }),
+      ).rejects.toSatisfy((e: unknown) => e instanceof StaleTabError && e.message === STALE_SAVE_PENDING && !e.settled);
+      expect(discardFail).toHaveBeenCalledWith("code-race-pending");
+      expect(onSavedFail).not.toHaveBeenCalled();
+      expect(loadReports()).toEqual({}); // never pollutes Anna's STORED_REPORTS
+      expect(Object.keys(loadPending())).toEqual(["code-race-pending"]); // kept until withdrawal succeeds
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -89,12 +89,19 @@ class Limiter:
 
     def _forget(self, now: float) -> None:
         self._swept = now
-        for key in [k for k, v in self._events.items() if not v or v[-1] <= now - self._window]:
+        cutoff = now - self._window
+        stale: list[str] = []
+        for key, events in self._events.items():
+            while events and events[0] <= cutoff:
+                events.popleft()
+            if not events:
+                stale.append(key)
+        for key in stale:
             del self._events[key]
 
     def forget(self) -> None:
-        """Drop the keys with nothing recent now, not at some later event: for a limit that
-        people are told is forgotten after its time."""
+        """Drop expired timestamps and any keys with nothing recent now, not at some later
+        event: for a limit that people are told is forgotten after its time."""
         with self._lock:
             self._forget(self._now())
 

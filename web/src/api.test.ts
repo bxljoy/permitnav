@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, GUEST, GUEST_DAILY_LIMIT, GUESTS_FULL, needsAccount, NO_GUESTS, source, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, saveFeedback, SAVE_UNSURE, signOut } from "./api";
+import { ApiError, askBody, askStream, TOO_FAST, USER_DAILY_LIMIT, CONVERSATION_CHANGED, CONVERSATION_FULL, CONVERSATION_GONE, TOO_MANY_CONVERSATIONS, DAILY_LIMIT, deleteConversation, listConversations, messageFor, openConversation, type Place, parseEvents, rate, authorization, GUEST, GUEST_DAILY_LIMIT, GUESTS_FULL, needsAccount, NO_GUESTS, source, googleOutcome, linkCode, SESSION, signInProblem, account, authConfig, finishEmailLink, saveFeedback, SAVE_UNSURE, signOut, withdrawFeedback } from "./api";
 
 const ANSWER = { kind: "answered", text: "Svar.", citations: [], credits: [], as_of: "2026-11-24", notice: "",
   understood_as: null, situation: {} };
@@ -267,18 +267,31 @@ describe("asking without an account", () => {
 
 describe("saving an answer for review", () => {
   const feedback = { question: "Q?", answer: "A.", comment: "", kind: "answered", as_of: "2026-12-18", cited: [] } as const;
-  const save = (status: number, body: string) => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status })));
-    return saveFeedback("t", { ...feedback, cited: [] }, "c".repeat(43));
+  const save = (status: number, body: string, token = "t") => {
+    const fetchMock = vi.fn(async () => new Response(body, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    return { done: saveFeedback(token, { ...feedback, cited: [] }, "c".repeat(43)), fetchMock };
   };
   afterEach(() => vi.unstubAllGlobals());
 
-  it("says in the server's words that an account has reached its limit, and that nothing new was saved", async () => {
-    await expect(save(429, '{"detail":"nothing new was saved"}')).rejects.toThrow("nothing new was saved");
+  it("says in the server's words that an account or visitor has reached its limit, and that nothing new was saved", async () => {
+    await expect(save(429, '{"detail":"nothing new was saved"}').done).rejects.toThrow("nothing new was saved");
+    const guest = save(429, '{"detail":"guest limit reached"}', GUEST);
+    await expect(guest.done).rejects.toThrow("guest limit reached");
+    const [, init] = guest.fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init.headers as Record<string, string>)["X-PermitNav-Guest"]).toBe("1");
+  });
+
+  it("sends the guest header on withdraw and maps 401 to NO_GUESTS", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(withdrawFeedback(GUEST, "c".repeat(43))).rejects.toMatchObject({ message: NO_GUESTS, signedOut: true });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init.headers as Record<string, string>)["X-PermitNav-Guest"]).toBe("1");
   });
 
   it("claims nothing about a save when the refusal is not the server's own", async () => {
-    for (const body of ["429 Too Many Requests", "{}", '{"detail":7}', "null"]) await expect(save(429, body)).rejects.toThrow(SAVE_UNSURE);
-    await expect(save(502, "502 Bad Gateway")).rejects.toThrow(SAVE_UNSURE);
+    for (const body of ["429 Too Many Requests", "{}", '{"detail":7}', "null"]) await expect(save(429, body).done).rejects.toThrow(SAVE_UNSURE);
+    await expect(save(502, "502 Bad Gateway").done).rejects.toThrow(SAVE_UNSURE);
   });
 });
