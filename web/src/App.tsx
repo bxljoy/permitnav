@@ -79,6 +79,15 @@ function enter(owner: string): void {
 /** Whose the browser's conversation is while nobody is signed in and no token is used. */
 const VISITOR = "guest";
 
+/** Whether this tab still owns the browser's stored conversation and withdrawal codes.
+ * When another tab signs into an account (or switches owners), a stale tab keeps its own
+ * state in memory only, so it cannot write guest codes into the account's storage or clear
+ * the account's codes. */
+export function ownsBrowserReports(expectedOwner: string): boolean {
+  const current = conversationOwner();
+  return current === null || current === expectedOwner;
+}
+
 /** Today's date where the server counts its days (YYYY-MM-DD). */
 export function swedishDay(now = new Date()): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm" }).format(now);
@@ -178,7 +187,17 @@ export default function App() {
       setNotice(null);
       setGate({ at: "in", token: GUEST, config });
     };
-    return <SignInScreen config={config} message={notice} onGuest={config.guest_questions ? asGuest : undefined} />;
+    const hasReports = Object.keys(loadReports()).length > 0;
+    const isGuest = conversationOwner() === VISITOR;
+    return (
+      <SignInScreen
+        config={config}
+        message={notice}
+        onGuest={config.guest_questions ? asGuest : undefined}
+        guestReports={hasReports && isGuest}
+        accountReports={hasReports && !isGuest}
+      />
+    );
   }
   if (gate.at === "finish") {
     const leave = () => {
@@ -260,7 +279,21 @@ export function NoticeLinks() {
  * sent by email, or with Google when the server offers it. The page is never given a token:
  * the server keeps the session in a cookie this page cannot read. What is said about the
  * service here is said in the words the service itself uses once the person is in. */
-export function SignInScreen({ config, message, sent = null, onGuest }: { config: AuthConfig; message: string | null; sent?: string | null; onGuest?: () => void }) {
+export function SignInScreen({
+  config,
+  message,
+  sent = null,
+  onGuest,
+  guestReports = false,
+  accountReports = false,
+}: {
+  config: AuthConfig;
+  message: string | null;
+  sent?: string | null;
+  onGuest?: () => void;
+  guestReports?: boolean;
+  accountReports?: boolean;
+}) {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(message);
   const [busy, setBusy] = useState(false);
@@ -372,10 +405,24 @@ export function SignInScreen({ config, message, sent = null, onGuest }: { config
           )}
           {onGuest && !sentTo && (
             <p className="guest-way">
-              <button type="button" className="quiet" onClick={onGuest}>
+              <button
+                type="button"
+                className="quiet"
+                title={
+                  accountReports
+                    ? "Clears this browser's notes of answers saved for review, which can then no longer be withdrawn from here."
+                    : undefined
+                }
+                onClick={onGuest}
+              >
                 Continue without an account
               </button>
               {config.guest_questions ? <span className="muted small"> {config.guest_questions} questions a day</span> : null}
+            </p>
+          )}
+          {guestReports && (
+            <p className="muted small" role="note">
+              Signing in clears your current conversation from this browser; anything you saved for review from it can then no longer be withdrawn from here.
             </p>
           )}
           <p className="muted small card-foot">
@@ -523,7 +570,7 @@ export interface GuestTerms {
  * `left`: as the server counted it with the last answer; null before the first. `refused`:
  * a question was just refused at a limit, in the server's words above this note: only the
  * way on is said here. */
-export function GuestNote({ terms, left, refused, onSignIn }: { terms: GuestTerms; left: number | null; refused?: boolean; onSignIn: () => void }) {
+export function GuestNote({ terms, left, refused, hasReports, onSignIn }: { terms: GuestTerms; left: number | null; refused?: boolean; hasReports?: boolean; onSignIn: () => void }) {
   const more = terms.account ? `Sign in for up to ${terms.account} a day` : "Sign in to ask more";
   const count = refused
     ? ""
@@ -539,7 +586,16 @@ export function GuestNote({ terms, left, refused, onSignIn }: { terms: GuestTerm
         {more}
         {terms.keeps ? ", and to keep your conversations." : "."}
       </span>
-      <button type="button" className="primary small" onClick={onSignIn}>
+      <button
+        type="button"
+        className="primary small"
+        title={
+          hasReports
+            ? "Signing in clears this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
+            : undefined
+        }
+        onClick={onSignIn}
+      >
         Sign in
       </button>
     </p>
@@ -568,6 +624,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
   const deleted = useRef(new Set<string>()); // conversations deleted from the account in this visit
   const generation = useRef(0); // bumped by Delete: a late answer to a deleted conversation is dropped
   const end = useRef<HTMLDivElement>(null);
+  const myOwner = guest ? VISITOR : ownerOf(email ?? null);
   const [reports, setReports] = useState<Reports>(() => loadReports()); // answers saved for review
   const alive = useRef(true);
   const [recorded, setRecorded] = useState(false); // this token's questions are kept with their text
@@ -586,7 +643,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
       );
     }
     const onStorage = (e: StorageEvent) => {
-      if (isReportsKey(e.key)) setReports(loadReports()); // another tab saved or withdrew
+      if (isReportsKey(e.key) && ownsBrowserReports(myOwner)) setReports(loadReports()); // another tab saved or withdrew
     };
     // Saves from an earlier visit that were never confirmed (the tab closed, the network
     // was down when Cancel was pressed): nothing shows them, so they are withdrawn.
@@ -728,19 +785,23 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
     // still there and is found again by its id. Only its deletion makes the save unreachable.
     const lost = where ? deleted.current.has(where) : generation.current !== mine;
     if (lost || !alive.current) return discard(code);
-    setReports((r) => addReport(r, answerAt, code));
+    setReports((r) => (ownsBrowserReports(myOwner) ? addReport(r, answerAt, code) : { ...r, [answerAt]: code }));
     removePending(code); // kept with the answer now
   }
 
   async function withdraw(answerAt: string, code: string) {
     await withdrawFeedback(token, code);
-    setReports((r) => removeReport(r, answerAt));
+    setReports((r) => {
+      if (ownsBrowserReports(myOwner)) return removeReport(r, answerAt);
+      const { [answerAt]: _gone, ...rest } = r;
+      return rest;
+    });
   }
 
   // Block bodies: an effect must return nothing or a cleanup function. scrollIntoView returns a
   // Promise in current browsers, which React would later call as a cleanup and crash.
   useEffect(() => {
-    if (!kept) saveTurns(turns); // an account's conversation is the server's to keep
+    if (!kept && ownsBrowserReports(myOwner)) saveTurns(turns); // an account's conversation is the server's to keep
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `kept` does not change while signed in
   }, [turns]);
   useEffect(() => {
@@ -844,7 +905,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
   /** Delete the browser's own conversation (no account, or one that keeps none). */
   function deleteConversation() {
     leave(); // stop waiting for an answer nobody will see
-    setReports(clearReports());
+    setReports(ownsBrowserReports(myOwner) ? clearReports() : {});
   }
 
   /** Delete one of the account's conversations, the one shown or another. From the account
@@ -964,7 +1025,17 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
             )}
             {guest ? (
               // Not while an answer is on its way: leaving would lose it, and it is counted.
-              <button type="button" className="primary small" disabled={!!pending} onClick={onSignIn}>
+              <button
+                type="button"
+                className="primary small"
+                disabled={!!pending}
+                title={
+                  Object.keys(reports).length > 0
+                    ? "Signing in clears this conversation from this browser. What you saved for review can then no longer be withdrawn from here."
+                    : undefined
+                }
+                onClick={onSignIn}
+              >
                 Sign in
               </button>
             ) : (
@@ -1033,7 +1104,9 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
         {pending && <Pending started={pending.started} stages={pending.stages} followOn={pending.followOn} />}
         {error && <p className="error" role="alert">{error}</p>}
         {/* At a limit of asking without an account, the note below is the way on. */}
-        {guest && (turns.length > 0 || needsAccount(error)) && !pending && <GuestNote terms={guest} left={left} refused={needsAccount(error)} onSignIn={onSignIn} />}
+        {guest && (turns.length > 0 || needsAccount(error)) && !pending && (
+          <GuestNote terms={guest} left={left} refused={needsAccount(error)} hasReports={Object.keys(reports).length > 0} onSignIn={onSignIn} />
+        )}
         <div ref={end} />
       </main>
 
@@ -1201,7 +1274,7 @@ interface AnswerProps {
   rated?: "helpful" | "not_helpful";
   kept?: boolean; // the conversation is saved to the person's account
   unsaved?: boolean; // ... and this answer could not be
-  visitor?: boolean; // asked without an account: saving an answer for review takes one
+  visitor?: boolean; // asked without an account: signing in clears this conversation and its withdrawal codes
   onRate: (helpful: boolean) => Promise<void>;
   onReport: (feedback: FeedbackCase, code: string) => Promise<void>;
   onWithdraw: (code: string) => Promise<void>;
@@ -1337,7 +1410,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         <button type="button" className="quiet small" onClick={copy}>
           {copied ? "Copied" : "Copy answer"}
         </button>
-        {response.kind !== "failed" && !reported && !reporting && !visitor && (
+        {response.kind !== "failed" && !reported && !reporting && (
           <button type="button" className="quiet small" onClick={() => setReporting(true)}>
             Report a problem
           </button>
@@ -1383,7 +1456,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
           kept={kept}
         />
       )}
-      {reported && <FeedbackSaved onWithdraw={() => onWithdraw(reported)} onSignedOut={onSignedOut} />}
+      {reported && <FeedbackSaved visitor={visitor} onWithdraw={() => onWithdraw(reported)} onSignedOut={onSignedOut} />}
     </article>
   );
 }
@@ -1507,7 +1580,7 @@ function todayIso(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-function FeedbackSaved({ onWithdraw, onSignedOut }: { onWithdraw: () => Promise<void>; onSignedOut: (message: string) => void }) {
+function FeedbackSaved({ visitor, onWithdraw, onSignedOut }: { visitor?: boolean; onWithdraw: () => Promise<void>; onSignedOut: (message: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1529,7 +1602,7 @@ function FeedbackSaved({ onWithdraw, onSignedOut }: { onWithdraw: () => Promise<
       <button type="button" className="quiet small" onClick={withdraw} disabled={busy}>
         {busy ? "Withdrawing…" : "Withdraw it"}
       </button>
-      <span className="muted"> You can withdraw it from here until you delete this conversation or sign out.</span>
+      <span className="muted"> You can withdraw it from here until you delete this conversation or {visitor ? "sign in" : "sign out"}.</span>
       {error && <span className="error"> {error}</span>}
     </p>
   );

@@ -10,7 +10,8 @@ API_TOKEN the app refuses to start, unless PERMITNAV_ALLOW_NO_AUTH=1 (local only
 Where GUEST_DAILY_QUESTIONS is set (beside accounts only), a question may also be asked
 without an account: a few a day per internet address, and so many a day for all such
 questions together (permitnav.quota.Guests). Somebody asking that way can ask, open the
-sources an answer cites and click "Helpful?"; nothing else, and nothing of theirs is kept.
+sources an answer cites, click "Helpful?", and save or withdraw an answer for review;
+nothing else, and nothing of theirs is kept unless they save an answer for review.
 
 MAINTAINER_TOKEN, when set, is a second token that is accepted everywhere API_TOKEN is. A
 question sent with it is the maintainer's own: its trace records the texts and is labelled
@@ -149,6 +150,31 @@ FEEDBACK_TOO_OFTEN = (
 FEEDBACK_STOPPED = (
     "You have saved too often for review today, so this was not looked at. If an earlier save"
     " of it was not confirmed, it may be stored: cancel, and it will be removed."
+)
+# Answers saved for review, and withdrawn, without an account: per internet address (IPv4 or
+# IPv6 /64), and for all visitors without an account together, in so many seconds.
+GUEST_FEEDBACK_SAVES = (5, 86400.0)
+GUEST_FEEDBACK_SAVES_ALL = (50, 86400.0)
+# Past those, saves that may only replace what is stored under the same code: a visitor whose
+# last save was not confirmed is told to save again, and must get an answer that is true.
+GUEST_FEEDBACK_RETRIES = (10, 86400.0)
+GUEST_FEEDBACK_RETRIES_ALL = (100, 86400.0)
+GUEST_FEEDBACK_WITHDRAWALS = (30, 3600.0)
+GUEST_FEEDBACK_WITHDRAWALS_ALL = (300, 3600.0)
+GUEST_FEEDBACK_TOO_OFTEN = (
+    "You have saved as much for review as one can in a day without an account,"
+    " so nothing new was saved. Try again tomorrow, or sign in for a higher limit on"
+    " future answers."
+)
+GUEST_FEEDBACK_FULL = (
+    "PermitNav has taken as many saves for review without an account as it can today,"
+    " so nothing new was saved. Try again tomorrow, or sign in to save answers from"
+    " your account's conversations."
+)
+GUEST_FEEDBACK_STOPPED_ALL = (
+    "PermitNav has received too many saves for review without an account today, so this was"
+    " not looked at. If an earlier save of it was not confirmed, it may be stored: cancel,"
+    " and it will be removed."
 )
 TOO_MANY_CONVERSATIONS = (
     "Your account holds as many conversations as it can keep. Delete one to start another."
@@ -603,8 +629,36 @@ def create_app(
         assert auth is not None  # there is no signed-in person without accounts
         return quotas.subject_key(auth.secret, user.email)
 
+    def visitor_key(address: str) -> str:
+        """Whom a guest feedback limit counts: the address (IPv6 /64) under a secret, as
+        for the limit on questions without an account."""
+        assert auth is not None  # there is no visitor without accounts
+        return quotas.guest_key(auth.secret, address)
+
     guest_sources, guest_ratings = Limiter(*GUEST_SOURCES), Limiter(*GUEST_RATINGS)
     guest_ratings_all = Limiter(*GUEST_RATINGS_ALL)
+    guest_saves = Limiter(*GUEST_FEEDBACK_SAVES)
+    guest_saves_all = Limiter(*GUEST_FEEDBACK_SAVES_ALL)
+    guest_resaves = Limiter(*GUEST_FEEDBACK_RETRIES)
+    guest_resaves_all = Limiter(*GUEST_FEEDBACK_RETRIES_ALL)
+    guest_withdrawals = Limiter(*GUEST_FEEDBACK_WITHDRAWALS)
+    guest_withdrawals_all = Limiter(*GUEST_FEEDBACK_WITHDRAWALS_ALL)
+    guest_feedback_lock = threading.Lock()
+
+    def take_guest(per_ip: Limiter, total: Limiter, who: str) -> str:
+        """Reserve one event against both a per-address limiter and a shared guest limiter
+        atomically, so concurrent requests from one address cannot bypass its own cap or
+        drain the shared cap. Returns 'ok', 'ip', or 'all'."""
+        with guest_feedback_lock:
+            if per_ip.full(who):
+                return "ip"
+            if total.full("all"):
+                return "all"
+            # Both have room under the lock; record both without letting a full key table
+            # (MOST_KEYS) on per_ip shut out an unseen address while total bounds all guests.
+            per_ip.allow(who)
+            total.allow("all")
+            return "ok"
 
     def within(limiter: Limiter, address: str) -> bool:
         """Count one event for a visitor's address if it is within the limit. A limiter
@@ -700,7 +754,17 @@ def create_app(
         not finish are completed, deletions are written to the list outside the database,
         and counts older than they are kept go."""
         assert auth is not None and account is not None
-        for limiter in (saves, resaves, withdrawals):  # the notice says how long they last
+        for limiter in (
+            saves,
+            resaves,
+            withdrawals,
+            guest_saves,
+            guest_saves_all,
+            guest_resaves,
+            guest_resaves_all,
+            guest_withdrawals,
+            guest_withdrawals_all,
+        ):  # the notice says how long they last
             limiter.forget()
         if not state.get("replayed", False):
             # A database whose list of deletions has not been applied may be a restored
@@ -934,7 +998,8 @@ def create_app(
     ) -> bool:
         """As `authorised`, and where questions may be asked without an account, lets
         through a request that says it is one: for what such a person may do (ask, open a
-        source, click under an answer), not for anything of an account's.
+        source, click under an answer, save or withdraw an answer for review), not for
+        anything of an account's.
 
         The page says which it is, and the server does not guess it from a cookie: a page
         that believes it is signed in must be told when it is not (401), not be answered
@@ -1154,15 +1219,31 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such source")
         return SourceOut(**found)
 
-    @app.post("/feedback", dependencies=[Depends(authorised)])
+    @app.post("/feedback", dependencies=[Depends(asker)])
     def save_feedback(case: FeedbackIn, http: Request) -> dict[str, bool]:
         """Store a question and answer the person chose to save. Never traced, and no log
         line: one with the moment of the request could be matched to the row. The limit
-        counts requests per person, in memory, and knows nothing of what was saved."""
+        counts requests per person (or internet address without an account, and all such
+        visitors together), in memory, and knows nothing of what was saved."""
         user = _user(http)
-        new = user is None or saves.allow(subject(user))
-        if user is not None and not new and not resaves.allow(subject(user)):
-            raise HTTPException(status_code=429, detail=FEEDBACK_STOPPED)
+        address = _guest(http)
+        too_often = FEEDBACK_TOO_OFTEN
+        if address is not None:
+            who = visitor_key(address)
+            taken = take_guest(guest_saves, guest_saves_all, who)
+            if taken == "ok":
+                new = True
+            else:
+                new = False
+                too_often = GUEST_FEEDBACK_TOO_OFTEN if taken == "ip" else GUEST_FEEDBACK_FULL
+                retried = take_guest(guest_resaves, guest_resaves_all, who)
+                if retried != "ok":
+                    detail = FEEDBACK_STOPPED if retried == "ip" else GUEST_FEEDBACK_STOPPED_ALL
+                    raise HTTPException(status_code=429, detail=detail)
+        else:
+            new = user is None or saves.allow(subject(user))
+            if user is not None and not new and not resaves.allow(subject(user)):
+                raise HTTPException(status_code=429, detail=FEEDBACK_STOPPED)
         try:
             saved = state["service"].save_feedback(case, new=new)
         except FeedbackRefused as refused:
@@ -1173,15 +1254,19 @@ def create_app(
             log.error("feedback not saved: %s", type(error).__name__)
             raise HTTPException(status_code=500, detail="not saved") from None
         if not saved:
-            raise HTTPException(status_code=429, detail=FEEDBACK_TOO_OFTEN)
+            raise HTTPException(status_code=429, detail=too_often)
         return {"saved": True}
 
-    @app.post("/feedback/withdraw", dependencies=[Depends(authorised)])
+    @app.post("/feedback/withdraw", dependencies=[Depends(asker)])
     def withdraw_feedback(request: WithdrawIn, http: Request) -> dict[str, bool]:
         """Delete the submission saved under this code. A body, not a URL, so the code
         never reaches an access log."""
         user = _user(http)
-        if user is not None and not withdrawals.allow(subject(user)):
+        address = _guest(http)
+        if address is not None:
+            if take_guest(guest_withdrawals, guest_withdrawals_all, visitor_key(address)) != "ok":
+                raise HTTPException(status_code=429, detail="too many withdrawals")
+        elif user is not None and not withdrawals.allow(subject(user)):
             raise HTTPException(status_code=429, detail="too many withdrawals")
         try:
             withdrawn = state["service"].withdraw_feedback(request.withdraw_code)

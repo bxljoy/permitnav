@@ -538,6 +538,13 @@ def test_only_our_own_pages_ask_without_an_account(corpus: str) -> None:
             )
             click = {"helpful": True, "trace_id": "0" * 32}
             assert elsewhere.post("/rating", json=click, headers=of(HOME)).status_code == 403
+            assert elsewhere.post("/feedback", json={}, headers=of(HOME)).status_code == 403
+            assert (
+                elsewhere.post(
+                    "/feedback/withdraw", json={"withdraw_code": "x" * 32}, headers=of(HOME)
+                ).status_code
+                == 403
+            )
     assert site.service.asked == [] and count(corpus, "usage_day") == 0
 
 
@@ -564,6 +571,13 @@ def test_where_guests_are_not_offered_the_word_opens_nothing(corpus: str) -> Non
             visitor.post("/ask", json={"question": QUESTION}, headers=of(HOME)).status_code == 401
         )
         assert visitor.post("/source", json={"version_id": 7}, headers=of(HOME)).status_code == 401
+        assert visitor.post("/feedback", json={}, headers=of(HOME)).status_code == 401
+        assert (
+            visitor.post(
+                "/feedback/withdraw", json={"withdraw_code": "x" * 32}, headers=of(HOME)
+            ).status_code
+            == 401
+        )
         # Not for a signed-in browser either: the word is never quietly taken for a session.
         assert anna.post("/ask", json={"question": QUESTION}, headers=of(HOME)).status_code == 401
         assert anna.post("/ask", json={"question": QUESTION}).status_code == 200
@@ -584,9 +598,6 @@ def test_nothing_of_an_account_is_within_reach_without_one(corpus: str) -> None:
             visitor.post("/account/delete", json={"confirm": ANNA}, headers=of(HOME)),
             visitor.get("/auth-check", headers=of(HOME)),
             visitor.get("/me", headers=of(HOME)),
-            # Saving an answer for review stores text: that takes an account.
-            visitor.post("/feedback", json={}, headers=of(HOME)),
-            visitor.post("/feedback/withdraw", json={"withdraw_code": "x" * 32}, headers=of(HOME)),
         ]
         assert [r.status_code for r in refused] == [401] * len(refused)
         # A question that names a stored conversation is asked as any other: nothing of
@@ -769,3 +780,218 @@ def test_clicks_without_an_account_are_on_a_traced_answer_and_bounded_for_all(
         answer = anna.post("/ask", json={"question": QUESTION}).json()
         mine = {"helpful": True, "trace_id": answer["trace_id"], "message_id": answer["message_id"]}
         assert anna.post("/rating", json=mine).json() == {"saved": True}
+
+
+GUEST_FEEDBACK = {
+    "consent": True,
+    "question": "Lönekrav?",
+    "answer": "Svar [S1].",
+    "kind": "answered",
+    "as_of": "2026-12-24",
+}
+
+
+def test_a_visitor_saves_and_withdraws_feedback_within_per_address_limits(
+    corpus: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from permitnav import api
+
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_SAVES", (2, 86400.0))
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_RETRIES", (2, 86400.0))
+    site = opened(corpus)
+
+    def save(who, address: str, code: str, **changed: str) -> tuple[int, object]:
+        body = {**GUEST_FEEDBACK, "withdraw_code": code * 43, **changed}
+        r = who.post("/feedback", json=body, headers=of(address))
+        return r.status_code, r.json()
+
+    with site.browser() as visitor, site.browser(ANNA) as anna:
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            assert save(visitor, HOME, "a") == (200, {"saved": True})
+            # What is refused for its text is counted too: looking at it is work.
+            assert save(visitor, HOME, "b", comment="mejla a@b.se")[0] == 422
+            # Past the per-address cap: nothing new is stored, in guest words.
+            assert save(visitor, HOME, "c") == (429, {"detail": api.GUEST_FEEDBACK_TOO_OFTEN})
+            # An unconfirmed save retried with the same code still replaces and succeeds.
+            assert save(visitor, HOME, "a", comment="igen") == (200, {"saved": True})
+            assert site.service.feedback["a" * 43].comment == "igen"
+            # Past retries as well: stopped before looking at the text.
+            assert save(visitor, HOME, "a", comment="mejla a@b.se") == (
+                429,
+                {"detail": api.FEEDBACK_STOPPED},
+            )
+            # Another address (and another IPv6 /64) has its own cap; same /64 shares one.
+            assert save(visitor, OFFICE, "d") == (200, {"saved": True})
+            assert save(visitor, "2001:db8:1:2::1", "e") == (200, {"saved": True})
+            assert save(visitor, "2001:db8:1:2:9:9:9:9", "f") == (200, {"saved": True})
+            assert save(visitor, "2001:db8:1:2::3", "g") == (
+                429,
+                {"detail": api.GUEST_FEEDBACK_TOO_OFTEN},
+            )
+            # Withdrawing works for guests and removes the row.
+            gone = visitor.post(
+                "/feedback/withdraw", json={"withdraw_code": "a" * 43}, headers=of(HOME)
+            )
+            assert gone.status_code == 200 and gone.json() == {"withdrawn": True}
+            assert "a" * 43 not in site.service.feedback
+        ours = [r.getMessage() for r in caplog.records if r.name.startswith("permitnav")]
+        assert not any("feedback" in said.lower() or HOME in said for said in ours)
+        # Signed-in accounts keep their own limits.
+        assert (
+            anna.post("/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "z" * 43}).status_code
+            == 200
+        )
+
+
+def test_guest_feedback_is_bounded_for_all_visitors_without_affecting_accounts(
+    corpus: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from permitnav import api
+
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_SAVES", (5, 86400.0))
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_SAVES_ALL", (2, 86400.0))
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_RETRIES_ALL", (2, 86400.0))
+    site = opened(corpus)
+
+    with site.browser() as visitor, site.browser(ANNA) as anna:
+        for address, code in ((HOME, "a"), (OFFICE, "b")):
+            r = visitor.post(
+                "/feedback",
+                json={**GUEST_FEEDBACK, "withdraw_code": code * 43},
+                headers=of(address),
+            )
+            assert r.status_code == 200
+        # A third address meets the shared guest save cap without consuming its own save limit.
+        full = visitor.post(
+            "/feedback",
+            json={**GUEST_FEEDBACK, "withdraw_code": "c" * 43},
+            headers=of("192.0.2.1"),
+        )
+        assert (full.status_code, full.json()) == (429, {"detail": api.GUEST_FEEDBACK_FULL})
+        # An unconfirmed save retried with an existing code still replaces when global cap is full.
+        retry = visitor.post(
+            "/feedback",
+            json={**GUEST_FEEDBACK, "withdraw_code": "a" * 43, "comment": "updated"},
+            headers=of(HOME),
+        )
+        assert retry.status_code == 200 and site.service.feedback["a" * 43].comment == "updated"
+        # Past global retries too: stopped before inspecting text, in global (not per-IP) words.
+        stopped = visitor.post(
+            "/feedback",
+            json={**GUEST_FEEDBACK, "withdraw_code": "b" * 43, "comment": "mejla a@b.se"},
+            headers=of(OFFICE),
+        )
+        assert (stopped.status_code, stopped.json()) == (
+            429,
+            {"detail": api.GUEST_FEEDBACK_STOPPED_ALL},
+        )
+        # Signed-in accounts are unaffected by the shared guest cap.
+        assert (
+            anna.post("/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "z" * 43}).status_code
+            == 200
+        )
+
+
+def test_concurrent_guest_feedback_saves_do_not_bypass_per_address_cap(
+    corpus: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from permitnav import api
+
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_SAVES", (3, 86400.0))
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_SAVES_ALL", (20, 86400.0))
+    site = opened(corpus)
+    workers = 15
+    start = threading.Barrier(workers)
+    statuses: list[int] = []
+    lock = threading.Lock()
+
+    def send(index: int) -> None:
+        with site.browser() as client:
+            start.wait()
+            r = client.post(
+                "/feedback",
+                json={**GUEST_FEEDBACK, "withdraw_code": f"{index:02d}" + "c" * 41},
+                headers=of(HOME),
+            )
+            with lock:
+                statuses.append(r.status_code)
+
+    threads = [threading.Thread(target=send, args=(i,)) for i in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert statuses.count(200) == 3 and statuses.count(429) == workers - 3
+    assert len(site.service.feedback) == 3
+    # Another address can still save: HOME's concurrent burst did not drain the global cap.
+    with site.browser() as visitor:
+        assert (
+            visitor.post(
+                "/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "z" * 43}, headers=of(OFFICE)
+            ).status_code
+            == 200
+        )
+
+
+def test_guest_feedback_withdrawals_are_bounded_per_address_and_for_all(
+    corpus: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from permitnav import api
+
+    assert api.GUEST_FEEDBACK_WITHDRAWALS[0] >= 2 * api.GUEST_FEEDBACK_SAVES[0]
+    assert api.GUEST_FEEDBACK_WITHDRAWALS_ALL[0] >= 2 * api.GUEST_FEEDBACK_SAVES_ALL[0]
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_WITHDRAWALS", (2, 3600.0))
+    monkeypatch.setattr(api, "GUEST_FEEDBACK_WITHDRAWALS_ALL", (3, 3600.0))
+    site = opened(corpus)
+
+    with site.browser() as visitor, site.browser(ANNA) as anna:
+
+        def withdraw(addr: str) -> int:
+            return visitor.post(
+                "/feedback/withdraw", json={"withdraw_code": "x" * 43}, headers=of(addr)
+            ).status_code
+
+        assert [withdraw(HOME) for _ in range(3)] == [404, 404, 429]
+        # Per-address refusal did not consume the global withdrawal cap.
+        assert withdraw(OFFICE) == 404
+        assert withdraw("192.0.2.1") == 429  # now global cap (3) is reached
+        # Saving is counted separately, and signed-in accounts keep their own cap.
+        assert (
+            visitor.post(
+                "/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "a" * 43}, headers=of(HOME)
+            ).status_code
+            == 200
+        )
+        assert anna.post("/feedback/withdraw", json={"withdraw_code": "x" * 43}).status_code == 404
+
+
+def test_guest_feedback_counts_are_forgotten_when_their_time_is_up(
+    corpus: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By housekeeping, whether or not anyone saves again: the privacy notice says so."""
+    from permitnav import api
+
+    made: list[Limiter] = []
+    clock = [0.0]
+
+    def limiter(limit: int, window_s: float) -> Limiter:
+        made.append(Limiter(limit, window_s, now=lambda: clock[0]))
+        return made[-1]
+
+    monkeypatch.setattr(api, "Limiter", limiter)
+    site = opened(corpus)
+    with site.browser() as visitor:
+        visitor.post(
+            "/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "a" * 43}, headers=of(HOME)
+        )
+        visitor.post("/feedback/withdraw", json={"withdraw_code": "a" * 43}, headers=of(HOME))
+        held = [one for one in made if one._events]
+        assert len(held) == 4  # per-IP & global for both saves and withdrawals
+        site.app.state.housekeeping()
+        assert all(one._events for one in held)
+        clock[0] = 86400.0
+        site.app.state.housekeeping()
+        assert not any(one._events for one in held)

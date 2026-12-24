@@ -270,13 +270,17 @@ describe("the privacy notice", () => {
   it("speaks of asking without an account only where the server offers it, and says what is counted", () => {
     const offered = text(page({ ...(by({ name: "Example AB" }, true, false) as object), guests: true } as Told));
     expect(offered).toContain("What we keep when you ask without an account");
-    expect(offered).toContain("If you ask without an account, our server keeps nothing you type. It counts how many questions come from your internet address that day.");
+    expect(offered).toContain("If you ask without an account, our server keeps nothing you type, unless you save an answer for review. It counts how many questions come from your internet address that day.");
+    expect(offered).toContain("Nothing you type is stored on our server, unless you save an answer for review");
     expect(offered).toContain("with a secret that only our server holds; the address itself is not stored with it");
     expect(offered).toContain("for an IPv6 address, from the network it belongs to");
     expect(offered).toContain("It is removed shortly after the day ends, Swedish time.");
     expect(offered).toContain("An internet address can be shared");
     expect(offered).toContain("it is not moved to an account if you sign in later");
-    expect(offered).toContain("Saving an answer for review needs an account.");
+    expect(offered).toContain("your browser keeps the code to withdraw it until you delete the conversation or sign in");
+    expect(offered).not.toContain("Saving an answer for review needs an account.");
+    expect(offered).toContain("How often answers are saved for review or withdrawn from your internet address: the times of those requests");
+    expect(offered).toContain("The times at which answers were saved for review or withdrawn from an internet address without an account: about 24 hours");
     // Not claimed to be gone at once everywhere: the night's backup holds the day's count.
     expect(offered).toContain("The same goes for the day's counts of questions, including the one kept for an internet address");
     expect(offered).toContain("Without an account, a smaller number can be asked from one internet address each day.");
@@ -286,7 +290,14 @@ describe("the privacy notice", () => {
     const closed = text(page(by({ name: "Example AB" }, true, false)));
     // Not tied to the offer: an address's counts of earlier days are still kept.
     expect(closed).toContain("how many times an account or an internet address reached its daily limit");
-    for (const unsaid of ["ask without an account", "asked from an internet address", "the one kept for an internet address", "a smaller number can be asked"]) {
+    for (const unsaid of [
+      "ask without an account",
+      "asked from an internet address",
+      "withdrawn from your internet address",
+      "withdrawn from an internet address without an account",
+      "the one kept for an internet address",
+      "a smaller number can be asked",
+    ]) {
       expect(closed).not.toContain(unsaid);
     }
     // Not known yet: described as offered, the case that tells a person more.
