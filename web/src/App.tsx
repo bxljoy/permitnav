@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { account, ApiError, GUEST, GUEST_DAILY_LIMIT, needsAccount, CONVERSATION_CHANGED, CONVERSATION_GONE, askStream, authConfig, deleteConversation as deleteKept, finishEmailLink, listConversations, openConversation, type ConversationSummary, type Place, googleOutcome, LINK_REFUSED, linkCode, SAVE_UNSURE, SESSION, TOKEN_REFUSED, TOKEN_REFUSED_SIGN_IN, checkToken, rate, saveFeedback, signOut, source, startEmailLink, withdrawFeedback, type AskResponse, type AuthConfig, type FeedbackCase, type Citation, type Source, type Stage } from "./api";
 import { asPlainText, blocks, datesLine, hasLead, KIND_LABEL, KIND_NOTE, LEAD_LABEL, LEAD_NOTE, locateQuote, previewQuote, readableDate, RULING_NOTE, sourceCaption, sourceLanguage, sourceType, type Inline } from "./answer";
-import { answerKey, arrived, grouped, loadSide, saveSide, storedCount, claimConversation, conversationId, conversationOwner, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
+import { answerKey, arrived, grouped, isOwnerKey, loadSide, saveSide, storedCount, claimConversation, conversationId, conversationOwner, historyFor, loadToken, loadTurns, ownerOf, saveToken, saveTurns, turnsFrom, withAnswered, type AssistantTurn, type Turn, type UserTurn } from "./conversation";
 import {
   abandoned,
   addPending,
@@ -86,6 +86,53 @@ const VISITOR = "guest";
 export function ownsBrowserReports(expectedOwner: string): boolean {
   const current = conversationOwner();
   return current === null || current === expectedOwner;
+}
+
+export const STALE_SAVE =
+  "You signed in or switched accounts in another tab, so this answer cannot be saved from here. Reload the page to continue.";
+export const STALE_SAVE_WITHDRAWN =
+  "You signed in or switched accounts in another tab while this was being saved, so the save was withdrawn. Reload the page to continue.";
+export const STALE_SAVE_PENDING =
+  "You signed in or switched accounts in another tab while this was being saved, and it could not be withdrawn just now. It will be withdrawn automatically as soon as PermitNav can be reached.";
+
+/** Thrown when another tab took over browser storage before or during a feedback save.
+ * `settled`: true when nothing remains stored on the server (never sent, or already withdrawn). */
+export class StaleTabError extends Error {
+  constructor(
+    message: string,
+    readonly settled: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/** Save an answer for review while ensuring browser ownership is respected.
+ * - Rejects before sending if another tab already took over storage.
+ * - If another tab takes over while the save is in flight, withdraws the save and keeps its
+ *   code in `STORED_PENDING` until withdrawal succeeds, without touching `STORED_REPORTS`. */
+export async function submitReport(args: {
+  owner: string;
+  code: string;
+  save: () => Promise<void>;
+  discard: (code: string) => Promise<boolean>;
+  isLost: () => boolean;
+  onSaved: () => void;
+}): Promise<void> {
+  if (!ownsBrowserReports(args.owner)) {
+    throw new StaleTabError(STALE_SAVE, true);
+  }
+  addPending(args.code); // before it leaves: the code must outlive a reload or a lost reply
+  await args.save();
+  if (args.isLost()) {
+    await args.discard(args.code);
+    return;
+  }
+  if (!ownsBrowserReports(args.owner)) {
+    const withdrawn = await args.discard(args.code);
+    throw new StaleTabError(withdrawn ? STALE_SAVE_WITHDRAWN : STALE_SAVE_PENDING, withdrawn);
+  }
+  args.onSaved();
+  removePending(args.code); // kept with the answer now
 }
 
 /** Today's date where the server counts its days (YYYY-MM-DD). */
@@ -625,6 +672,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
   const generation = useRef(0); // bumped by Delete: a late answer to a deleted conversation is dropped
   const end = useRef<HTMLDivElement>(null);
   const myOwner = guest ? VISITOR : ownerOf(email ?? null);
+  const [stale, setStale] = useState(() => !ownsBrowserReports(myOwner));
   const [reports, setReports] = useState<Reports>(() => loadReports()); // answers saved for review
   const alive = useRef(true);
   const [recorded, setRecorded] = useState(false); // this token's questions are kept with their text
@@ -643,6 +691,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
       );
     }
     const onStorage = (e: StorageEvent) => {
+      if (isOwnerKey(e.key)) setStale(!ownsBrowserReports(myOwner));
       if (isReportsKey(e.key) && ownsBrowserReports(myOwner)) setReports(loadReports()); // another tab saved or withdrew
     };
     // Saves from an earlier visit that were never confirmed (the tab closed, the network
@@ -765,28 +814,36 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
 
   /** Withdraw a save that was sent and will not be kept. Its code stays in the browser
    * until the server confirms (also when it never stored it), so a failure is retried. */
-  async function discard(code: string) {
+  async function discard(code: string): Promise<boolean> {
     try {
       await withdrawFeedback(token, code);
       removePending(code);
+      return true;
     } catch {
       // unreachable or signed out: tried again on the next visit or when back online
+      return false;
     }
   }
 
   /** Save an answer for review. If the conversation is gone by the time the server has
-   * replied (deleted, or signed out), nobody could withdraw the row any more: remove it. */
+   * replied (deleted, or signed out), or another tab took over storage, withdraw it so no
+   * unwithdrawable row is left behind. */
   async function report(answerAt: string, feedback: FeedbackCase, code: string) {
     const mine = generation.current;
     const where = kept ? current : null;
-    addPending(code); // before it leaves: the code must outlive a reload or a lost reply
-    await saveFeedback(token, feedback, code);
-    // In an account, looking at another conversation meanwhile loses nothing: the answer is
-    // still there and is found again by its id. Only its deletion makes the save unreachable.
-    const lost = where ? deleted.current.has(where) : generation.current !== mine;
-    if (lost || !alive.current) return discard(code);
-    setReports((r) => (ownsBrowserReports(myOwner) ? addReport(r, answerAt, code) : { ...r, [answerAt]: code }));
-    removePending(code); // kept with the answer now
+    try {
+      await submitReport({
+        owner: myOwner,
+        code,
+        save: () => saveFeedback(token, feedback, code),
+        discard,
+        isLost: () => (where ? deleted.current.has(where) : generation.current !== mine) || !alive.current,
+        onSaved: () => setReports((r) => addReport(r, answerAt, code)),
+      });
+    } catch (err) {
+      if (err instanceof StaleTabError && alive.current) setStale(true);
+      throw err;
+    }
   }
 
   async function withdraw(answerAt: string, code: string) {
@@ -1093,6 +1150,7 @@ function Chat({ token, kept, email, guest, onSignIn, onSignedOut }: { token: str
               kept={kept}
               unsaved={turn.unsaved}
               visitor={!!guest}
+              stale={stale}
               onRate={(helpful) => rateAnswer(turn.at, turn.response, helpful)}
               onReport={(feedback, code) => report(answerKey(turn, kept), feedback, code)}
               onWithdraw={(code) => withdraw(answerKey(turn, kept), code)}
@@ -1275,16 +1333,17 @@ interface AnswerProps {
   kept?: boolean; // the conversation is saved to the person's account
   unsaved?: boolean; // ... and this answer could not be
   visitor?: boolean; // asked without an account: signing in clears this conversation and its withdrawal codes
+  stale?: boolean; // another tab took over browser storage (signed in or switched accounts)
   onRate: (helpful: boolean) => Promise<void>;
   onReport: (feedback: FeedbackCase, code: string) => Promise<void>;
   onWithdraw: (code: string) => Promise<void>;
-  onDiscard: (code: string) => Promise<void>;
+  onDiscard: (code: string) => Promise<unknown>;
   onSignedOut: (message: string) => void;
   onOpen: (c: Citation) => void;
   active?: Citation;
 }
 
-export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
+export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, stale, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
@@ -1411,7 +1470,13 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
           {copied ? "Copied" : "Copy answer"}
         </button>
         {response.kind !== "failed" && !reported && !reporting && (
-          <button type="button" className="quiet small" onClick={() => setReporting(true)}>
+          <button
+            type="button"
+            className="quiet small"
+            disabled={stale}
+            title={stale ? STALE_SAVE : undefined}
+            onClick={() => setReporting(true)}
+          >
             Report a problem
           </button>
         )}
@@ -1454,6 +1519,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
           onDone={() => setReporting(false)}
           onSignedOut={onSignedOut}
           kept={kept}
+          stale={stale}
         />
       )}
       {reported && <FeedbackSaved visitor={visitor} onWithdraw={() => onWithdraw(reported)} onSignedOut={onSignedOut} />}
@@ -1465,14 +1531,15 @@ interface FeedbackFormProps {
   question: string;
   response: AskResponse;
   onSave: (feedback: FeedbackCase, code: string) => Promise<void>;
-  onDiscard: (code: string) => Promise<void>; // withdraw a save that was sent and not kept
+  onDiscard: (code: string) => Promise<unknown>; // withdraw a save that was sent and not kept
   onDone: () => void; // saved or cancelled: close the form
   onSignedOut: (message: string) => void;
   kept?: boolean; // the conversation itself is saved to the person's account
+  stale?: boolean; // another tab took over browser storage (signed in or switched accounts)
 }
 
 /** Shows everything that would be saved; nothing is sent before "Save for review". */
-export function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept }: FeedbackFormProps) {
+export function FeedbackForm({ question, response, onSave, onDiscard, onDone, onSignedOut, kept, stale }: FeedbackFormProps) {
   const [asked, setAsked] = useState(() => clip(question, MAX_QUESTION_CHARS));
   const [answer, setAnswer] = useState(() => answerForReview(response));
   const [comment, setComment] = useState("");
@@ -1486,7 +1553,7 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
   const lastSave = useRef<Promise<unknown>>(Promise.resolve());
   const found = identifiersIn(asked, answer, comment);
   const dated = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
-  const ready = asked.trim().length > 0 && answer.trim().length > 0 && dated && found.length === 0 && !saving;
+  const ready = !stale && asked.trim().length > 0 && answer.trim().length > 0 && dated && found.length === 0 && !saving;
   const kind = response.kind === "failed" ? "answered" : response.kind;
 
   // Leaving the form (Cancel, or the conversation deleted) with a save that may have been
@@ -1514,6 +1581,12 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
       onDone();
     } catch (err) {
       if (err instanceof ApiError && err.signedOut) return onSignedOut(err.message);
+      if (err instanceof StaleTabError) {
+        if (err.settled) sent.current = false; // never sent, or already withdrawn
+        setError(err.message);
+        setSaving(false);
+        return;
+      }
       setError(err instanceof ApiError ? err.message : SAVE_UNSURE);
       setSaving(false);
     }
@@ -1560,6 +1633,11 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
       {found.length > 0 && (
         <p className="error" role="alert">
           The text contains {found.join(" and ")}. Remove it before saving.
+        </p>
+      )}
+      {stale && !error && (
+        <p className="error" role="alert">
+          {STALE_SAVE}
         </p>
       )}
       {error && <p className="error" role="alert">{error}</p>}

@@ -346,6 +346,22 @@ def test_a_flood_of_made_up_keys_does_not_grow_the_memory() -> None:
     assert limiter.allow("one more") and len(limiter._events) == 1
 
 
+def test_the_limiter_prunes_expired_timestamps_individually_on_forget() -> None:
+    clock = [0.0]
+    limiter = Limiter(5, 86400.0, now=lambda: clock[0])
+    assert limiter.allow("a")
+    clock[0] = 23 * 3600.0
+    assert limiter.allow("a")
+    # At 24h + 1s, the t=0 timestamp has expired while the t=23h timestamp is still live.
+    clock[0] = 24 * 3600.0 + 1.0
+    limiter.forget()
+    assert [list(v) for v in limiter._events.values()] == [[23 * 3600.0]]
+    # At 47h + 1s, the t=23h timestamp has expired too and the bucket is removed.
+    clock[0] = 47 * 3600.0 + 1.0
+    limiter.forget()
+    assert limiter._events == {}
+
+
 # --- accounts and sessions (database) -----------------------------------------------------------
 
 pytest_db = pytest.mark.db

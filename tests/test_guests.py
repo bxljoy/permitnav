@@ -995,3 +995,45 @@ def test_guest_feedback_counts_are_forgotten_when_their_time_is_up(
         clock[0] = 86400.0
         site.app.state.housekeeping()
         assert not any(one._events for one in held)
+
+
+def test_guest_feedback_staggered_timestamps_are_pruned_individually(
+    corpus: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requests at t=0 and t=23h must not keep the t=0 timestamp past 24h in housekeeping."""
+    from permitnav import api
+
+    made: list[Limiter] = []
+    clock = [0.0]
+
+    def limiter(limit: int, window_s: float) -> Limiter:
+        made.append(Limiter(limit, window_s, now=lambda: clock[0]))
+        return made[-1]
+
+    monkeypatch.setattr(api, "Limiter", limiter)
+    site = opened(corpus)
+    with site.browser() as visitor:
+        assert (
+            visitor.post(
+                "/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "a" * 43}, headers=of(HOME)
+            ).status_code
+            == 200
+        )
+        clock[0] = 23 * 3600.0
+        assert (
+            visitor.post(
+                "/feedback", json={**GUEST_FEEDBACK, "withdraw_code": "b" * 43}, headers=of(HOME)
+            ).status_code
+            == 200
+        )
+        held = [one for one in made if one._events]
+        assert len(held) == 2  # per-IP and global guest_saves
+        assert all([list(v) for v in one._events.values()] == [[0.0, 23 * 3600.0]] for one in held)
+        # Just past 24h: the t=0 timestamp is pruned even though the t=23h one is still live.
+        clock[0] = 24 * 3600.0 + 1.0
+        site.app.state.housekeeping()
+        assert all([list(v) for v in one._events.values()] == [[23 * 3600.0]] for one in held)
+        # Just past 47h: the t=23h timestamp is pruned too and every bucket is gone.
+        clock[0] = 47 * 3600.0 + 1.0
+        site.app.state.housekeeping()
+        assert not any(one._events for one in held)
