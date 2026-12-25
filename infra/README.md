@@ -89,7 +89,7 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   database 0.3 GB; the system 2.7 GB. Bounded: old images and the build cache (cleared by each
   deploy), container logs (compose files) and access logs (30 days). Growing: `raw`, by what
   changed at the sources; a page that says the same as its last copy is not saved again. To see
-  it by source: `sudo du -sh /var/lib/docker/volumes/permitnav_raw/_data/*`.
+  it by source: `sudo du -h -d 1 /var/lib/docker/volumes/permitnav_raw/_data`.
 - **Daily refresh (02:30 UTC):** fetches every source (statutes, Migrationsverket, rulings, the
   amendment register, the SFS feed, new amending-act PDFs and Lifos position papers),
   ingests what changed, dates

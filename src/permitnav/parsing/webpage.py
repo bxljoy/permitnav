@@ -212,13 +212,17 @@ def _guidance(content: bytes) -> list[str] | None:
             kept = [
                 f"{a}={SESSION.sub('', str(node[a]))}" for a in KEPT_ATTRIBUTES if node.has_attr(a)
             ]
-            if str(node.get("id") or "").startswith("h-"):  # a section's name (`_anchor`)
-                kept.append(f"id={node['id']}")
+            name = str(node.get("id") or "")
+            # A section's name, and where links to it land (`_anchor`). Not the headings of
+            # cards: theirs were seen to change from one night to the next, with the same words.
+            if name.startswith("h-") or (node.name == "h2" and not name.startswith("card-")):
+                kept.append(f"id={name}")
             found.append(f"<{node.name} {' '.join(kept)}>")
             left.append(f"</{node.name}>")
             left += reversed(node.contents)
         elif type(node) in (NavigableString, CData, str):  # not comments; str: an end above
-            found.append(WHITESPACE.sub(" ", str(node)))
+            words = WHITESPACE.sub(" ", str(node))
+            found.append(f"<![CDATA[{words}" if type(node) is CData else words)
     return found
 
 

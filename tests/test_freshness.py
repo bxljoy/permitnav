@@ -36,7 +36,7 @@ def visited(page: str, visit: str) -> str:
     noise = (
         f'<script nonce="{visit}">window.__rekai.appdata.seed = "{visit}";</script>'
         f'<div class="rekai-main" data-cid="{visit}"></div>'
-        f'<p id="card-body-{visit}">Kort</p>'
+        f'<h2 id="card-header-{visit}">Kort</h2><p id="card-body-{visit}">Kort</p>'
         f'<form action="/a.html;jsessionid={visit}"></form>'
         f'<a class="item-{visit}" href="/a.html;jsessionid={visit}?q=1">Pass</a>'
     )
@@ -97,9 +97,11 @@ def test_whatever_the_parser_reads_counts_as_a_change(old: str, new: str) -> Non
     [
         ('<a href="/a;jsessionid=1" title="A">x</a>', '<a href="/a;jsessionid=2" title="B">x</a>'),
         ("<table><tr><td><![CDATA[1]]></table>", "<table><tr><td><![CDATA[2]]></table>"),
+        ("<table><tr><td>1</table>", "<table><tr><td><![CDATA[1]]></table>"),
         ("<div>" * 5000 + "1", "<div>" * 5000 + "2"),
+        ('<h2 id="lon">Lön</h2><p>x</p>', '<h2 id="ny-lon">Lön</h2><p>x</p>'),
     ],
-    ids=["after a session id", "character data", "nested without end"],
+    ids=["after a session id", "character data", "text to data", "nested without end", "own id"],
 )
 def test_a_change_in_an_odd_place_is_seen(old: str, new: str) -> None:
     page = '<title>t</title><div class="mv-main-content">{}</div>'
