@@ -71,7 +71,7 @@ from permitnav.feedback import (
     quiet_access_log,
 )
 from permitnav.quota import Guests, Quota
-from permitnav.retention import Retention, RetentionError
+from permitnav.retention import Retention, RetentionError, production
 from permitnav.retention import for_service as retention_for_service
 from permitnav.retention import sweep as retention_sweep
 from permitnav.review import Review
@@ -489,9 +489,8 @@ class _RequestSpan:
         await self.app(scope, receive, send)
 
 
-# The API's own documentation: for people working on it, not for search results. robots.txt
-# keeps crawlers out, which does not stop an address someone links to from being listed;
-# this header does. The pages still work for anyone who opens them.
+# The API's own documentation: for people working on it. The production site does not serve it
+# (`create_app`); anywhere else it opens, marked as not for search results.
 API_DOCS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 
 
@@ -949,7 +948,15 @@ def create_app(
         finally:
             tracing.flush()  # send the last traces
 
-    app = FastAPI(title="PermitNav", version="0.0.1", lifespan=lifespan)
+    app = FastAPI(
+        title="PermitNav",
+        version="0.0.1",
+        lifespan=lifespan,
+        # None also takes away /docs and /redoc, which show it. On the production site the page
+        # is the API's only known client, and scanners read the list of routes and try each one.
+        # Less noise, not protection: the routes are in the public repository.
+        openapi_url=None if production() else "/openapi.json",
+    )
     if auth is not None and account is not None:
         app.state.housekeeping = housekeeping  # what runs every ten minutes, for tests to run
     app.add_middleware(_RequestSpan)

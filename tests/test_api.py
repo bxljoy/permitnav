@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from permitnav.answering.answerer import Answer, Citation
 from permitnav.answering.context import today
-from permitnav.api import MAX_QUESTION_CHARS, NOTICE, create_app
+from permitnav.api import API_DOCS, MAX_QUESTION_CHARS, NOTICE, create_app
 from permitnav.llm.port import LLMError
 
 TOKEN = "s3cret-token"
@@ -989,3 +989,26 @@ def test_failures_that_bypass_exc_info_are_said_without_their_text_too(caplog) -
     assert (
         secret not in caplog.text and "Traceback" not in caplog.text and "Anna" not in caplog.text
     )
+
+
+@pytest.mark.parametrize(
+    ("environment", "served"),
+    [("production", False), (" production ", False), ("development", True), (None, True)],
+)
+def test_the_api_documentation_is_not_served_in_production(
+    monkeypatch: pytest.MonkeyPatch, environment: str | None, served: bool
+) -> None:
+    """The production site answers 404 on every address of FastAPI's documentation, with a
+    token or without; anywhere else they open. Nothing else about the API changes."""
+    if environment is None:
+        monkeypatch.delenv("PERMITNAV_ENV", raising=False)
+    else:
+        monkeypatch.setenv("PERMITNAV_ENV", environment)
+    with TestClient(create_app(FakeService(), token=TOKEN, web_dir=None)) as client:
+        for path in sorted(API_DOCS):
+            for headers in ({}, AUTH):
+                assert client.get(path, headers=headers).status_code == (200 if served else 404), (
+                    path
+                )
+        assert client.get("/health").status_code == 200
+        assert client.post("/ask", json={"question": "Q?"}, headers=AUTH).status_code == 200
