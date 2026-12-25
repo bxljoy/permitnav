@@ -84,6 +84,12 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   pgvector/pgvector:pg17`. Compose would otherwise download what the tag means now, another
   Debian, which must not start on this data (`docs/SECURITY.md`, "The database image"). Do not
   edit the file instead: the next deploy cannot check out over it.
+- **Disk** (30 GB, 21 GB used on 2026-12-25; `df -h /`, `sudo docker system df`): the API image
+  3.9 GB, the other two 0.8 GB; the model 2.3 GB (`models`); raw downloads 2.0 GB (`raw`); the
+  database 0.3 GB; the system 2.7 GB. Bounded: old images and the build cache (cleared by each
+  deploy), container logs (compose files) and access logs (30 days). Growing: `raw`, by what
+  changed at the sources; a page that says the same as its last copy is not saved again. To see
+  it by source: `sudo du -h -d 1 /var/lib/docker/volumes/permitnav_raw/_data`.
 - **Daily refresh (02:30 UTC):** fetches every source (statutes, Migrationsverket, rulings, the
   amendment register, the SFS feed, new amending-act PDFs and Lifos position papers),
   ingests what changed, dates

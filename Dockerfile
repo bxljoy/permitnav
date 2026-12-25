@@ -37,6 +37,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/app/.venv \
     HF_HOME=/models \
+    DISABLE_SAFETENSORS_CONVERSION=1 \
     PYTHONUNBUFFERED=1
 
 # Dependencies first (cached while only the code changes). On Linux, torch is the CPU-only

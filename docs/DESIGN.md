@@ -3562,3 +3562,22 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 **Why not a periodic warm-up,** the first idea: it asks for a timer and work all day, and a question can still come just after the pages were dropped.
 
 **Not settled.** Why the weights were out of memory at 13:51 on 23 December, after 3.5 quiet hours with no deploy. PyTorch's own libraries stay mapped (28 MB read again when dropped, 0.1 s on that machine). To check after the deploy: the first question after some quiet hours.
+
+### What fills the VM's disk (2026-12-25)
+
+**Found** (XIA-133; 21 GB of 30 GB used, 9.5 GB in November). Three things were not needed:
+
+- *Raw downloads of Migrationsverket's pages:* 2.0 GB, 66 MB more each night. `save_raw` skips a download with the same bytes as the last, but no two visits give the same bytes: scripts carry a new nonce, page components new random ids (25 pages compared, the last two copies: 62 to 895 places that differ on each). So all 275 pages were saved every night, and the 7.6 GB left would have lasted about four months.
+- *The build cache of the VM's first build:* 7.1 GB, which `docker image prune` does not touch.
+- *A second copy of bge-m3:* 2.3 GB. The model's repository holds a `.bin` file only; transformers then fetches a converted copy in the background, for a next time that never uses it (the process has the `.bin` file mapped).
+
+**What**
+
+- *Pages are compared by what they say* (`parsing/webpage.py`, `same_guidance`): the title, the language links and the main content with its elements, words, links, pictures, section ids and table spans. This is everything `parse_page` reads and more. Not compared: scripts, styles, what is outside the main content, and every other attribute. When in doubt the page is saved.
+- *A visit that found the same is noted* in the saved copy's metadata (`seen_at`), and the copy is read as of that visit. So each night still records a download of each page in the database, pointing at the copy it matched, and a page that goes away and comes back is dated from the day it is back.
+- *Each deploy clears the build cache* (`deploy/update.sh`); the VM builds only once, when it is new.
+- *The converted model copy is not fetched* (`DISABLE_SAFETENSORS_CONVERSION` in the image). The copy already on the VM is removed by hand.
+
+**What is given up.** The exact bytes of a page on a night it said the same as before: its nonces, random ids, scripts and menus. The parser never read those.
+
+**Not done.** The nightly copies already saved stay (2.0 GB, no longer growing by themselves). The previous image is not kept for a rollback: it is pulled again by digest, as before.

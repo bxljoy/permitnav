@@ -3,14 +3,18 @@ changed" log (added, changed, removed, re-dated wordings, with a diff for change
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
 import pytest
 
-from permitnav.sources.raw import latest_raw, save_raw
-from tests.test_webpage import BASE, FIXTURE, SV, raw_page
+from permitnav.corpus.store import close_documents, ingest_page
+from permitnav.parsing.webpage import parse_page, same_guidance
+from permitnav.sources.migrationsverket import Robots, fetch_page, saved_pages
+from permitnav.sources.raw import RawFetch, latest_raw, save_raw
+from tests.test_webpage import BASE, FIXTURE, SV, FixtureHttp, raw_page
 
 
 def test_an_identical_download_is_not_stored_again(tmp_path: Path) -> None:
@@ -25,6 +29,109 @@ def test_an_identical_download_is_not_stored_again(tmp_path: Path) -> None:
     assert changed.fetched_at == day2 and len(list(tmp_path.glob("*.html"))) == 2
     latest = latest_raw(tmp_path)
     assert latest is not None and latest.content == b"new"
+
+
+def visited(page: str, visit: str) -> str:
+    """The page as one visit gets it: the site's random values, as found on 2026-12-25."""
+    noise = (
+        f'<script nonce="{visit}">window.__rekai.appdata.seed = "{visit}";</script>'
+        f'<div class="rekai-main" data-cid="{visit}"></div>'
+        f'<h2 id="card-header-{visit}">Kort</h2><p id="card-body-{visit}">Kort</p>'
+        f'<form action="/a.html;jsessionid={visit}"></form>'
+        f'<a class="item-{visit}" href="/a.html;jsessionid={visit}?q=1">Pass</a>'
+    )
+    return page.replace("<h3>", noise + "<h3>", 1).replace("<head>", f"<head>{noise}", 1)
+
+
+def visit(folder: Path, page: str, day: int) -> RawFetch:
+    now = datetime(2026, 11, day, 2, 30, tzinfo=UTC)
+    http = FixtureHttp({SV: visited(page, f"visit{day}").encode()})
+    return fetch_page(http, Robots(""), SV, folder, now=now)
+
+
+def test_a_page_that_says_the_same_is_not_stored_again(tmp_path: Path) -> None:
+    first = visit(tmp_path, FIXTURE, 20)
+    again = visit(tmp_path, FIXTURE, 21)
+    assert again.storage_path == first.storage_path and again.content == first.content
+    assert len(list(tmp_path.rglob("*.html"))) == 1
+    # Read from the folder later, as ingest does, it is dated by the last visit.
+    (saved,) = saved_pages(tmp_path)
+    assert (saved.fetched_at.day, saved.content) == (21, first.content)
+    assert first.storage_path is not None
+    meta = json.loads(first.storage_path.with_suffix(".json").read_text())
+    assert meta["fetched_at"].startswith("2026-11-20")  # the evidence keeps its own time
+    assert len(list(first.storage_path.parent.iterdir())) == 2  # nothing half-written left
+
+    changed = visit(tmp_path, FIXTURE.replace("2 200 kronor", "2 500 kronor"), 22)
+    assert changed.storage_path != first.storage_path
+    (saved,) = saved_pages(tmp_path)
+    assert saved.content == changed.content
+    # Back to the first wording: compared with the newest copy, so stored.
+    assert visit(tmp_path, FIXTURE, 23).fetched_at.day == 23
+    assert len(list(tmp_path.rglob("*.html"))) == 3
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("2 200 kronor", "2 500 kronor"),
+        ("<title>Ansök", "<title>Sök"),
+        ('hreflang="en-GB" href="https://www', 'hreflang="en-GB" href="https://ny'),
+        ('id="h-Tom"', 'id="h-Ny"'),
+        ("<li>Du ska uppfylla lönekravet.</li>", "<p>Du ska uppfylla lönekravet.</p>"),
+        ('<td rowspan="2">', "<td>"),
+        ('href="/lon.html"', 'href="/ny-lon.html"'),
+        ("mv-main-content", "other-content"),
+    ],
+)
+def test_whatever_the_parser_reads_counts_as_a_change(old: str, new: str) -> None:
+    more = '<table><tr><td rowspan="2">a</td><td><a href="/lon.html">b</a></td></tr></table>'
+    page = FIXTURE.replace("<h3>", more + "<h3>", 1)
+    assert page.count(old) >= 1
+    assert same_guidance(visited(page, "a1").encode(), visited(page, "b2").encode())
+    assert not same_guidance(page.encode(), page.replace(old, new).encode())
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('<a href="/a;jsessionid=1" title="A">x</a>', '<a href="/a;jsessionid=2" title="B">x</a>'),
+        ("<table><tr><td><![CDATA[1]]></table>", "<table><tr><td><![CDATA[2]]></table>"),
+        ("<table><tr><td>1</table>", "<table><tr><td><![CDATA[1]]></table>"),
+        ("<div>" * 5000 + "1", "<div>" * 5000 + "2"),
+        ('<h2 id="lon">Lön</h2><p>x</p>', '<h2 id="ny-lon">Lön</h2><p>x</p>'),
+    ],
+    ids=["after a session id", "character data", "text to data", "nested without end", "own id"],
+)
+def test_a_change_in_an_odd_place_is_seen(old: str, new: str) -> None:
+    page = '<title>t</title><div class="mv-main-content">{}</div>'
+    assert same_guidance(page.format(old).encode(), page.format(old).encode())
+    assert not same_guidance(page.format(old).encode(), page.format(new).encode())
+
+
+def test_a_page_without_its_main_content_or_not_text_is_never_the_same() -> None:
+    assert not same_guidance(b"<html></html>", b"<html></html>")
+    assert not same_guidance(b"\xff\xfe", b"\xff\xfe")
+
+
+@pytest.mark.db
+def test_a_page_that_comes_back_unchanged_is_seen_from_that_day(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    def ingest() -> None:
+        (saved,) = saved_pages(tmp_path)
+        ingest_page(conn, saved, parse_page(saved.content.decode(), saved.url))
+
+    visit(tmp_path, FIXTURE, 20)
+    ingest()
+    close_documents(conn, set(), datetime(2026, 11, 21, 3, tzinfo=UTC))  # gone that night
+    visit(tmp_path, FIXTURE, 23)  # back, word for word
+    ingest()
+    days = conn.execute(
+        "SELECT DISTINCT observed_from::date::text, observed_to::date::text FROM unit_version"
+        " ORDER BY 1"
+    ).fetchall()
+    assert days == [("2026-11-20", "2026-11-21"), ("2026-11-23", None)]
 
 
 def changes(conn: psycopg.Connection) -> list[tuple[str, str, str]]:
