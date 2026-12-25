@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AskResponse, Citation } from "./api";
-import { Answer, ASK_PRIVACY, Composer, FeedbackForm, FinishScreen, LEAVE_OUT, GuestNote, NoticeLinks, ownsBrowserReports, Sidebar, SignInScreen, SourcePanel, STALE_SAVE, STALE_SAVE_PENDING, STALE_SAVE_WITHDRAWN, StaleTabError, submitReport, swedishDay, TRY, UNSAVED_NOTE } from "./App";
+import { Answer, ASK_PRIVACY, Composer, FeedbackForm, FinishScreen, LEAVE_OUT, GuestNote, INVITE, NoticeLinks, ownsBrowserReports, Sidebar, SignInScreen, SourcePanel, STALE_SAVE, STALE_SAVE_PENDING, STALE_SAVE_WITHDRAWN, StaleTabError, submitReport, swedishDay, TRY, UNSAVED_NOTE } from "./App";
 import type { AuthConfig } from "./api";
 import { claimConversation, isOwnerKey, ownerOf } from "./conversation";
 import { loadPending, loadReports, removePending } from "./feedback";
@@ -535,6 +535,44 @@ describe("asking without an account", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("the invitation to share an answer for review", () => {
+  type Props = Partial<Parameters<typeof Answer>[0]>;
+  const shown = (r: AskResponse, more: Props = {}) =>
+    words(
+      renderToStaticMarkup(
+        <Answer response={r} at="2026-11-29T10:00:00Z" question="Q?" onRate={nothing} onReport={nothing} onWithdraw={nothing}
+          onDiscard={nothing} onSignedOut={() => {}} onOpen={() => {}} {...more} />,
+      ),
+    );
+  const times = (text: string) => text.split(INVITE).length - 1;
+  const open = response({ kind: "not_settled" });
+
+  it.each<[string, Props]>([["a guest", { visitor: true }], ["an account", { kept: true }]])(
+    "is shown to %s once, under an unsettled answer or one marked not helpful",
+    (_, who) => {
+      expect(times(shown(open, who))).toBe(1);
+      expect(times(shown(response(), { ...who, rated: "not_helpful" }))).toBe(1);
+      expect(times(shown(open, { ...who, rated: "not_helpful" }))).toBe(1);
+      expect(shown(open, who)).toContain("Review and share");
+    },
+  );
+
+  it("is not shown under other answers, nor once saved, nor in a tab that can no longer save", () => {
+    expect(times(shown(response()))).toBe(0);
+    expect(times(shown(response(), { rated: "helpful" }))).toBe(0);
+    expect(times(shown(response({ kind: "follow_up" })))).toBe(0);
+    expect(times(shown(response({ kind: "failed" }), { rated: "not_helpful" }))).toBe(0);
+    expect(times(shown(open, { reported: "code-1" }))).toBe(0);
+    expect(times(shown(open, { stale: true }))).toBe(0);
+  });
+
+  it("comes without the form, and says nothing is shared before saving", () => {
+    expect(shown(open)).not.toContain("Save for review");
+    expect(INVITE).toContain("edit out personal details");
+    expect(INVITE).toContain("nothing is shared until you save it");
   });
 });
 

@@ -80,6 +80,7 @@ function Preview() {
   if (screen === "finish") return <FinishScreen code="preview-code" onSignedIn={() => {}} onGiveUp={() => {}} />;
   const response = CASES[params.get("case") ?? "answered"] ?? CASES.answered;
   const kept = params.get("kept") === "1"; // as in an account that keeps conversations
+  const [rated, setRated] = useState<"helpful" | "not_helpful">();
   const [open, setOpen] = useState<Citation | null>(response.citations.find((c) => c.marker === params.get("panel")) ?? null);
   return (
     <div className={["app", open ? "with-panel" : "", kept ? "kept" : "", params.get("side") === "open" ? "drawer-open" : params.get("side") === "closed" ? "side-closed" : ""].filter(Boolean).join(" ")}>
@@ -121,7 +122,7 @@ function Preview() {
         <div className="question">
           <p>Can Migrationsverket refuse my seasonal work permit because it doubts that my employer can pay my salary?</p>
         </div>
-        <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" kept={kept} unsaved={params.get("unsaved") === "1"} onRate={nothing} onReport={nothing} onWithdraw={nothing}
+        <Answer response={response} at="2026-11-29T10:00:00Z" question="Q?" kept={kept} unsaved={params.get("unsaved") === "1"} rated={rated} onRate={async (helpful) => setRated(helpful ? "helpful" : "not_helpful")} onReport={nothing} onWithdraw={nothing}
           onDiscard={nothing} onSignedOut={() => {}} onOpen={setOpen} active={open ?? undefined} />
         {params.get("report") === "1" && (
           <FeedbackForm question="Can Migrationsverket refuse my seasonal work permit?" response={response} kept={kept} onSave={async () => {}}

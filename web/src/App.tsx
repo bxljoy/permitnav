@@ -1324,6 +1324,11 @@ export const ASK_PRIVACY = `Ask about the rule, not about a person. Leave out ${
 export const UNSAVED_NOTE =
   "This answer could not be saved to your account. It is shown here until you leave or reload the page; your next question will not build on it.";
 
+/** Under an answer that left the question open, or that the person marked "No". It must not
+ * call the answer a failure: "not settled" can be the right answer. */
+export const INVITE =
+  "Not what you needed? You can share this question and answer for review, to help improve PermitNav. You can edit out personal details first, and nothing is shared until you save it.";
+
 interface AnswerProps {
   response: AskResponse;
   at: string;
@@ -1345,6 +1350,8 @@ interface AnswerProps {
 
 export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, stale, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
+  const [opened, setOpened] = useState(false); // the form was opened once: the invitation is not repeated
+  const [saidNo, setSaidNo] = useState(false); // clicked "No" just now, whether or not the click could be recorded
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
   const [copied, setCopied] = useState(false);
@@ -1380,6 +1387,13 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         </button>
       );
     });
+  }
+
+  const invited =
+    response.kind !== "failed" && (response.kind === "not_settled" || rated === "not_helpful" || saidNo) && !reported && !opened && !stale;
+  function openReport() {
+    setOpened(true);
+    setReporting(true);
   }
 
   async function copy() {
@@ -1475,7 +1489,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
             className="quiet small"
             disabled={stale}
             title={stale ? STALE_SAVE : undefined}
-            onClick={() => setReporting(true)}
+            onClick={openReport}
           >
             Report a problem
           </button>
@@ -1497,6 +1511,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
                     title={kept ? RATE_KEPT : "Saves only your click. No question or answer text is saved."}
                     onClick={async () => {
                       setRating(true);
+                      setSaidNo(!helpful);
                       await onRate(helpful);
                       setRating(false);
                     }}
@@ -1510,6 +1525,15 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         )}
         </div>
       </footer>
+      {invited && (
+        // Announced only when a click on "No" brought it up, not with every answer that has it.
+        <p className="invite" role={saidNo ? "status" : undefined}>
+          {INVITE}{" "}
+          <button type="button" className="quiet small" onClick={openReport}>
+            Review and share
+          </button>
+        </p>
+      )}
       {reporting && !reported && (
         <FeedbackForm
           question={question}
@@ -1552,6 +1576,9 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
   const sent = useRef(false);
   const lastSave = useRef<Promise<unknown>>(Promise.resolve());
   const found = identifiersIn(asked, answer, comment);
+  // The button that opened the form is gone: the focus would be lost with it.
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
   const dated = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
   const ready = !stale && asked.trim().length > 0 && answer.trim().length > 0 && dated && found.length === 0 && !saving;
   const kind = response.kind === "failed" ? "answered" : response.kind;
@@ -1594,7 +1621,7 @@ export function FeedbackForm({ question, response, onSave, onDiscard, onDone, on
 
   return (
     <form className="feedback" onSubmit={save} aria-label="Report a problem with this answer">
-      <h3>Save this question and answer to help improve the assistant?</h3>
+      <h3 ref={heading} tabIndex={-1}>Save this question and answer to help improve the assistant?</h3>
       <p className="muted">
         {kept
           ? "This copy has not been sent. If you save, what is shown below is stored for the maintainer to review, apart from your account. Nothing else: not"
