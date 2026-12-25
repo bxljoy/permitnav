@@ -1324,6 +1324,11 @@ export const ASK_PRIVACY = `Ask about the rule, not about a person. Leave out ${
 export const UNSAVED_NOTE =
   "This answer could not be saved to your account. It is shown here until you leave or reload the page; your next question will not build on it.";
 
+/** Under an answer that left the question open, or that the person marked "No". It must not
+ * call the answer a failure: "not settled" can be the right answer. */
+export const INVITE =
+  "Not what you needed? You can share this question and answer for review, to help improve PermitNav. You can edit out personal details first, and nothing is shared until you save it.";
+
 interface AnswerProps {
   response: AskResponse;
   at: string;
@@ -1345,6 +1350,7 @@ interface AnswerProps {
 
 export function Answer({ response, at, question, reported, rated, kept, unsaved, visitor, stale, onRate, onReport, onWithdraw, onDiscard, onSignedOut, onOpen, active }: AnswerProps) {
   const [reporting, setReporting] = useState(false);
+  const [opened, setOpened] = useState(false); // the form was opened once: the invitation is not repeated
   const parsed = useMemo(() => blocks(response.text, response.citations), [response]);
   const byMarker = useMemo(() => new Map(response.citations.map((c) => [c.marker, c])), [response]);
   const [copied, setCopied] = useState(false);
@@ -1380,6 +1386,13 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         </button>
       );
     });
+  }
+
+  const invited =
+    response.kind !== "failed" && (response.kind === "not_settled" || rated === "not_helpful") && !reported && !opened && !stale;
+  function openReport() {
+    setOpened(true);
+    setReporting(true);
   }
 
   async function copy() {
@@ -1475,7 +1488,7 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
             className="quiet small"
             disabled={stale}
             title={stale ? STALE_SAVE : undefined}
-            onClick={() => setReporting(true)}
+            onClick={openReport}
           >
             Report a problem
           </button>
@@ -1510,6 +1523,15 @@ export function Answer({ response, at, question, reported, rated, kept, unsaved,
         )}
         </div>
       </footer>
+      {invited && (
+        // Announced only when a click on "No" brought it up, not with every answer that has it.
+        <p className="invite" role={rated === "not_helpful" ? "status" : undefined}>
+          {INVITE}{" "}
+          <button type="button" className="quiet small" onClick={openReport}>
+            Review and share
+          </button>
+        </p>
+      )}
       {reporting && !reported && (
         <FeedbackForm
           question={question}
