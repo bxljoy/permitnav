@@ -315,6 +315,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 /* Feedback with consent: the form shows exactly what would be saved. */
 .feedback { display: grid; gap: 0.6rem; margin-top: 0.8rem; padding: 0.8rem; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
 .feedback h3 { margin: 0; font-size: 1rem; }
+.feedback h3:focus { outline: none; }
 .feedback p { margin: 0; font-size: 0.9rem; }
 .feedback label { display: grid; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); min-width: 0; }
 .feedback textarea { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.45rem 0.6rem; resize: vertical; width: 100%; box-sizing: border-box; }
