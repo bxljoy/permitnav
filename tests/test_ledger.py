@@ -660,17 +660,22 @@ def test_a_list_that_cannot_be_read_in_full_serves_no_account_until_the_operator
     kept.accept("unreadable:x.jsonl", "a kind from the version rolled back on 1 December")
     assert served(site) == 503  # one is still open
     kept.accept("unreadable:z.jsonl", "written by hand in a test; its one entry is applied")
-    assert questions(kept) == [] and served(site) == 401  # accounts are served again
+    assert questions(kept) == []
     # Decided about, they are not read again: nothing is "new", and the operator's tools
-    # are not kept closed by them. The one whose first line could be read holds its number.
+    # are not kept closed by them. The one whose first line could be read holds its number,
+    # the other holds none. Looked at before the service starts again: open, it writes to
+    # the list at once, in the background.
     assert kept.inspect().objects == 0
-    assert rows(corpus, "SELECT name, seq FROM ledger_object ORDER BY seq") == [
-        ("x.jsonl", 1),
-        ("y.jsonl", 2),
-    ]
+    numbered = [("x.jsonl", 1), ("y.jsonl", 2)]
+    assert rows(corpus, "SELECT name, seq FROM ledger_object ORDER BY seq") == numbered
+    assert served(site) == 401  # accounts are served again
     assert soon(lambda: kept.waiting() == 0)  # and the service, open again, writes on
     newest = max(Directory(tmp_path).names(), key=lambda n: len(n))
     assert lines_of(tmp_path, newest)[0]["seq"] == 3 and questions(kept) == []
+    assert rows(corpus, "SELECT name, seq FROM ledger_object ORDER BY seq") == [
+        *numbered,
+        (newest, 3),
+    ]
     assert rows(corpus, "SELECT id, note FROM ledger_question ORDER BY id") == [
         (
             "unreadable:x.jsonl",
