@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from permitnav.parsing.webpage import same_guidance
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
 from permitnav.textless import Public
@@ -199,6 +200,7 @@ def fetch_page(
         response.status,
         "html",
         now,
+        same=same_guidance,
     )
 
 

@@ -213,6 +213,7 @@ fi
 
 if deploy "$target" "$new_image" "$current" && works; then
   docker image prune -af >/dev/null || true # images no container uses; a rollback re-pulls
+  docker builder prune -af >/dev/null || true # a new VM's first build leaves 7 GB behind
   rm -f "$FAILED"
   if [ "$web_before" = 0 ] && ! twice site_answers 12; then
     report ERROR "deployed $short (was ${current:0:7}), but the site does not answer over HTTPS, as before the deploy: look at Caddy, its certificate and DOMAIN in .env"

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
-from bs4.element import NavigableString
+from bs4.element import CData, NavigableString
 
 from permitnav.parsing.types import ParsedUnit
 
@@ -58,6 +58,10 @@ BLOCK_TAGS = frozenset(
 HEADINGS = frozenset({"h3", "h4", "h5", "h6"})
 CELLS = ("td", "th")
 WHITESPACE = re.compile(r"\s+")
+# What a page's guidance can depend on besides its words (`same_guidance`). Every other
+# attribute is left out: the site writes new random values into them on each visit.
+KEPT_ATTRIBUTES = ("alt", "colspan", "datetime", "href", "rowspan", "src", "title")
+SESSION = re.compile(r";jsessionid=[^?#]*", re.IGNORECASE)
 
 
 @dataclass
@@ -175,6 +179,47 @@ def parse_page(html: str, url: str) -> Page:
             )
         )
     return page
+
+
+def same_guidance(old: bytes, new: bytes) -> bool:
+    """Whether two downloads of a page hold the same guidance: the same title, language links
+    and main content, down to its elements, words, links and pictures.
+
+    Two visits never give the same bytes: scripts carry a new nonce each time, and page
+    components new random ids. What is not compared (scripts, styles, menus, those ids) is
+    never read by `parse_page`. In doubt, a page without a main content say, the answer is no."""
+    was = _guidance(old)
+    return was is not None and was == _guidance(new)
+
+
+def _guidance(content: bytes) -> list[str] | None:
+    try:
+        soup = BeautifulSoup(content.decode("utf-8"), "html.parser")
+    except UnicodeDecodeError:
+        return None
+    main = soup.select_one(MAIN)
+    if main is None:
+        return None
+    for tag in main.select("script, style, noscript"):
+        tag.decompose()
+    found = [_text(soup.title), *(f"{k} {v}" for k, v in sorted(_translations(soup).items()))]
+
+    # A list of what is still to come, not a call for each level: markup can nest without end.
+    left: list[object] = [main]
+    while left:
+        node = left.pop()
+        if isinstance(node, Tag):
+            kept = [
+                f"{a}={SESSION.sub('', str(node[a]))}" for a in KEPT_ATTRIBUTES if node.has_attr(a)
+            ]
+            if str(node.get("id") or "").startswith("h-"):  # a section's name (`_anchor`)
+                kept.append(f"id={node['id']}")
+            found.append(f"<{node.name} {' '.join(kept)}>")
+            left.append(f"</{node.name}>")
+            left += reversed(node.contents)
+        elif type(node) in (NavigableString, CData, str):  # not comments; str: an end above
+            found.append(WHITESPACE.sub(" ", str(node)))
+    return found
 
 
 def _row(row: Tag, rows: dict[int, list[str]]) -> list[str]:

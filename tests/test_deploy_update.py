@@ -137,6 +137,9 @@ def test_a_version_that_works_is_deployed_once(vm: Vm) -> None:
     new = vm.commit("code", "new")
     assert vm.update() == (0, f"--severity=INFO deployed {new[:7]} (was {vm.old[:7]})")
     assert vm.runs == (new, new)
+    # What the new version leaves unused is cleared: old images, a new VM's build cache.
+    calls = (vm.root / "calls").read_text()
+    assert "docker image prune -af" in calls and "docker builder prune -af" in calls
     assert vm.update() == (0, "")
 
 
