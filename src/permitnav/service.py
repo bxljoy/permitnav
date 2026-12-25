@@ -281,7 +281,7 @@ def build_service() -> AnswerService:
     cap = spend.cap_usd()  # a mistyped cap stops the start
     return AnswerService(
         model=model,
-        embedder=BgeM3Embedder(),
+        embedder=BgeM3Embedder(resident=True),  # no question waits for the disk
         llm=llm,
         config=config,
         spend_cap_usd=cap,

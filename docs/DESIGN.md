@@ -3545,3 +3545,20 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 **Not here.** No daily count by subject: with few questions a day, a count of one could point to a person. The tag is in the trace only, and goes when the trace does.
 
 **The unit ids in Langfuse look shortened, and are not lost by us** (checked 2026-12-25). `retriever.py` and `answerer.py` record the whole lists, and the exporter's message carries them whole (40 of the corpus's longest ids, up to 258 characters each). Langfuse's API cuts metadata values longer than 200 characters when it returns them, unless the request names the key in `expandMetadata` ([its reference](https://python.reference.langfuse.com/langfuse)). Not tried on a real trace: that needs the project's keys.
+
+### The first question after a start or a quiet spell (2026-12-25)
+
+**The problem** (XIA-131). In traces of 22 and 23 December the first `embed` of a question took 2.4 to 8.0 s and the second 0.3 to 0.5 s, so an answer took 11 to 21 s instead of about 8.
+
+**The cause.** The library maps bge-m3's weights from their file (2,165 MB). A page is read when it is first used, and Linux may drop it again when it wants the memory; the next question then waits for the disk.
+
+- On the VM, one question to an API started 18 minutes earlier by a deploy: 0 MB of the weights in memory before, 1,159 MB after, 659 MB read from disk and 4,584 major page faults; the answer took about 12 s. 5 GB was free and there is no swap.
+- On another machine, a model of the same shape with random weights, two threads: 0.2 s warm, 0.2 s after 15 idle seconds, 0.95 s with the weights dropped (1,161 MB read again, from a much faster disk), and 0.2 s with the weights dropped when the model held its own copy.
+
+**What** (`embedding/bge_m3.py`, `hold_in_memory`). The service copies the weights into its own memory when it starts, all but the word table (1 GB, of which a question reads a few dozen rows). Without swap Linux cannot drop that copy. The vectors are the same, bit for bit, so retrieval is unchanged. Commands, the nightly refresh among them, keep the mapped weights.
+
+**What it costs.** About 1.2 GB more that cannot be given back: some 2 GB for the API, of the VM's 8 GB (6.3 GB was available before). The read moves from the first question to the start, which takes up to about 8 s longer when the file is not cached.
+
+**Why not a periodic warm-up,** the first idea: it asks for a timer and work all day, and a question can still come just after the pages were dropped.
+
+**Not settled.** Why the weights were out of memory at 13:51 on 23 December, after 3.5 quiet hours with no deploy. PyTorch's own libraries stay mapped (28 MB read again when dropped, 0.1 s on that machine). To check after the deploy: the first question after some quiet hours.
