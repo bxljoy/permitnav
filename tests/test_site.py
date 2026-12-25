@@ -158,7 +158,7 @@ def test_the_faq_is_a_page_of_its_own_that_needs_no_script(corpus: str, built: P
             assert moved.status_code == 308, path
             assert moved.headers["location"] == path.split("?")[0].rstrip("/"), path
 
-        # The API's documentation still opens, and asks not to be listed; pages do not.
+        # Outside production the API's documentation opens, and asks not to be listed; pages do not.
         for path in ("/docs", "/redoc", "/openapi.json"):
             docs = visitor.get(path)
             assert docs.status_code == 200 and docs.headers["x-robots-tag"] == "noindex", path
