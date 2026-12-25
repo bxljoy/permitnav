@@ -829,11 +829,39 @@ def test_the_kind_is_a_tag_on_the_trace_and_the_judges_fate_an_attribute(spans) 
     asks = [dict(s.attributes or {}) for s in finished if s.name == "ask"]
     tops = [dict(s.attributes or {}) for s in finished if s.parent is None]
     # ... beside whose question it was, as a label: here the shared access token's
-    expected = [[f"kind:{k}", "traffic:token"] for k in ("answered", "error", "failed")]
+    # ... and one word for its subject, "unknown" where no source says
+    expected = [
+        ["kind:answered", "traffic:token", "topic:work_permit"],
+        ["kind:error", "traffic:token", "topic:unknown"],
+        ["kind:failed", "traffic:token", "topic:unknown"],
+    ]
     assert [list(a["langfuse.trace.tags"]) for a in asks] == expected
     assert [list(t["langfuse.trace.tags"]) for t in tops] == expected  # the first row too
     assert [a.get("permitnav.judge") for a in asks] == ["queued", None, "ineligible"]
     assert len(service.failures) == 1 and not hasattr(service, "recorded")  # counted as an error
+
+
+def test_the_topic_comes_from_the_sources_and_brings_no_words_into_the_trace(spans) -> None:
+    from permitnav.answering.context import Source
+    from permitnav.topics import TOPICS
+
+    secret = "Jag heter Anna och vill bli svensk medborgare"
+    text = "Uppehållstillstånd för din make kräver försörjning."
+    found = Source("S1", "sfs:2005:716/5kap/3§", 1, "retrieved", "law", text, "u", text, "d")
+    service = FakeService(Answer(kind="not_settled", text=text, sources=[found]))
+    with client(service) as c:
+        c.post("/ask", json={"question": secret}, headers=AUTH)
+        with c.stream("POST", "/ask/stream", json={"question": secret}, headers=AUTH) as streamed:
+            streamed.read()
+    finished = spans.get_finished_spans()
+    tagged = [a for s in finished if "langfuse.trace.tags" in (a := dict(s.attributes or {}))]
+    assert len(tagged) == 4  # each question's `ask` span and its first row
+    for attributes in tagged:
+        tags = list(attributes["langfuse.trace.tags"])
+        assert tags == ["kind:not_settled", "traffic:token", "topic:family"]
+        assert tags[-1].removeprefix("topic:") in TOPICS
+    everything = str([(s.name, dict(s.attributes or {}), s.events) for s in finished])
+    assert "Anna" not in everything and "försörjning" not in everything
 
 
 def test_a_failure_that_cannot_be_recorded_still_gets_its_error_reply(caplog) -> None:
@@ -853,7 +881,7 @@ def test_any_crash_while_answering_is_counted_as_a_question_without_an_answer(sp
     with TestClient(create_app(service, token=TOKEN), raise_server_exceptions=False) as c:
         assert c.post("/ask", json={"question": "Lönekrav?"}, headers=AUTH).status_code == 500
     (ask,) = [dict(s.attributes or {}) for s in spans.get_finished_spans() if s.name == "ask"]
-    assert list(ask["langfuse.trace.tags"]) == ["kind:error", "traffic:token"]
+    assert list(ask["langfuse.trace.tags"]) == ["kind:error", "traffic:token", "topic:unknown"]
     assert len(service.failures) == 1  # or an outage would show as a day of valid outputs
 
 

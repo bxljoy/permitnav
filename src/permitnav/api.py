@@ -78,6 +78,7 @@ from permitnav.review import Review
 from permitnav.textless import Misconfigured
 from permitnav.textless import install as textless_errors
 from permitnav.textless import place as _place
+from permitnav.topics import answer_topic
 
 NOTICE = "Not legal advice; check with Migrationsverket. You are talking to an AI."
 CREDITS = {
@@ -1463,12 +1464,14 @@ def create_app(
                         type(error).__name__,
                     )
 
-            def describe(kind: str, judge: str | None = None) -> None:
-                """What the question came to, as a tag to filter traces by (a description,
-                not a score), and what became of the live judge for it."""
+            def describe(kind: str, judge: str | None = None, topic: str = "unknown") -> None:
+                """What the question came to and which subject it was about (one word of
+                permitnav.topics, from the sources' ids; "unknown" without an answer), as
+                tags to filter traces by (a description, not a score), and what became of the
+                live judge for it. All the tags in one call: a second would replace them."""
                 for one in (current, top):
                     if one is not None:
-                        tracing.tag(one, f"kind:{kind}", f"traffic:{traffic}")
+                        tracing.tag(one, f"kind:{kind}", f"traffic:{traffic}", f"topic:{topic}")
                 if judge:
                     current.set_attribute("permitnav.judge", judge)
 
@@ -1599,7 +1602,7 @@ def create_app(
             judge = state["service"].record(answer, request.question, history, trace_id)
         except Exception as error:
             log.error("answer not recorded for online evals: %s", type(error).__name__)
-        describe(answer.kind, judge if isinstance(judge, str) else None)
+        describe(answer.kind, judge if isinstance(judge, str) else None, answer_topic(answer))
         if answer.kind == "failed":  # unreadable, cut off or without an answer, even when re-asked
             # The reason, never the reply's text (it can repeat the question).
             log.error("answer failed: %s", answer.problem or "the reply could not be read")

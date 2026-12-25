@@ -883,10 +883,12 @@ def test_a_question_refused_for_its_conversation_is_traced_and_counted(site: Sit
     finished = spans.get_finished_spans()
     asks = [dict(s.attributes or {}) for s in finished if s.name == "ask"]
     assert [list(a["langfuse.trace.tags"]) for a in asks] == [
-        ["kind:answered", "traffic:account"],
-        ["kind:answered", "traffic:account"],
-        ["kind:declined", "traffic:account"],  # not hers, or not there: no model was asked
-        ["kind:error", "traffic:account"],  # the database away: an outage, counted as one
+        ["kind:answered", "traffic:account", "topic:family"],
+        ["kind:answered", "traffic:account", "topic:family"],
+        # not hers, or not there: no model was asked
+        ["kind:declined", "traffic:account", "topic:unknown"],
+        # the database away: an outage, counted as one
+        ["kind:error", "traffic:account", "topic:unknown"],
     ]
     # How many earlier questions each answer was built with: the stored ones.
     assert [a["permitnav.history_turns"] for a in asks] == [0, 1, 0, 0]
