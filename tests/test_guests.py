@@ -431,7 +431,7 @@ def test_a_visitor_asks_without_an_account_and_nothing_of_it_is_kept(
         assert count(corpus, table) == 0
     asks = [dict(s.attributes or {}) for s in spans.get_finished_spans() if s.name == "ask"]
     assert [sorted(a["langfuse.trace.tags"]) for a in asks] == [
-        ["kind:answered", "traffic:guest"]
+        ["kind:answered", "topic:family", "traffic:guest"]
     ] * 2
     # The address is what the count is made from, and goes nowhere else.
     for span in spans.get_finished_spans():

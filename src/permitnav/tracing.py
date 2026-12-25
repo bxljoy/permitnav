@@ -127,8 +127,9 @@ def set_versions(release: str | None = None, version: str | None = None) -> None
 
 
 def tag(current: Span, *tags: str) -> None:
-    """Descriptive labels for a trace (its answer kind), as Langfuse tags: something to
-    filter by, not a score. On an open span only."""
+    """Descriptive labels for a trace (its answer kind, its topic), as Langfuse tags:
+    something to filter by, not a score. On an open span only. They replace the tags set
+    before, so all of a trace's tags are set together."""
     if tags and current.is_recording():
         current.set_attribute("langfuse.trace.tags", list(tags))
 

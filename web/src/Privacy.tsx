@@ -15,7 +15,7 @@ export type Told =
   | "failed"
   | { operator: Operator | null; conversations: boolean; replayed?: boolean; tokens?: boolean; maintainerToken?: boolean; guests?: boolean; mcp?: boolean };
 
-export const UPDATED = "24 December 2026";
+export const UPDATED = "25 December 2026";
 export const SOURCE_URL = "https://github.com/bxljoy/permitnav";
 
 /** A contact as a link: an address to write to, or a page to open. Anything else is shown
@@ -323,7 +323,8 @@ export function Privacy({ told }: { told: Told }) {
           <li>
             <strong>Langfuse, for technical records</strong> (stored in the EU, in Ireland). For each question: timings, which models were
             used, sizes and cost, which passages of law and web pages were found for it (their identifiers, which show
-            what a question was about), what kind of answer it was, the result of the automatic check, a made-up label
+            what a question was about), one word for its subject, such as "family" or "citizenship", worked out from
+            those identifiers, what kind of answer it was, the result of the automatic check, a made-up label
             that groups the questions of one conversation, and your click on "Helpful?". No question or answer text,
             and no email address; the one exception is what the operator asks from their own maintainer account
             {maintainerToken ? " or token" : ""}, which is recorded in full. Langfuse does not remove these records by itself, so we delete them: every
