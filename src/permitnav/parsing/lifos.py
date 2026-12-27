@@ -163,43 +163,56 @@ COLUMNS: tuple[str, ...] = (
 def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[dict[str, str]]:
     """The review file's rows: a person's decisions are kept; a newer version updates its row
     (the decision stays: it is the same paper); a new paper starts undecided unless the
-    suggestion is clear (include/exclude), which the person can still change."""
+    suggestion is clear (include/exclude), which the person can still change.
+
+    Papers are matched by key (the RS number), never by a similar title: titles are shared and
+    renamed, and a wrong match would move a decision to another paper. When a paper whose row
+    has no RS number gets one, a person writes it in the row's `key` and `rs`."""
     kept = {row["key"]: row for row in existing}
+    numbered_documents = {
+        document
+        for row in existing
+        if row["rs"]
+        for document in (row["document_id"], *row["superseded"].split(";"))
+    }
     rows = []
     for paper in papers:
         hit = paper.latest
+        if not hit.rs and str(hit.document_id) in numbered_documents:
+            continue  # this very document is already recorded under its RS number
         old = kept.pop(paper.key, None)
+        old_superseded = old["superseded"].split(";") if old else []
+        found = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
         if old and _newer(old.get("version"), hit.version or "1.0"):
             # these results are older than what the file already names: keep the newer row
-            older = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
-            rows.append({**old, "superseded": ";".join(
-                dict.fromkeys(s for s in [*old["superseded"].split(";"), *older] if s)
-            )})  # fmt: skip
+            rows.append({**old, "superseded": _ids([*old_superseded, *found], old["document_id"])})
             continue
-        decision = (
-            old["decision"] if old else ("" if paper.suggestion == "review" else paper.suggestion)
-        )
-        if old and _newer(hit.version, old.get("version", "")):
-            superseded = [old["document_id"], *(str(h.document_id) for h in paper.superseded)]
-        else:
-            superseded = [str(h.document_id) for h in paper.superseded]
         rows.append(
             {
-                "decision": decision,
+                "decision": old["decision"]
+                if old
+                else ("" if paper.suggestion == "review" else paper.suggestion),
                 "suggestion": paper.suggestion,
                 "key": paper.key,
                 "rs": hit.rs or "",
                 "version": hit.version or "1.0",
                 "date": hit.date.isoformat() if hit.date else "",
-                "document_id": str(hit.document_id),
+                "document_id": found[0],
                 "topics": ";".join(paper.topics),
                 "title": hit.title,
                 "url": hit.url,
-                "superseded": ";".join(dict.fromkeys(s for s in superseded if s)),
+                "superseded": _ids(
+                    [*([old["document_id"]] if old else []), *old_superseded, *found[1:]], found[0]
+                ),
             }
         )
     rows += kept.values()  # papers not in these results stay as they are
-    return rows
+    return sorted(rows, key=lambda r: (r["date"], r["key"]), reverse=True)
+
+
+def _ids(documents: list[str], current: str) -> str:
+    """The superseded documents, each once, without the row's current one."""
+    return ";".join(dict.fromkeys(d for d in documents if d and d != current))
 
 
 def _newer(version: str | None, than: str) -> bool:
