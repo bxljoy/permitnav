@@ -145,18 +145,9 @@ def classify(title: str) -> tuple[tuple[str, ...], str]:
 
 def curate(hits: list[LifosHit]) -> list[Paper]:
     """One entry per paper (newest version first in each), newest papers first."""
-    rs_by_title: dict[str, set[str]] = {}
-    for hit in hits:
-        if hit.rs:
-            rs_by_title.setdefault(title_key(hit.title), set()).add(hit.rs)
     groups: dict[str, list[LifosHit]] = {}
     for hit in hits:
-        key = paper_key(hit)
-        if not hit.rs:
-            matching_rs = rs_by_title.get(title_key(hit.title), set())
-            if len(matching_rs) == 1:
-                (key,) = matching_rs
-        groups.setdefault(key, []).append(hit)
+        groups.setdefault(paper_key(hit), []).append(hit)
     papers = []
     for key, versions in groups.items():
         ordered = sorted(
@@ -177,11 +168,36 @@ COLUMNS: tuple[str, ...] = (
 )  # fmt: skip
 
 
+def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> list[Paper]:
+    """Merge incoming title-only and RS-numbered Paper entries that map to the same canonical
+    RS key once `merge_review` has verified no competing RS number exists in `existing`."""
+    if not aliases:
+        return papers
+    grouped: dict[str, list[LifosHit]] = {}
+    passthrough: list[Paper] = []
+    for paper in papers:
+        target_key = aliases.get(paper.key, paper.key)
+        if target_key != paper.key or paper.key in aliases.values():
+            grouped.setdefault(target_key, []).extend([paper.latest, *paper.superseded])
+        else:
+            passthrough.append(paper)
+    combined = list(passthrough)
+    for key, versions in grouped.items():
+        ordered = sorted(
+            {h.document_id: h for h in versions}.values(),
+            key=lambda h: (version_order(h), h.date or date.min),
+            reverse=True,
+        )
+        topics, suggestion = classify(ordered[0].title)
+        combined.append(Paper(key, ordered[0], tuple(ordered[1:]), topics, suggestion))
+    return sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True)
+
+
 def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[dict[str, str]]:
     """The review file's rows: a person's decisions are kept; a newer version updates its row
     (the decision stays: it is the same paper); a new paper starts undecided unless the
     suggestion is clear (include/exclude), which the person can still change."""
-    kept = {row["key"]: row for row in existing}
+    existing_keys = {row["key"] for row in existing}
     rs_by_title: dict[str, set[str]] = {}
     unnumbered_by_title: dict[str, set[str]] = {}
     for row in existing:
@@ -197,28 +213,23 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
             rs_by_title.setdefault(norm, set()).add(p_rs)
         else:
             unnumbered_by_title.setdefault(norm, set()).add(paper.key)
-    # Reserve exact key matches first so a title-only hit can never steal an RS row from its
-    # incoming exact match.
-    exact_matches = {paper.key: kept.pop(paper.key) for paper in papers if paper.key in kept}
+    # Pair a title-only key with an RS number only when they form an unambiguous 1-to-1 match
+    # across `existing ∪ papers` and do not already coexist as separate rows in `existing`.
+    aliases: dict[str, str] = {}
+    for norm, rs_set in rs_by_title.items():
+        unnum_set = unnumbered_by_title.get(norm, set())
+        if len(rs_set) == 1 and len(unnum_set) == 1:
+            (the_rs,) = rs_set
+            (the_unnum,) = unnum_set
+            if not (the_rs in existing_keys and the_unnum in existing_keys):
+                aliases[the_unnum] = the_rs
+    papers = _combine_aliased_papers(papers, aliases)
+    kept = {aliases.get(row["key"], row["key"]): row for row in existing}
     rows = []
     for paper in papers:
         hit = paper.latest
         paper_rs = hit.rs or (paper.key if RS.fullmatch(paper.key) else "")
-        old = exact_matches.get(paper.key)
-        if old is None:
-            target = title_key(hit.title)
-            if (
-                len(rs_by_title.get(target, ())) == 1
-                and len(unnumbered_by_title.get(target, ())) == 1
-            ):
-                candidates = [
-                    k
-                    for k, r in kept.items()
-                    if bool(paper_rs) != bool(r.get("rs"))
-                    and title_key(r.get("title") or k) == target
-                ]
-                if len(candidates) == 1:
-                    old = kept.pop(candidates[0])
+        old = kept.pop(paper.key, None)
         old_superseded = old.get("superseded", "").split(";") if old else []
         canonical_rs = paper_rs or (old.get("rs", "") if old else "")
         if old and (
