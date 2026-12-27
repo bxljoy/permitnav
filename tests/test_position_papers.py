@@ -165,6 +165,48 @@ def test_an_older_hit_with_an_rs_number_backfills_rs_on_a_newer_title_only_row(t
     assert scope["RS/003/2025"].document_id == 50346 and scope["RS/003/2025"].version == "3.0"
 
 
+def test_ambiguous_titles_never_steal_an_exact_rs_match_or_override_an_exclusion(tmp_path) -> None:
+    """When two RS numbers and a newer title-only hit share a normalized title, the title-only
+    hit must not claim an existing excluded RS row ahead of its incoming exact RS match."""
+    import csv
+
+    from permitnav.parsing.lifos import COLUMNS
+    from permitnav.sources.lifos import in_scope
+
+    shared = "Rättsligt ställningstagande. Förlängning av uppehållstillstånd på grund av anknytning"
+    existing = merge_review(
+        curate([LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
+                         date(2025, 1, 10), "Migrationsverket")]),
+        [],
+    )  # fmt: skip
+    existing[0]["decision"] = (
+        "exclude"  # manual exclusion of an otherwise `include`-suggested title
+    )
+
+    incoming = curate([
+        LifosHit(50003, f"{shared} (version 3.0)", None, "3.0",
+                 date(2026, 12, 15), "Migrationsverket"),
+        LifosHit(50002, f"{shared} - RS/020/2026 (version 1.0)", "RS/020/2026", "1.0",
+                 date(2026, 12, 1), "Migrationsverket"),
+        LifosHit(50001, f"{shared} - RS/010/2025 (version 2.0)", "RS/010/2025", "2.0",
+                 date(2026, 11, 1), "Migrationsverket"),
+    ])  # fmt: skip
+    merged = merge_review(incoming, existing)
+    rs_010 = [r for r in merged if r["rs"] == "RS/010/2025"]
+    assert len(rs_010) == 1  # never duplicated
+    assert (rs_010[0]["decision"], rs_010[0]["version"], rs_010[0]["document_id"]) == (
+        "exclude",
+        "2.0",
+        "50001",
+    )
+    csv_path = tmp_path / "papers.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(merged)
+    assert "RS/010/2025" not in in_scope(csv_path)
+
+
 # --- the paper's PDF ----------------------------------------------------------------------
 
 COVER = """ \nStyrD5 2020-06-02 \nFastställelsebeslut: RA/187/2021 Version 1.0

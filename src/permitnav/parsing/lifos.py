@@ -182,18 +182,35 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
     (the decision stays: it is the same paper); a new paper starts undecided unless the
     suggestion is clear (include/exclude), which the person can still change."""
     kept = {row["key"]: row for row in existing}
-    title_counts: dict[str, int] = {}
+    rs_by_title: dict[str, set[str]] = {}
+    unnumbered_by_title: dict[str, set[str]] = {}
     for row in existing:
         norm = title_key(row.get("title") or row["key"])
-        title_counts[norm] = title_counts.get(norm, 0) + 1
+        if row.get("rs"):
+            rs_by_title.setdefault(norm, set()).add(row["rs"])
+        else:
+            unnumbered_by_title.setdefault(norm, set()).add(row["key"])
+    for paper in papers:
+        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
+        norm = title_key(paper.latest.title)
+        if p_rs:
+            rs_by_title.setdefault(norm, set()).add(p_rs)
+        else:
+            unnumbered_by_title.setdefault(norm, set()).add(paper.key)
+    # Reserve exact key matches first so a title-only hit can never steal an RS row from its
+    # incoming exact match.
+    exact_matches = {paper.key: kept.pop(paper.key) for paper in papers if paper.key in kept}
     rows = []
     for paper in papers:
         hit = paper.latest
         paper_rs = hit.rs or (paper.key if RS.fullmatch(paper.key) else "")
-        old = kept.pop(paper.key, None)
+        old = exact_matches.get(paper.key)
         if old is None:
             target = title_key(hit.title)
-            if title_counts.get(target) == 1:
+            if (
+                len(rs_by_title.get(target, ())) == 1
+                and len(unnumbered_by_title.get(target, ())) == 1
+            ):
                 candidates = [
                     k
                     for k, r in kept.items()

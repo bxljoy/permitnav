@@ -243,3 +243,35 @@ def test_recovered_retry_is_ignored_and_index_failure_and_startup_context_are_ke
     assert "loaded BAAI/bge-m3 on cpu in 13.8s" in stdout
     assert "chunks (structure): 1,600 new" in stdout
     assert "  embedded " not in stdout
+
+
+def test_recovered_sfsr_statutes_do_not_crowd_out_a_persistent_404_in_the_same_step(
+    tmp_path: Path,
+) -> None:
+    """Three statutes time out on attempt 1 and recover on attempt 2, while a fourth returns
+    HTTP 404: the alert and journal excerpt must report the 404 rather than the three
+    recovered timeouts."""
+    ingest_tail = "\n".join(f"ingest line {i}: 0 new, 100 unchanged" for i in range(45))
+    output = (
+        "== fetch sfsr\n"
+        "sfsr 2005:716: failed: <urlopen error timed out>\n"
+        "sfsr 2006:97: failed: <urlopen error timed out>\n"
+        "sfsr 2001:82: failed: <urlopen error timed out>\n"
+        "sfsr 2001:218: failed: https://rkrattsbaser.gov.se/sfsr?bet=2001:218:"
+        " HTTP 404, not a register page\n"
+        "sfsr: trying 2005:716, 2006:97, 2001:82 again in 300s\n"
+        "sfsr 2005:716: 159,295 bytes -> /app/data/raw/sfsr/sfs-2005-716/ok.html\n"
+        "sfsr 2006:97: 131,391 bytes -> /app/data/raw/sfsr/sfs-2006-97/ok.html\n"
+        "sfsr 2001:82: 30,623 bytes -> /app/data/raw/sfsr/sfs-2001-82/ok.html\n"
+        "== ingest\n"
+        f"{ingest_tail}\n"
+        "REFRESH SUMMARY: no changes; failed: fetch sfsr\n"
+    )
+    rc, stdout, reports = _run_refresh(tmp_path, output, refresh_rc=1)
+    assert rc == 0
+    (error,) = [msg for sev, msg in reports if sev == "ERROR"]
+    assert "sfsr 2001:218: failed:" in error and "HTTP 404" in error
+    assert "sfsr 2005:716: failed:" not in error
+    assert "sfsr 2006:97: failed:" not in error
+    assert "sfsr 2001:82: failed:" not in error
+    assert "sfsr 2001:218: failed:" in stdout
