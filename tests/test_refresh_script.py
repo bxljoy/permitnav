@@ -182,3 +182,31 @@ def test_empty_or_progress_only_failed_refresh_still_runs_eval_and_drift_checks(
         infos = [msg for sev, msg in reports if sev == "INFO"]
         assert any(m.startswith("refresh eval: gate passed") for m in infos)
         assert sum(m.startswith("refresh drift:") for m in infos) == 2
+
+
+def test_noisy_failures_in_one_step_never_hide_a_later_steps_failure_cause(
+    tmp_path: Path,
+) -> None:
+    """50 Migrationsverket 503s followed by an SFSR timeout and 45 ingest lines: both Cloud
+    Logging (`reasons`) and `journald` must preserve a cause for each failed step."""
+    mv_failures = "\n".join(
+        f"  failed: https://www.migrationsverket.se/page-{i}.html: HTTP 503" for i in range(50)
+    )
+    ingest_tail = "\n".join(f"ingest line {i}: 0 new, 100 unchanged" for i in range(45))
+    output = (
+        "== fetch migrationsverket\n"
+        f"{mv_failures}\n"
+        "migrationsverket: 0 fetched, 0 gone, 50 failed\n"
+        "== fetch sfsr\n"
+        "sfsr 2005:716: failed: <urlopen error timed out>\n"
+        "== ingest\n"
+        f"{ingest_tail}\n"
+        "REFRESH SUMMARY: no changes; failed: fetch migrationsverket, fetch sfsr\n"
+    )
+    rc, stdout, reports = _run_refresh(tmp_path, output, refresh_rc=1)
+    assert rc == 0
+    (error,) = [msg for sev, msg in reports if sev == "ERROR"]
+    assert "failed: https://www.migrationsverket.se/page-0.html: HTTP 503" in error
+    assert "sfsr 2005:716: failed: <urlopen error timed out>" in error
+    assert "  failed: https://www.migrationsverket.se/page-0.html: HTTP 503" in stdout
+    assert "sfsr 2005:716: failed: <urlopen error timed out>" in stdout

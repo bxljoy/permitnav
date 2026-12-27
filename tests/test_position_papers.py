@@ -79,7 +79,7 @@ def test_the_review_file_keeps_decisions_and_follows_new_versions() -> None:
     again = merge_review(curate([newer]), first)
     row = next(r for r in again if r["key"] == "RS/084/2021")
     assert (row["decision"], row["version"], row["document_id"]) == ("exclude", "9.0", "51000")
-    assert "50159" in row["superseded"]
+    assert row["superseded"] == "50159;47120"  # incremental upgrade preserves prior history
     assert any(r["key"] == "RS/025/2021" for r in again)  # papers not in new results stay
 
 
@@ -108,6 +108,22 @@ def test_a_revision_that_adds_a_missing_rs_number_matches_its_title_row() -> Non
         "50461",
     )
     assert updated["superseded"] == "50346"
+
+    # Re-importing saved search results that still hold the older title-only v3.0 hit (50346)
+    # matches the upgraded RS/003/2025 row instead of recreating a duplicate title-only row.
+    reimported = merge_review(curate(parse_results(RESULTS)), merged)
+    assert len(reimported) == len(merged)
+    assert not [r for r in reimported if r["document_id"] == "50346"]
+    still_v4 = next(r for r in reimported if r["key"] == "RS/003/2025")
+    assert (still_v4["document_id"], still_v4["superseded"]) == ("50461", "50346")
+
+    # Grouping both v4 (with RS) and v3 (without RS) in a single curate() batch also merges them.
+    single_batch = {p.key: p for p in curate([*parse_results(RESULTS), v4])}
+    assert "RS/003/2025" in single_batch
+    assert "Rättsligt ställningstagande. Sökningar i misstanke- och belastningsregister" not in (
+        single_batch
+    )
+    assert [h.document_id for h in single_batch["RS/003/2025"].superseded] == [50346]
 
 
 # --- the paper's PDF ----------------------------------------------------------------------
