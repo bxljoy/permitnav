@@ -779,6 +779,7 @@ def _fetch_lifos(http) -> list[str]:
     papers not in the review file, and fetch each in-scope paper's latest version once."""
     import csv
 
+    from permitnav.parsing.lifos import title_key
     from permitnav.sources.lifos import (
         REVIEW_FILE,
         Known,
@@ -794,9 +795,14 @@ def _fetch_lifos(http) -> list[str]:
     if not known:
         print(f"lifos: no papers marked include in {REVIEW_FILE}")
         return failed
-    decided: set[str] = set()
     with REVIEW_FILE.open(encoding="utf-8", newline="") as f:
-        decided = {row["rs"] for row in csv.DictReader(f) if row["rs"]}
+        reviewed = [row for row in csv.DictReader(f) if row.get("decision")]
+    decided = {row["rs"] for row in reviewed if row["rs"]}
+    decided_titles = {
+        title_key(row.get("title") or row["key"])
+        for row in reviewed
+        if not row["rs"] and row["decision"] == "exclude"
+    }
     try:
         items = fetch_feed(http)
     except (RuntimeError, OSError, ValueError) as error:
@@ -806,7 +812,7 @@ def _fetch_lifos(http) -> list[str]:
     for item in items:  # one item failing does not stop the others
         current = known.get(item.rs)
         if current is None:
-            if item.rs not in decided:
+            if item.rs not in decided and title_key(item.title) not in decided_titles:
                 print(f"NEW POSITION PAPER (not in the review file): {item.title}")
             continue
         if tuple(map(int, item.version.split("."))) <= tuple(map(int, current.version.split("."))):
@@ -988,6 +994,50 @@ def cmd_import_lifos_results(args: argparse.Namespace) -> int:
         + ", ".join(f"{n} {d}" for d, n in decided.most_common())
     )
     return 0
+
+
+def cmd_import_lifos_feed(args: argparse.Namespace) -> int:
+    """Read new or updated position papers from Lifos's legal-department RSS feed into the
+    review file, resolving only announcement and single-document pages allowed by robots.txt."""
+    import csv
+
+    from permitnav.parsing.lifos import COLUMNS, _newer, curate, merge_review
+    from permitnav.sources.http import LiveHttp
+    from permitnav.sources.lifos import feed_hit, fetch_feed
+
+    out = Path(args.out)
+    existing: list[dict[str, str]] = []
+    if out.exists():
+        with out.open(encoding="utf-8", newline="") as f:
+            existing = list(csv.DictReader(f))
+    known_versions = {r["rs"]: r["version"] for r in existing if r.get("rs") and r.get("version")}
+    http = getattr(args, "http", None) or LiveHttp(user_agent=_user_agent())
+    items = fetch_feed(http)
+    hits = []
+    failed = 0
+    skipped = 0
+    for item in items:
+        if item.rs in known_versions and not _newer(item.version, known_versions[item.rs]):
+            skipped += 1
+            continue
+        try:
+            hits.append(feed_hit(http, item))
+        except (RuntimeError, OSError, ValueError) as error:
+            failed += 1
+            print(f"lifos feed {item.rs} version {item.version}: failed: {error}")
+    papers = curate(hits)
+    rows = merge_review(papers, existing)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    decided = Counter(r["decision"] or "undecided" for r in rows)
+    print(
+        f"{len(items)} feed items ({len(hits)} resolved, {skipped} current) -> {out}: "
+        + ", ".join(f"{n} {d}" for d, n in decided.most_common())
+    )
+    return 1 if failed else 0
 
 
 def _positive_int(text: str) -> int:
@@ -3205,6 +3255,12 @@ def main(argv: list[str] | None = None) -> int:
     il.add_argument("folder", help="folder with the result pages saved from the browser")
     il.add_argument("--out", default="curation/position_papers.csv")
     il.set_defaults(run=cmd_import_lifos_results)
+    ilf = sub.add_parser(
+        "import-lifos-feed",
+        help="merge new or updated papers from the Lifos RSS feed into the review file",
+    )
+    ilf.add_argument("--out", default="curation/position_papers.csv")
+    ilf.set_defaults(run=cmd_import_lifos_feed)
     sp = sub.add_parser("spend", help="the site's model spend per day (the daily cap)")
     sp.add_argument("--days", type=_days, default=7)
     sp.add_argument("--unreported", action="store_true", help="capped days not yet reported")

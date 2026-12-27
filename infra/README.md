@@ -94,6 +94,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   failed", newly drifted golden items "PermitNav golden items need review"). What
   changed is in the `change_log` table:
   `sudo $C exec db psql -U permitnav -c "SELECT observed_at, kind, unit_id FROM change_log ORDER BY id DESC LIMIT 20"`.
+  New Lifos position papers not yet in `curation/position_papers.csv` are logged as `INFO`
+  (`refresh lifos: new position papers ...`); run `permitnav import-lifos-feed` locally, fill
+  in any undecided `review` rows, and open a pull request.
   To run it now: `sudo systemctl start permitnav-refresh.service`.
 - **After a change to how web pages are read** (`parsing.webpage.READING` raised): the stored
   page sections must be read again before the next refresh, or its ingest refuses the pages

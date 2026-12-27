@@ -113,6 +113,14 @@ class Paper:
     suggestion: str  # include | exclude | review
 
 
+def title_key(title: str) -> str:
+    """The paper's title without its RS number or '(version …)' suffix, so a later revision
+    that adds a previously omitted RS number still matches its existing row."""
+    without_version = re.sub(r"\s*\(\s*version[^)]*\)\s*", " ", title, flags=re.I)
+    without_rs = re.sub(r"\s*-?\s*RS/\d{3}/\d{4}\b", " ", without_version)
+    return re.sub(r"\s+", " ", without_rs).strip(" -")
+
+
 def paper_key(hit: LifosHit) -> str:
     if hit.rs:
         return hit.rs
@@ -169,6 +177,18 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
     for paper in papers:
         hit = paper.latest
         old = kept.pop(paper.key, None)
+        if old is None and hit.rs:
+            target = title_key(hit.title)
+            match_key = next(
+                (
+                    k
+                    for k, r in kept.items()
+                    if not r.get("rs") and title_key(r.get("title") or k) == target
+                ),
+                None,
+            )
+            if match_key is not None:
+                old = kept.pop(match_key)
         if old and _newer(old.get("version"), hit.version or "1.0"):
             # these results are older than what the file already names: keep the newer row
             older = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
@@ -199,7 +219,7 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
             }
         )
     rows += kept.values()  # papers not in these results stay as they are
-    return rows
+    return sorted(rows, key=lambda r: (r["date"], r["key"]), reverse=True)
 
 
 def _newer(version: str | None, than: str) -> bool:

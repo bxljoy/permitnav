@@ -83,6 +83,33 @@ def test_the_review_file_keeps_decisions_and_follows_new_versions() -> None:
     assert any(r["key"] == "RS/025/2021" for r in again)  # papers not in new results stay
 
 
+def test_a_revision_that_adds_a_missing_rs_number_matches_its_title_row() -> None:
+    """RS/003/2025 v3.0 (doc 50346) omitted the RS number from its title; v4.0 added it."""
+    papers = curate(parse_results(RESULTS))
+    first = merge_review(papers, [])
+    old = next(r for r in first if r["document_id"] == "50346")
+    assert old["rs"] == "" and old["decision"] == "exclude"
+    v4 = LifosHit(
+        50461,
+        "Rättsligt ställningstagande. Sökningar i misstanke- och belastningsregister"
+        " (version 4.0) - RS/003/2025",
+        "RS/003/2025",
+        "4.0",
+        date(2026, 12, 14),
+        "Migrationsverket",
+    )
+    merged = merge_review(curate([v4]), first)
+    assert len(merged) == len(first)  # upgraded in place, not duplicated
+    updated = next(r for r in merged if r["key"] == "RS/003/2025")
+    assert (updated["decision"], updated["rs"], updated["version"], updated["document_id"]) == (
+        "exclude",
+        "RS/003/2025",
+        "4.0",
+        "50461",
+    )
+    assert updated["superseded"] == "50346"
+
+
 # --- the paper's PDF ----------------------------------------------------------------------
 
 COVER = """ \nStyrD5 2020-06-02 \nFastställelsebeslut: RA/187/2021 Version 1.0
@@ -252,6 +279,90 @@ def test_a_feed_announcement_leads_to_the_document_that_names_its_version() -> N
     assert document_id_of(http, news, "RS/084/2021", "9.0") == 222
     with pytest.raises(RuntimeError, match="no linked document"):
         document_id_of(http, news, "RS/084/2021", "10.0")
+
+
+def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows(
+    tmp_path, monkeypatch
+) -> None:
+    import argparse
+    import csv
+
+    from permitnav.cli import _fetch_lifos, cmd_import_lifos_feed
+    from permitnav.parsing.lifos import COLUMNS
+    from permitnav.sources import lifos as lifos_source
+    from permitnav.sources.lifos import FEED
+
+    csv_path = tmp_path / "position_papers.csv"
+    initial = merge_review(curate(parse_results(RESULTS)), [])
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(initial)
+
+    news_v4 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-003-2025.html"
+    news_new = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-015-2026.html"
+    news_cur = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-084-2021.html"
+    rss = (
+        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
+        "<item><title>Rättsligt ställningstagande. Kontroller i ärendeprocesser"
+        f" - RS/015/2026 (version 1.0)</title><link>{news_new}</link></item>"
+        "<item><title>Rättsligt ställningstagande. Sökningar i misstanke- och"
+        f" belastningsregister (version 4.0) - RS/003/2025</title><link>{news_v4}</link></item>"
+        "<item><title>Rättsligt ställningstagande. Särskilda krav för att beviljas permanent"
+        f" uppehållstillstånd - RS/084/2021 (version 8.0)</title><link>{news_cur}</link></item>"
+        "</channel></rss>"
+    ).encode()
+
+    http = FakeHttp({
+        FEED: rss,
+        news_new: b'<a href="/dokument?documentSummaryId=50489">doc</a>',
+        DOC.format(50489): (
+            b'<b>R\xc3\xa4ttsligt st\xc3\xa4llningstagande. Kontroller i  \xc3\xa4rendeprocesser'
+            b' - RS/015/2026 (version 1.0),</b>'
+            b'<div>Upphovsdat: </div><div>2026-12-18</div>'
+            b'Huvuddokument: documentAttachmentId=9001'
+        ),
+        news_v4: b'<a href="/dokument?documentSummaryId=50461">doc</a>',
+        DOC.format(50461): (
+            b'<b>R\xc3\xa4ttsligt st\xc3\xa4llningstagande. S\xc3\xb6kningar i misstanke- och'
+            b' belastningsregister (version 4.0) - RS/003/2025,</b>'
+            b'<meta name="creationDate" content="2026-12-14"/>'
+            b'Huvuddokument: documentAttachmentId=9002'
+        ),
+        DOC.format(50159): b"documentAttachmentId=8000 Huvuddokument: documentAttachmentId=8000",
+        "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
+    })  # fmt: skip
+
+    # Before importing: RS/003/2025 v4.0 matches the excluded v3.0 title row (not reported),
+    # while RS/015/2026 is reported as a new unreviewed paper.
+    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
+    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
+    capsys_out: list[str] = []
+    monkeypatch.setattr("builtins.print", lambda *a, **_: capsys_out.append(" ".join(map(str, a))))
+    assert _fetch_lifos(http) == []
+    printed = "\n".join(capsys_out)
+    assert "RS/015/2026" in printed
+    assert "RS/003/2025" not in printed
+
+    # Importing the feed resolves RS/015/2026 and RS/003/2025, and skips RS/084/2021 v8.0
+    # (news_cur is not even in FakeHttp, proving it was skipped as already current).
+    rc = cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http))
+    assert rc == 0
+    with csv_path.open(encoding="utf-8", newline="") as f:
+        rows = {r["key"]: r for r in csv.DictReader(f)}
+    assert rows["RS/003/2025"]["decision"] == "exclude"
+    assert rows["RS/003/2025"]["date"] == "2026-12-14"
+    assert rows["RS/003/2025"]["superseded"] == "50346"
+    assert rows["RS/015/2026"]["decision"] == ""  # suggestion is review -> person decides
+    assert rows["RS/015/2026"]["date"] == "2026-12-18"
+    assert "  " not in rows["RS/015/2026"]["title"] and not rows["RS/015/2026"]["title"].endswith(
+        ","
+    )
+
+    # Undecided rows still prompt NEW POSITION PAPER until a decision is filled in.
+    capsys_out.clear()
+    _fetch_lifos(http)
+    assert "RS/015/2026" in "\n".join(capsys_out)
 
 
 def test_feed_text_is_unescaped_and_a_page_without_its_pdf_is_an_error(tmp_path) -> None:

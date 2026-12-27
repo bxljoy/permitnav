@@ -19,10 +19,10 @@ import html
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from permitnav.parsing.lifos import DOCUMENT_URL, RS, VERSION, _normal_version
+from permitnav.parsing.lifos import DOCUMENT_URL, RS, VERSION, LifosHit, _normal_version
 from permitnav.sources.http import Http
 from permitnav.sources.raw import RawFetch, latest_raw, save_raw
 from permitnav.textless import Public
@@ -44,16 +44,17 @@ class Known:
     document_id: int
 
 
-def in_scope(review_file: Path = REVIEW_FILE) -> dict[str, Known]:
+def in_scope(review_file: Path | None = None) -> dict[str, Known]:
     """RS number -> the version the review file names, for rows decided `include`."""
-    if not review_file.exists():
+    target = review_file or REVIEW_FILE
+    if not target.exists():
         return {}
-    with review_file.open(encoding="utf-8", newline="") as f:
+    with target.open(encoding="utf-8", newline="") as f:
         rows = [r for r in csv.DictReader(f) if r["decision"] == "include" and r["rs"]]
     return {r["rs"]: Known(r["rs"], r["version"], int(r["document_id"])) for r in rows}
 
 
-def latest_known(raw_dir: Path, review_file: Path = REVIEW_FILE) -> dict[str, Known]:
+def latest_known(raw_dir: Path, review_file: Path | None = None) -> dict[str, Known]:
     """The review file's versions, moved forward by what the feed has announced since."""
     known = in_scope(review_file)
     state = _state_path(raw_dir)
@@ -135,6 +136,26 @@ def fetch_feed(http: Http) -> list[FeedItem]:
 def document_id_of(http: Http, announcement_url: str, rs: str, version: str) -> int:
     """The document behind a feed announcement: of the documents its page links, the one
     whose own page names this RS number and version (a page can link others too)."""
+    document_id, _, _ = _resolve_document(http, announcement_url, rs, version)
+    return document_id
+
+
+def feed_hit(http: Http, item: FeedItem) -> LifosHit:
+    """Resolve one RSS announcement into a LifosHit using only pages robots.txt allows."""
+    document_id, title, page = _resolve_document(http, item.link, item.rs, item.version)
+    return LifosHit(
+        document_id=document_id,
+        title=title,
+        rs=item.rs,
+        version=item.version,
+        date=_page_date(page),
+        source="Migrationsverket",
+    )
+
+
+def _resolve_document(
+    http: Http, announcement_url: str, rs: str, version: str
+) -> tuple[int, str, str]:
     response = http.get(announcement_url)
     if response.status != 200:
         raise Public(f"{announcement_url}: HTTP {response.status}")
@@ -143,16 +164,30 @@ def document_id_of(http: Http, announcement_url: str, rs: str, version: str) -> 
     )
     for document_id in candidates:
         page = http.get(DOCUMENT_URL.format(id=document_id))
-        title = _page_title(page.content.decode("utf-8", errors="replace"))
+        text = page.content.decode("utf-8", errors="replace")
+        title = _page_title(text)
         found = VERSION.search(title)
         if rs in title and found and _normal_version(found.group(1)) == version:
-            return document_id
+            return document_id, title, text
     raise Public(f"{announcement_url}: no linked document is {rs} version {version}")
 
 
 def _page_title(page: str) -> str:
     found = re.search(r"Rättsligt ställningstagande\.[^<|]*?RS/\d{3}/\d{4}[^<|]*", page)
-    return html.unescape(found.group(0)) if found else ""
+    if not found:
+        return ""
+    return re.sub(r"\s+", " ", html.unescape(found.group(0))).strip().rstrip(",").strip()
+
+
+def _page_date(page: str) -> date | None:
+    for pattern in (
+        r"Upphovsdat(?:um)?[^<]*</div>\s*<div[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*</div>",
+        r"Upphovsdat(?:um)?:\s*(\d{4}-\d{2}-\d{2})",
+        r'<meta\s+name="creationDate"\s+content="(\d{4}-\d{2}-\d{2})"',
+    ):
+        if found := re.search(pattern, page, re.I):
+            return date.fromisoformat(found.group(1))
+    return None
 
 
 def _xml_text(value: str) -> str:

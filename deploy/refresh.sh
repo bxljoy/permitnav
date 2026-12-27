@@ -98,6 +98,9 @@ set -e
 # grep finds nothing on most days (no changes): never let that end the script.
 summary=$({ grep '^REFRESH SUMMARY:' "$log" || true; } | tail -1 | sed 's/^REFRESH SUMMARY: //')
 changed=$({ grep '^  changed: ' "$log" || true; } | sed 's/^  changed: //' | head -20 | paste -sd, -)
+FAIL_LINES='(: failed:| crashed:|not ingested|not read(able)?:|nothing downloaded|not downloaded|PDFs? missing)'
+reasons=$({ tr '\r' '\n' < "$log" | sed 's/^  //' | grep -E "$FAIL_LINES" || true; } | awk '!seen[$0]++' | head -3 | paste -sd';' - | sed 's/;/; /g')
+new_papers=$({ tr '\r' '\n' < "$log" | grep '^NEW POSITION PAPER ' || true; } | sed 's/^NEW POSITION PAPER (not in the review file): //' | paste -sd';' - | sed 's/;/; /g')
 # After an explicit ERROR report the script exits 0: the service's OnFailure unit then
 # reports only kills and crashes, not a second time for a failure already reported.
 # A failed step does not stop the checks below: they read the corpus as it now is, and a
@@ -111,10 +114,16 @@ if [[ "$summary" =~ failed:.*(ingest|index) ]]; then
 fi
 if [ "$refresh" -ne 0 ]; then
   # Not marked as reported: an unexpected stop in the checks below is still reported as one.
-  report ERROR "refresh: a step failed (${summary:-no summary}); journalctl -u permitnav-refresh has the log; the checks below still run"
-  tail -40 "$log"
+  report ERROR "refresh: a step failed (${summary:-no summary})${reasons:+: $reasons}; journalctl -u permitnav-refresh has the log; the checks below still run"
+  # Early fetch failures sit above the ingest/index lines that `tail -40` keeps, and `\r`
+  # progress lines turn into `[blob data]` in journald if printed raw.
+  { tr '\r' '\n' < "$log" | grep -E "$FAIL_LINES" || true; } | head -40
+  tr '\r' '\n' < "$log" | grep -v '^  [0-9]*/[0-9]* pages (with English versions)$' | tail -40
 else
   report INFO "refresh: ${summary:-no summary}${changed:+; units: $changed}"
+fi
+if [ -n "$new_papers" ]; then
+  report INFO "refresh lifos: new position papers not in curation/position_papers.csv (run permitnav import-lifos-feed): $new_papers"
 fi
 
 # Retrieval on the live corpus: a source change can break it without any code change.
