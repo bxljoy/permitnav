@@ -189,6 +189,7 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
     rows = []
     for paper in papers:
         hit = paper.latest
+        paper_rs = hit.rs or (paper.key if RS.fullmatch(paper.key) else "")
         old = kept.pop(paper.key, None)
         if old is None:
             target = title_key(hit.title)
@@ -196,24 +197,33 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
                 candidates = [
                     k
                     for k, r in kept.items()
-                    if bool(hit.rs) != bool(r.get("rs"))
+                    if bool(paper_rs) != bool(r.get("rs"))
                     and title_key(r.get("title") or k) == target
                 ]
                 if len(candidates) == 1:
                     old = kept.pop(candidates[0])
         old_superseded = old.get("superseded", "").split(";") if old else []
+        canonical_rs = paper_rs or (old.get("rs", "") if old else "")
         if old and (
             _newer(old.get("version"), hit.version or "1.0")
             or (
                 bool(old.get("rs"))
-                and not hit.rs
+                and not paper_rs
                 and not _newer(hit.version, old.get("version", ""))
             )
         ):
-            # these results are older than (or lack the RS number of) what the file already names
+            # these results are older than (or lack the RS number of) what the file already names;
+            # backfill rs/key if an older revision revealed a previously missing RS number
             older = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
             merged_old = [s for s in [*old_superseded, *older] if s and s != old.get("document_id")]
-            rows.append({**old, "superseded": ";".join(dict.fromkeys(merged_old))})
+            rows.append(
+                {
+                    **old,
+                    "key": canonical_rs or old["key"],
+                    "rs": canonical_rs,
+                    "superseded": ";".join(dict.fromkeys(merged_old)),
+                }
+            )
             continue
         decision = (
             old["decision"] if old else ("" if paper.suggestion == "review" else paper.suggestion)
@@ -231,11 +241,6 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
             ]
         current_id = str(hit.document_id)
         superseded = [s for s in raw_superseded if s and s != current_id]
-        canonical_rs = (
-            hit.rs
-            or (old.get("rs", "") if old else "")
-            or (paper.key if RS.fullmatch(paper.key) else "")
-        )
         rows.append(
             {
                 "decision": decision,

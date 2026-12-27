@@ -98,13 +98,29 @@ set -e
 # grep finds nothing on most days (no changes): never let that end the script.
 summary=$({ grep '^REFRESH SUMMARY:' "$log" || true; } | tail -1 | sed 's/^REFRESH SUMMARY: //')
 changed=$({ grep '^  changed: ' "$log" || true; } | sed 's/^  changed: //' | head -20 | paste -sd, -)
-FAIL_LINES='((^ *|: )failed:| crashed:|not ingested|not read(able)?:|nothing downloaded|not downloaded|PDFs? missing)'
-# Reserve the first failure cause of every failed `== <step>` before topping up to 3 lines, so
-# a noisy early step (e.g. dozens of page 503s) cannot hide a later step's failure cause.
+failed_steps=""
+if [[ "$summary" == *"failed: "* ]]; then
+  failed_steps="${summary#*failed: }"
+fi
+FAIL_LINES='((^ *|[: ])failed:| crashed:|not ingested|not read(able)?:|nothing downloaded|not downloaded|PDFs? missing|needs the embed extra)'
+# Select causes only from steps that ultimately failed (so an attempt-1 SFSR timeout that
+# recovered on retry is not blamed for a later `index` failure), and reserve the first cause
+# of every failed `== <step>` before topping up to 3 lines.
 reasons=$(
-  tr '\r' '\n' < "$log" | awk -v pat="$FAIL_LINES" '
-    /^== / { step = ++s; next }
-    $0 ~ pat {
+  tr '\r' '\n' < "$log" | awk -v pat="$FAIL_LINES" -v failed="$failed_steps" '
+    BEGIN {
+      active = (failed == "")
+      if (failed != "") {
+        n = split(failed, parts, ", ")
+        for (i = 1; i <= n; i++) wanted["== " parts[i]] = 1
+      }
+    }
+    /^== / {
+      step = ++s
+      active = (failed == "" || ($0 in wanted))
+      next
+    }
+    active && $0 ~ pat {
       line = $0; sub(/^  /, "", line)
       if (seen[line]++) next
       if (!(step in first)) {
@@ -138,16 +154,32 @@ if [ "$refresh" -ne 0 ]; then
   # Not marked as reported: an unexpected stop in the checks below is still reported as one.
   report ERROR "refresh: a step failed (${summary:-no summary})${reasons:+: $reasons}; journalctl -u permitnav-refresh has the log; the checks below still run"
   # Early fetch failures sit above the ingest/index lines that `tail -40` keeps, and `\r`
-  # progress lines turn into `[blob data]` in journald if printed raw. Cap per `== <step>` and
-  # drain stdin to EOF so neither noisy steps nor `set -o pipefail` (SIGPIPE 141) lose causes.
-  tr '\r' '\n' < "$log" | awk -v pat="$FAIL_LINES" '
-    /^== / { step = $0; next }
-    $0 ~ pat {
+  # progress lines turn into `[blob data]` or flood `tail -40` if expanded line-by-line.
+  # Cap failure lines per failed `== <step>` and collapse/drop transient progress counters.
+  tr '\r' '\n' < "$log" | awk -v pat="$FAIL_LINES" -v failed="$failed_steps" '
+    BEGIN {
+      active = (failed == "")
+      if (failed != "") {
+        n = split(failed, parts, ", ")
+        for (i = 1; i <= n; i++) wanted["== " parts[i]] = 1
+      }
+    }
+    /^== / {
+      step = $0
+      active = (failed == "" || ($0 in wanted))
+      next
+    }
+    active && $0 ~ pat {
       line = $0; sub(/^  /, "", line)
       if (!seen[step, line]++ && ++count[step] <= 10) print $0
     }
   '
-  tr '\r' '\n' < "$log" | sed '/^  [0-9]*\/[0-9]* pages (with English versions)$/d' | tail -40
+  awk '
+    { gsub(/\r$/, ""); sub(/^.*\r/, "") }
+    /^  [0-9,]+\/[0-9,]+ pages \(with English versions\)$/ { next }
+    /^  embedded [0-9,]+\/[0-9,]+$/ { next }
+    { print }
+  ' "$log" | tail -40
 else
   report INFO "refresh: ${summary:-no summary}${changed:+; units: $changed}"
 fi

@@ -210,3 +210,36 @@ def test_noisy_failures_in_one_step_never_hide_a_later_steps_failure_cause(
     assert "sfsr 2005:716: failed: <urlopen error timed out>" in error
     assert "  failed: https://www.migrationsverket.se/page-0.html: HTTP 503" in stdout
     assert "sfsr 2005:716: failed: <urlopen error timed out>" in stdout
+
+
+def test_recovered_retry_is_ignored_and_index_failure_and_startup_context_are_kept(
+    tmp_path: Path,
+) -> None:
+    """An attempt-1 SFSR timeout that recovered on retry must not be reported when `index` is
+    the step that failed, and 50 `\r  embedded N/M` progress batches must not push `index`
+    startup lines out of the 40-line journal tail."""
+    embed_batches = "".join(f"\r  embedded {i * 32:,}/1,600" for i in range(1, 51))
+    output = (
+        "== fetch sfsr\n"
+        "sfsr 2005:716: failed: <urlopen error timed out>\n"
+        "sfsr: trying 2005:716 again in 300s\n"
+        "sfsr 2005:716: 159,295 bytes -> /app/data/raw/sfsr/sfs-2005-716/ok.html\n"
+        "== ingest\n"
+        "2005:716 Utlänningslag (2005:716): 723 units, 0 new, 0 updated, 780 unchanged\n"
+        "== index\n"
+        "chunks (structure): 1,600 new\n"
+        "loaded BAAI/bge-m3 on cpu in 13.8s\n"
+        f"{embed_batches}\n"
+        "embedded 1,600 chunks in 40.0s, 40.0 chunks/s; peak memory 895 MB\n"
+        "rebuilding chunks under changed headings failed: RuntimeError at indexing.py:120\n"
+        "REFRESH SUMMARY: no changes; failed: index\n"
+    )
+    rc, stdout, reports = _run_refresh(tmp_path, output, refresh_rc=1)
+    assert rc == 0
+    (error,) = [msg for sev, msg in reports if sev == "ERROR"]
+    assert "rebuilding chunks under changed headings failed:" in error
+    assert "sfsr 2005:716: failed:" not in error
+    # Embedding progress counters did not flood the 40-line tail or push out startup lines.
+    assert "loaded BAAI/bge-m3 on cpu in 13.8s" in stdout
+    assert "chunks (structure): 1,600 new" in stdout
+    assert "  embedded " not in stdout

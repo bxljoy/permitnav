@@ -126,6 +126,45 @@ def test_a_revision_that_adds_a_missing_rs_number_matches_its_title_row() -> Non
     assert [h.document_id for h in single_batch["RS/003/2025"].superseded] == [50346]
 
 
+def test_an_older_hit_with_an_rs_number_backfills_rs_on_a_newer_title_only_row(tmp_path) -> None:
+    """When a newer title-only row (even one decided `include`) meets an older version that
+    carries the RS number, the newer document stays current while `rs` and `key` are updated so
+    `in_scope()` includes it in the corpus."""
+    import csv
+
+    from permitnav.parsing.lifos import COLUMNS
+    from permitnav.sources.lifos import in_scope
+
+    initial = merge_review(curate(parse_results(RESULTS)), [])
+    for r in initial:
+        if r["document_id"] == "50346":
+            r["decision"] = "include"  # newer v3.0 (50346), title omitted RS number
+    older_v2 = LifosHit(
+        49000,
+        "Rättsligt ställningstagande. Sökningar i misstanke- och belastningsregister"
+        " (version 2.0) - RS/003/2025",
+        "RS/003/2025",
+        "2.0",
+        date(2025, 3, 1),
+        "Migrationsverket",
+    )
+    merged = merge_review(curate([older_v2]), initial)
+    row = next(r for r in merged if r["document_id"] == "50346")
+    assert (row["key"], row["rs"], row["version"], row["superseded"]) == (
+        "RS/003/2025",
+        "RS/003/2025",
+        "3.0",
+        "49000",
+    )
+    csv_path = tmp_path / "papers.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(merged)
+    scope = in_scope(csv_path)
+    assert scope["RS/003/2025"].document_id == 50346 and scope["RS/003/2025"].version == "3.0"
+
+
 # --- the paper's PDF ----------------------------------------------------------------------
 
 COVER = """ \nStyrD5 2020-06-02 \nFastställelsebeslut: RA/187/2021 Version 1.0
