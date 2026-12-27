@@ -29,7 +29,8 @@ python3 .claude/skills/run-permitnav/driver.py up
 
 About 5 s once packages are cached. Run it again after any change, in `src/` or `web/`: it
 restarts everything with a fresh database. It prints the address (port
-8010, or another when that is taken) and the access token, new each time. Then:
+8010, or another when that is taken) and the file that holds the access token, new each time;
+the drivers read it themselves. Then:
 
 ```bash
 python3 .claude/skills/run-permitnav/driver.py ask "När får arbetstillstånd ges enligt lagen?"

@@ -171,7 +171,7 @@ def start(image: str, state: dict) -> None:
             sys.exit(f"the server stopped:\n{LOG.read_text()[-3000:]}")
         # Written by this very server once it listens: another one on the port cannot pass for it.
         if READY.exists() and READY.read_text() == str(server.pid):
-            print(f"up: {url()}  token: {state['secret']}  log: {LOG}")
+            print(f"up: {url()}  access token: in {STATE}  log: {LOG}")
             return
         time.sleep(0.5)
     sys.exit(f"not ready after 60 s; see {LOG}")
