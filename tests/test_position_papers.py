@@ -281,6 +281,36 @@ def test_a_feed_announcement_leads_to_the_document_that_names_its_version() -> N
         document_id_of(http, news, "RS/084/2021", "10.0")
 
 
+def test_first_version_titles_without_a_version_suffix_resolve_as_1_0_only() -> None:
+    from permitnav.sources.lifos import FeedItem, document_id_of, feed_hit
+
+    news = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-008-2023.html"
+    http = FakeHttp({
+        news: b'<a href="/dokument?documentSummaryId=48001">v1</a>',
+        DOC.format(48001): (
+            b"<b>R\xc3\xa4ttsligt st\xc3\xa4llningstagande. Karenstid i \xc3\xa4renden om svenskt"
+            b" medborgarskap - RS/008/2023</b>"
+            b"<div>Upphovsdat: </div><div>2023-06-15</div>"
+        ),
+    })  # fmt: skip
+    item = FeedItem(
+        "RS/008/2023",
+        "1.0",
+        "Rättsligt ställningstagande. Karenstid i ärenden om svenskt medborgarskap - RS/008/2023",
+        news,
+    )
+    hit = feed_hit(http, item)
+    assert (hit.document_id, hit.rs, hit.version, hit.date) == (
+        48001,
+        "RS/008/2023",
+        "1.0",
+        date(2023, 6, 15),
+    )
+    # An unversioned 1.0 document is never mistaken for version 2.0.
+    with pytest.raises(RuntimeError, match="no linked document"):
+        document_id_of(http, news, "RS/008/2023", "2.0")
+
+
 def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows(
     tmp_path, monkeypatch
 ) -> None:

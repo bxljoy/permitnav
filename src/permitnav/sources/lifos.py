@@ -167,7 +167,8 @@ def _resolve_document(
         text = page.content.decode("utf-8", errors="replace")
         title = _page_title(text)
         found = VERSION.search(title)
-        if rs in title and found and _normal_version(found.group(1)) == version:
+        page_version = _normal_version(found.group(1)) if found else "1.0"
+        if rs in title and page_version == version:
             return document_id, title, text
     raise Public(f"{announcement_url}: no linked document is {rs} version {version}")
 

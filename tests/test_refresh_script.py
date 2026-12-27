@@ -131,3 +131,54 @@ def test_green_refresh_reports_new_lifos_papers_without_raising_an_error(tmp_pat
     infos = [msg for sev, msg in reports if sev == "INFO"]
     assert any(m == "refresh: no changes" for m in infos)
     assert any("RS/014/2026" in m and "import-lifos-feed" in m for m in infos)
+
+
+def test_large_batch_of_migrationsverket_failures_never_triggers_sigpipe_and_runs_checks(
+    tmp_path: Path,
+) -> None:
+    """Thousands of individual `  failed: ...` lines exceed pipe buffers; `refresh.sh` must
+    not abort with SIGPIPE (141) under `set -euo pipefail`, must capture the `  failed:` lines,
+    and must still run the retrieval and golden-drift checks afterward."""
+    many_failures = "\n".join(
+        f"  failed: https://www.migrationsverket.se/page-{i}.html: HTTP 503" for i in range(4000)
+    )
+    ingest_tail = "\n".join(f"ingest line {i}: 0 new, 100 unchanged" for i in range(45))
+    output = (
+        "== fetch migrationsverket\n"
+        f"{many_failures}\n"
+        "migrationsverket: 0 fetched, 0 gone, 4000 failed\n"
+        "== ingest\n"
+        f"{ingest_tail}\n"
+        "REFRESH SUMMARY: no changes; failed: fetch migrationsverket\n"
+    )
+    rc, stdout, reports = _run_refresh(tmp_path, output, refresh_rc=1)
+    assert rc == 0
+    errors = [msg for sev, msg in reports if sev == "ERROR"]
+    assert len(errors) == 1
+    assert "failed: https://www.migrationsverket.se/page-0.html: HTTP 503" in errors[0]
+    assert "  failed: https://www.migrationsverket.se/page-0.html: HTTP 503" in stdout
+    # Retrieval eval and both golden-drift checks still ran and logged INFO.
+    infos = [msg for sev, msg in reports if sev == "INFO"]
+    assert any(m.startswith("refresh eval: gate passed") for m in infos)
+    assert sum(m.startswith("refresh drift:") for m in infos) == 2
+
+
+def test_empty_or_progress_only_failed_refresh_still_runs_eval_and_drift_checks(
+    tmp_path: Path,
+) -> None:
+    for case, log_output in (
+        ("empty", ""),
+        (
+            "progress_only",
+            "  1/2 pages (with English versions)\r  2/2 pages (with English versions)\n",
+        ),
+    ):
+        sub = tmp_path / case
+        sub.mkdir()
+        rc, _, reports = _run_refresh(sub, log_output, refresh_rc=1)
+        assert rc == 0
+        errors = [msg for sev, msg in reports if sev == "ERROR"]
+        assert len(errors) == 1 and "refresh: a step failed (no summary)" in errors[0]
+        infos = [msg for sev, msg in reports if sev == "INFO"]
+        assert any(m.startswith("refresh eval: gate passed") for m in infos)
+        assert sum(m.startswith("refresh drift:") for m in infos) == 2

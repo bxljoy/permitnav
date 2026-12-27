@@ -98,8 +98,15 @@ set -e
 # grep finds nothing on most days (no changes): never let that end the script.
 summary=$({ grep '^REFRESH SUMMARY:' "$log" || true; } | tail -1 | sed 's/^REFRESH SUMMARY: //')
 changed=$({ grep '^  changed: ' "$log" || true; } | sed 's/^  changed: //' | head -20 | paste -sd, -)
-FAIL_LINES='(: failed:| crashed:|not ingested|not read(able)?:|nothing downloaded|not downloaded|PDFs? missing)'
-reasons=$({ tr '\r' '\n' < "$log" | sed 's/^  //' | grep -E "$FAIL_LINES" || true; } | awk '!seen[$0]++' | head -3 | paste -sd';' - | sed 's/;/; /g')
+FAIL_LINES='((^ *|: )failed:| crashed:|not ingested|not read(able)?:|nothing downloaded|not downloaded|PDFs? missing)'
+reasons=$(
+  tr '\r' '\n' < "$log" \
+    | sed 's/^  //' \
+    | { grep -E "$FAIL_LINES" || true; } \
+    | awk '!seen[$0]++ && ++n <= 3 { print }' \
+    | paste -sd';' - \
+    | sed 's/;/; /g'
+)
 new_papers=$({ tr '\r' '\n' < "$log" | grep '^NEW POSITION PAPER ' || true; } | sed 's/^NEW POSITION PAPER (not in the review file): //' | paste -sd';' - | sed 's/;/; /g')
 # After an explicit ERROR report the script exits 0: the service's OnFailure unit then
 # reports only kills and crashes, not a second time for a failure already reported.
@@ -116,9 +123,10 @@ if [ "$refresh" -ne 0 ]; then
   # Not marked as reported: an unexpected stop in the checks below is still reported as one.
   report ERROR "refresh: a step failed (${summary:-no summary})${reasons:+: $reasons}; journalctl -u permitnav-refresh has the log; the checks below still run"
   # Early fetch failures sit above the ingest/index lines that `tail -40` keeps, and `\r`
-  # progress lines turn into `[blob data]` in journald if printed raw.
-  { tr '\r' '\n' < "$log" | grep -E "$FAIL_LINES" || true; } | head -40
-  tr '\r' '\n' < "$log" | grep -v '^  [0-9]*/[0-9]* pages (with English versions)$' | tail -40
+  # progress lines turn into `[blob data]` in journald if printed raw. `awk` drains stdin so
+  # `set -o pipefail` never sees SIGPIPE (141), and `sed` exits 0 even on empty output.
+  tr '\r' '\n' < "$log" | { grep -E "$FAIL_LINES" || true; } | awk '++n <= 40 { print }'
+  tr '\r' '\n' < "$log" | sed '/^  [0-9]*\/[0-9]* pages (with English versions)$/d' | tail -40
 else
   report INFO "refresh: ${summary:-no summary}${changed:+; units: $changed}"
 fi
