@@ -38,16 +38,20 @@ class Model:
 
 
 class Hub:
-    """huggingface_hub, as far as it is used here. `cached`: the model's files on disk."""
+    """huggingface_hub, as far as it is used here. `cached`: the model's files on disk, in
+    the cache in `folder` (None: the default one)."""
 
     def __init__(self, cached: tuple[str, ...]) -> None:
         self.cached = cached
+        self.folder: str | None = None
         self.constants = SimpleNamespace(HF_HUB_OFFLINE=False)
         self.not_upstream: tuple[str, ...] = ()  # known not to be in the repository
         self._no_such_file = object()  # the library's marker for those, which is not None
 
-    def try_to_load_from_cache(self, _model: str, name: str) -> str | object | None:
-        if name in self.cached:
+    def try_to_load_from_cache(
+        self, _model: str, name: str, cache_dir: str | None = None
+    ) -> str | object | None:
+        if name in self.cached and cache_dir == self.folder:
             return f"/models/{name}"
         return self._no_such_file if name in self.not_upstream else None
 
@@ -56,6 +60,7 @@ class Hub:
 def libraries(monkeypatch: pytest.MonkeyPatch):
     def install(cached: tuple[str, ...] = MODEL_FILES, model: type = Model) -> Hub:
         hub = Hub(cached)
+        monkeypatch.delenv("SENTENCE_TRANSFORMERS_HOME", raising=False)
         monkeypatch.setitem(sys.modules, "torch", SimpleNamespace())
         monkeypatch.setitem(
             sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=model)
@@ -110,6 +115,32 @@ def test_the_model_is_loaded_offline_only_when_all_of_it_is_here(
     BgeM3Embedder(device="cpu")
     assert seen == [expected]
     assert hub.constants.HF_HUB_OFFLINE is False  # another model can still be downloaded
+
+
+@pytest.mark.parametrize(
+    ("configured", "model_is_in", "offline_load"),
+    [
+        ("/own", "/own", True),
+        ("/own", None, False),  # complete in the default cache, which is not the one used
+        (None, "/own", False),
+        (None, None, True),
+    ],
+)
+def test_the_cache_that_is_checked_is_the_one_the_model_is_loaded_from(
+    libraries, monkeypatch, configured: str | None, model_is_in: str | None, offline_load: bool
+) -> None:
+    seen: list[tuple[str | None, bool]] = []
+
+    class Watched(Model):
+        def __init__(self, *_, cache_folder=None, local_files_only=False, **__) -> None:
+            super().__init__()
+            seen.append((cache_folder, local_files_only))
+
+    libraries(MODEL_FILES, Watched).folder = model_is_in
+    if configured:
+        monkeypatch.setenv("SENTENCE_TRANSFORMERS_HOME", configured)
+    BgeM3Embedder(device="cpu")
+    assert seen == [(configured, offline_load)]
 
 
 def test_a_file_that_is_missing_after_all_is_fetched(libraries, caplog) -> None:
