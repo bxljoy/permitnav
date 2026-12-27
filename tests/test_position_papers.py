@@ -83,660 +83,57 @@ def test_the_review_file_keeps_decisions_and_follows_new_versions() -> None:
     assert any(r["key"] == "RS/025/2021" for r in again)  # papers not in new results stay
 
 
-def test_a_revision_that_adds_a_missing_rs_number_matches_its_title_row() -> None:
-    """RS/003/2025 v3.0 (doc 50346) omitted the RS number from its title; v4.0 added it."""
-    papers = curate(parse_results(RESULTS))
-    first = merge_review(papers, [])
+def test_a_similar_title_never_moves_a_decision_until_a_person_writes_the_rs_number() -> None:
+    """RS/003/2025 v3.0 (doc 50346) had no RS number in its title; v4.0 has it."""
+    first = merge_review(curate(parse_results(RESULTS)), [])
     old = next(r for r in first if r["document_id"] == "50346")
     assert old["rs"] == "" and old["decision"] == "exclude"
-    v4 = LifosHit(
-        50461,
-        "Rättsligt ställningstagande. Sökningar i misstanke- och belastningsregister"
-        " (version 4.0) - RS/003/2025",
-        "RS/003/2025",
-        "4.0",
-        date(2026, 12, 14),
-        "Migrationsverket",
-    )
+    old["decision"] = "include"  # unlike the suggestion, so that a moved decision would show
+    v4 = LifosHit(50461, "Rättsligt ställningstagande. Sökningar i misstanke- och"
+                  " belastningsregister (version 4.0) - RS/003/2025", "RS/003/2025", "4.0",
+                  date(2026, 12, 14), "Migrationsverket")  # fmt: skip
+
+    apart = {r["document_id"]: r for r in merge_review(curate([v4]), first)}
+    assert len(apart) == len(first) + 1
+    assert apart["50346"] == old
+    assert (apart["50461"]["decision"], apart["50461"]["superseded"]) == ("exclude", "")
+
+    old["key"] = old["rs"] = "RS/003/2025"  # a person says it is the same paper
     merged = merge_review(curate([v4]), first)
-    assert len(merged) == len(first)  # upgraded in place, not duplicated
-    updated = next(r for r in merged if r["key"] == "RS/003/2025")
-    assert (updated["decision"], updated["rs"], updated["version"], updated["document_id"]) == (
-        "exclude",
-        "RS/003/2025",
-        "4.0",
-        "50461",
-    )
-    assert updated["superseded"] == "50346"
+    assert len(merged) == len(first)
+    row = next(r for r in merged if r["key"] == "RS/003/2025")
+    assert (row["decision"], row["version"], row["document_id"], row["superseded"]) == (
+        "include", "4.0", "50461", "50346",
+    )  # fmt: skip
 
-    # Re-importing saved search results that still hold the older title-only v3.0 hit (50346)
-    # matches the upgraded RS/003/2025 row instead of recreating a duplicate title-only row.
-    reimported = merge_review(curate(parse_results(RESULTS)), merged)
-    assert len(reimported) == len(merged)
-    assert not [r for r in reimported if r["document_id"] == "50346"]
-    still_v4 = next(r for r in reimported if r["key"] == "RS/003/2025")
-    assert (still_v4["document_id"], still_v4["superseded"]) == ("50461", "50346")
-
-    # Importing both v4 (with RS) and v3 (without RS) in a single batch also merges them.
-    single_batch = {r["key"]: r for r in merge_review(curate([*parse_results(RESULTS), v4]), [])}
-    assert "RS/003/2025" in single_batch
-    assert "Rättsligt ställningstagande. Sökningar i misstanke- och belastningsregister" not in (
-        single_batch
-    )
-    assert single_batch["RS/003/2025"]["superseded"] == "50346"
+    # The saved results still hold document 50346 without its number: no second row for it.
+    assert merge_review(curate(parse_results(RESULTS)), merged) == merged
 
 
-def test_an_older_hit_with_an_rs_number_backfills_rs_on_a_newer_title_only_row(tmp_path) -> None:
-    """When a newer title-only row (even one decided `include`) meets an older version that
-    carries the RS number, the newer document stays current while `rs` and `key` are updated so
-    `in_scope()` includes it in the corpus."""
-    import csv
-
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources.lifos import in_scope
-
-    initial = merge_review(curate(parse_results(RESULTS)), [])
-    for r in initial:
-        if r["document_id"] == "50346":
-            r["decision"] = "include"  # newer v3.0 (50346), title omitted RS number
-    older_v2 = LifosHit(
-        49000,
-        "Rättsligt ställningstagande. Sökningar i misstanke- och belastningsregister"
-        " (version 2.0) - RS/003/2025",
-        "RS/003/2025",
-        "2.0",
-        date(2025, 3, 1),
-        "Migrationsverket",
-    )
-    merged = merge_review(curate([older_v2]), initial)
-    row = next(r for r in merged if r["document_id"] == "50346")
-    assert (row["key"], row["rs"], row["version"], row["superseded"]) == (
-        "RS/003/2025",
-        "RS/003/2025",
-        "3.0",
-        "49000",
-    )
-    csv_path = tmp_path / "papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(merged)
-    scope = in_scope(csv_path)
-    assert scope["RS/003/2025"].document_id == 50346 and scope["RS/003/2025"].version == "3.0"
-
-
-def test_ambiguous_titles_never_steal_an_exact_rs_match_or_override_an_exclusion(tmp_path) -> None:
-    """When two RS numbers and a newer title-only hit share a normalized title, the title-only
-    hit must not claim an existing excluded RS row ahead of its incoming exact RS match."""
-    import csv
-
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources.lifos import in_scope
-
+def test_papers_that_share_a_title_keep_their_own_rows_and_decisions() -> None:
     shared = "Rättsligt ställningstagande. Förlängning av uppehållstillstånd på grund av anknytning"
     existing = merge_review(
         curate([LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
                          date(2025, 1, 10), "Migrationsverket")]),
         [],
     )  # fmt: skip
-    existing[0]["decision"] = (
-        "exclude"  # manual exclusion of an otherwise `include`-suggested title
-    )
-
-    incoming = curate([
-        LifosHit(50003, f"{shared} (version 3.0)", None, "3.0",
-                 date(2026, 12, 15), "Migrationsverket"),
-        LifosHit(50002, f"{shared} - RS/020/2026 (version 1.0)", "RS/020/2026", "1.0",
-                 date(2026, 12, 1), "Migrationsverket"),
-        LifosHit(50001, f"{shared} - RS/010/2025 (version 2.0)", "RS/010/2025", "2.0",
-                 date(2026, 11, 1), "Migrationsverket"),
-    ])  # fmt: skip
-    merged = merge_review(incoming, existing)
-    rs_010 = [r for r in merged if r["rs"] == "RS/010/2025"]
-    assert len(rs_010) == 1  # never duplicated
-    assert (rs_010[0]["decision"], rs_010[0]["version"], rs_010[0]["document_id"]) == (
-        "exclude",
-        "2.0",
-        "50001",
-    )
-    csv_path = tmp_path / "papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(merged)
-    assert "RS/010/2025" not in in_scope(csv_path)
-
-
-def test_curate_does_not_assign_unnumbered_hit_to_new_rs_when_existing_has_competing_rs(
-    tmp_path,
-) -> None:
-    """With an excluded RS/010/2025 already in `existing`, importing RS/020/2026 alongside a
-    newer unnumbered revision of RS/010/2025 with the same title must not attach the unnumbered
-    document (50003) to RS/020/2026."""
-    import csv
-
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources.lifos import in_scope
-
-    shared = "Rättsligt ställningstagande. Förlängning av uppehållstillstånd på grund av anknytning"
-    existing = merge_review(
-        curate([LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
-                         date(2025, 1, 10), "Migrationsverket")]),
-        [],
-    )  # fmt: skip
-    existing[0]["decision"] = "exclude"
-
-    incoming = curate([
-        LifosHit(50003, f"{shared} (version 3.0)", None, "3.0",
-                 date(2026, 12, 15), "Migrationsverket"),
-        LifosHit(50002, f"{shared} - RS/020/2026 (version 1.0)", "RS/020/2026", "1.0",
-                 date(2026, 12, 1), "Migrationsverket"),
-    ])  # fmt: skip
-    merged = merge_review(incoming, existing)
-    by_key = {r["key"]: r for r in merged}
-    assert by_key["RS/010/2025"]["decision"] == "exclude"
-    assert by_key["RS/020/2026"]["document_id"] == "50002"  # never hijacked by 50003
-    assert by_key[shared]["document_id"] == "50003" and by_key[shared]["rs"] == ""
-
-    csv_path = tmp_path / "papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(merged)
-    scope = in_scope(csv_path)
-    assert all(k.document_id != 50003 for k in scope.values())
-
-
-def test_ambiguous_title_only_exclusion_does_not_suppress_new_paper_notice(
-    tmp_path, monkeypatch
-) -> None:
-    """When a legacy title-only exclusion and an existing RS-numbered paper share a title, a
-    newly announced paper with another RS number and the same title must still emit
-    NEW POSITION PAPER."""
-    import csv
-
-    from permitnav.cli import _fetch_lifos
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources import lifos as lifos_source
-    from permitnav.sources.lifos import FEED
-
-    shared = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    rows = [
-        *merge_review(
-            curate([
-                LifosHit(50159, "Rättsligt ställningstagande. Särskilda krav för att beviljas"
-                         " permanent uppehållstillstånd - RS/084/2021 (version 8.0)",
-                         "RS/084/2021", "8.0", date(2026, 7, 12), "Migrationsverket"),
-                LifosHit(40001, f"{shared} (version 1.0)", None, "1.0",
-                         date(2024, 1, 10), "Migrationsverket"),
-            ]),
-            [],
-        ),
-        *merge_review(
-            curate([
-                LifosHit(40002, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
-                         date(2025, 5, 1), "Migrationsverket"),
-            ]),
-            [],
-        ),
-    ]  # fmt: skip
-    for r in rows:
-        if r["key"] != "RS/084/2021":
-            r["decision"] = "exclude"
-
-    csv_path = tmp_path / "position_papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
-
-    news = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026.html"
-    rss = (
-        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
-        f"<item><title>{shared} - RS/020/2026 (version 1.0)</title><link>{news}</link></item>"
-        "</channel></rss>"
-    ).encode()
-    http = FakeHttp({
-        FEED: rss,
-        DOC.format(50159): b"documentAttachmentId=8000 Huvuddokument: documentAttachmentId=8000",
-        "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
-    })  # fmt: skip
-    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
-    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
-    printed: list[str] = []
-    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
-    assert _fetch_lifos(http) == []
-    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
-
-
-def test_failed_feed_item_still_counts_toward_title_ambiguity_during_feed_import(tmp_path) -> None:
-    """If two feed items share a title with a legacy title-only exclusion and one lookup fails
-    (e.g. HTTP 503), `import-lifos-feed` must not transfer the legacy exclusion onto the item
-    that succeeded."""
-    import argparse
-    import csv
-
-    from permitnav.cli import cmd_import_lifos_feed
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources.lifos import FEED
-
-    shared = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    initial = merge_review(
-        curate([LifosHit(40001, f"{shared} (version 1.0)", None, "1.0",
-                         date(2024, 1, 10), "Migrationsverket")]),
-        [],
-    )  # fmt: skip
-    initial[0]["decision"] = "exclude"
-    csv_path = tmp_path / "position_papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(initial)
-
-    news_503 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-010-2025.html"
-    news_ok = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026.html"
-    rss = (
-        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
-        f"<item><title>{shared} - RS/010/2025 (version 1.0)</title><link>{news_503}</link></item>"
-        f"<item><title>{shared} - RS/020/2026 (version 1.0)</title><link>{news_ok}</link></item>"
-        "</channel></rss>"
-    ).encode()
-    # news_503 is missing from FakeHttp -> returns 404/failure; news_ok resolves to 50020.
-    http = FakeHttp({
-        FEED: rss,
-        news_ok: b'<a href="/dokument?documentSummaryId=50020">doc</a>',
-        DOC.format(50020): (
-            f"<b>{shared} - RS/020/2026 (version 1.0)</b>"
-            "<div>Upphovsdat: </div><div>2026-12-18</div>"
-        ).encode(),
-    })  # fmt: skip
-    rc = cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http))
-    assert rc == 1
-    with csv_path.open(encoding="utf-8", newline="") as f:
-        by_key = {r["key"]: r for r in csv.DictReader(f)}
-    # Legacy exclusion stayed on its title-only row; RS/020/2026 stayed undecided for review.
-    assert by_key[shared]["decision"] == "exclude"
-    assert by_key["RS/020/2026"]["decision"] == ""
-
-
-def test_same_version_title_only_hit_never_replaces_a_numbered_document() -> None:
-    """A title-only v1.0 hit (50003) matching an existing numbered v1.0 row (40001) must keep
-    numbered document 40001 as current and record 50003 in `superseded`."""
-    shared = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    existing = merge_review(
-        curate([LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
-                         date(2025, 1, 10), "Migrationsverket")]),
-        [],
-    )  # fmt: skip
-    existing[0]["decision"] = "include"
-
-    title_only_same_ver = curate([
-        LifosHit(50003, f"{shared} (version 1.0)", None, "1.0",
-                 date(2026, 12, 15), "Migrationsverket"),
-    ])  # fmt: skip
-    merged = merge_review(title_only_same_ver, existing)
-    assert len(merged) == 1
-    assert (merged[0]["key"], merged[0]["document_id"], merged[0]["superseded"]) == (
-        "RS/010/2025",
-        "40001",
-        "50003",
-    )
-
-    # Same guarantee when both arrive together in one batch.
-    both = merge_review(
+    existing[0]["decision"] = "exclude"  # against the title's suggestion
+    merged = merge_review(
         curate([
-            LifosHit(50003, f"{shared} (version 1.0)", None, "1.0",
+            LifosHit(50003, f"{shared} (version 3.0)", None, "3.0",
                      date(2026, 12, 15), "Migrationsverket"),
-            LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
-                     date(2025, 1, 10), "Migrationsverket"),
+            LifosHit(50002, f"{shared} - RS/020/2026 (version 1.0)", "RS/020/2026", "1.0",
+                     date(2026, 12, 1), "Migrationsverket"),
+            LifosHit(50001, f"{shared} - RS/010/2025 (version 2.0)", "RS/010/2025", "2.0",
+                     date(2026, 11, 1), "Migrationsverket"),
         ]),
-        [],
+        existing,
     )  # fmt: skip
-    assert len(both) == 1
-    assert (both[0]["key"], both[0]["document_id"], both[0]["superseded"]) == (
-        "RS/010/2025",
-        "40001",
-        "50003",
-    )
-
-
-def test_failed_feed_lookup_blocks_aliasing_even_when_rss_and_document_titles_differ(
-    tmp_path, monkeypatch
-) -> None:
-    """Two RSS announcements share extra wording (`Skriv rubriken här.`), RS/010/2025 fails
-    with HTTP 503, and RS/020/2026's resolved document page omits that extra wording (matching
-    a legacy title-only exclusion): RS/020/2026 must still be treated as ambiguous and stay
-    undecided so the next refresh announces it."""
-    import argparse
-    import csv
-
-    from permitnav.cli import _fetch_lifos, cmd_import_lifos_feed
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources import lifos as lifos_source
-    from permitnav.sources.lifos import FEED
-
-    doc_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    rss_suffix = "Skriv rubriken här."
-    initial = merge_review(
-        curate([
-            LifosHit(50159, "Rättsligt ställningstagande. Särskilda krav för att beviljas"
-                     " permanent uppehållstillstånd - RS/084/2021 (version 8.0)",
-                     "RS/084/2021", "8.0", date(2026, 7, 12), "Migrationsverket"),
-            LifosHit(40001, f"{doc_title} (version 1.0)", None, "1.0",
-                     date(2024, 1, 10), "Migrationsverket"),
-        ]),
-        [],
-    )  # fmt: skip
-    for r in initial:
-        if r["key"] != "RS/084/2021":
-            r["decision"] = "exclude"
-    csv_path = tmp_path / "position_papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(initial)
-
-    news_503 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-010-2025.html"
-    news_ok = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026.html"
-    rss = (
-        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
-        f"<item><title>{doc_title} - RS/010/2025 (version 1.0){rss_suffix}</title>"
-        f"<link>{news_503}</link></item>"
-        f"<item><title>{doc_title} - RS/020/2026 (version 1.0){rss_suffix}</title>"
-        f"<link>{news_ok}</link></item>"
-        "</channel></rss>"
-    ).encode()
-    http = FakeHttp({
-        FEED: rss,
-        news_ok: b'<a href="/dokument?documentSummaryId=50020">doc</a>',
-        DOC.format(50020): (
-            f"<b>{doc_title} - RS/020/2026 (version 1.0)</b>"
-            "<div>Upphovsdat: </div><div>2026-12-18</div>"
-        ).encode(),
-        DOC.format(50159): b"documentAttachmentId=8000 Huvuddokument: documentAttachmentId=8000",
-        "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
-    })  # fmt: skip
-
-    rc = cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http))
-    assert rc == 1
-    with csv_path.open(encoding="utf-8", newline="") as f:
-        by_key = {r["key"]: r for r in csv.DictReader(f)}
-    assert by_key[doc_title]["decision"] == "exclude"
-    assert by_key["RS/020/2026"]["decision"] == ""
-
-    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
-    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
-    printed: list[str] = []
-    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
-    assert _fetch_lifos(http) == []
-    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
-
-
-def test_historical_superseded_titles_participate_in_ambiguity_checks() -> None:
-    """When RS/010/2025 used a legacy title in v1 (`paper.superseded`) and changed its title in
-    v2 (`paper.latest`), while RS/020/2026 also uses the legacy title, the legacy exclusion
-    must not be assigned to RS/020/2026."""
-    legacy_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    renamed_title = "Rättsligt ställningstagande. Kontroller och uppföljning i ärenden"
-    existing = merge_review(
-        curate([LifosHit(40000, f"{legacy_title} (version 1.0)", None, "1.0",
-                         date(2023, 5, 1), "Migrationsverket")]),
-        [],
-    )  # fmt: skip
-    existing[0]["decision"] = "exclude"
-
-    saved_results = curate([
-        LifosHit(40001, f"{legacy_title} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
-                 date(2024, 1, 10), "Migrationsverket"),
-        LifosHit(40002, f"{renamed_title} - RS/010/2025 (version 2.0)", "RS/010/2025", "2.0",
-                 date(2026, 6, 1), "Migrationsverket"),
-        LifosHit(50020, f"{legacy_title} - RS/020/2026 (version 1.0)", "RS/020/2026", "1.0",
-                 date(2026, 12, 1), "Migrationsverket"),
-    ])  # fmt: skip
-    merged = merge_review(saved_results, existing)
-    by_key = {r["key"]: r for r in merged}
-    assert by_key[legacy_title]["decision"] == "exclude"
-    assert by_key["RS/020/2026"]["decision"] == ""  # review suggestion -> left undecided
-    assert by_key["RS/010/2025"]["decision"] == ""
-
-
-def test_historical_titles_persist_across_separate_imports_and_block_later_exclusion_transfer() -> (
-    None
-):
-    """Import 1 brings RS/010/2025 v1 under `legacy_title`; Import 2 renames RS/010/2025 to
-    `renamed_title` in v2; Import 2.5 imports a distinct unnumbered paper titled `legacy_title`
-    (which must stay a separate row rather than merging into RS/010/2025 via its former title,
-    even at a higher version); after the curator excludes that unnumbered row, Import 3
-    introduces RS/020/2026 with `legacy_title`, which must not inherit the exclusion either."""
-    legacy_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    renamed_title = "Rättsligt ställningstagande. Kontroller och uppföljning i ärenden"
-
-    step1 = merge_review(
-        curate([LifosHit(40001, f"{legacy_title} - RS/010/2025 (version 1.0)", "RS/010/2025",
-                         "1.0", date(2024, 1, 10), "Migrationsverket")]),
-        [],
-    )  # fmt: skip
-    step1[0]["decision"] = "include"
-    step2 = merge_review(
-        curate([LifosHit(40002, f"{renamed_title} - RS/010/2025 (version 2.0)", "RS/010/2025",
-                         "2.0", date(2025, 6, 1), "Migrationsverket")]),
-        step1,
-    )  # fmt: skip
-    assert step2[0]["former_titles"] == legacy_title
-
-    # Importing a distinct unnumbered v3.0 paper with the old title creates its own row
-    # instead of merging into RS/010/2025 or replacing RS/010/2025's numbered document.
-    with_unnumbered = merge_review(
-        curate([LifosHit(40003, f"{legacy_title} (version 3.0)", None, "3.0",
-                         date(2026, 2, 1), "Migrationsverket")]),
-        step2,
-    )  # fmt: skip
-    assert len(with_unnumbered) == 2
-    by_key_mid = {r["key"]: r for r in with_unnumbered}
-    assert by_key_mid["RS/010/2025"]["document_id"] == "40002"
-    assert by_key_mid[legacy_title]["document_id"] == "40003"
-    by_key_mid[legacy_title]["decision"] = "exclude"
-
-    step3 = merge_review(
-        curate([LifosHit(50020, f"{legacy_title} - RS/020/2026 (version 1.0)", "RS/020/2026",
-                         "1.0", date(2026, 12, 1), "Migrationsverket")]),
-        with_unnumbered,
-    )  # fmt: skip
-    by_key = {r["key"]: r for r in step3}
-    assert by_key[legacy_title]["decision"] == "exclude"
-    assert by_key["RS/020/2026"]["decision"] == ""
-
-
-def test_explicitly_undecided_rs_row_keeps_emitting_new_paper_notice_even_if_rss_title_matches(
-    tmp_path, monkeypatch
-) -> None:
-    """Before AND after import: a brand-new RS/020/2026 with RSS title matching a legacy
-    title-only exclusion `rss_only_title` and document title colliding with RS/010/2025
-    (`doc_shared_title`) must emit NEW POSITION PAPER before any manual import (prompting the
-    first import), leave RS/020/2026 undecided on import, and keep emitting NEW POSITION PAPER
-    afterward."""
-    import argparse
-    import csv
-
-    from permitnav.cli import _fetch_lifos, cmd_import_lifos_feed
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources import lifos as lifos_source
-    from permitnav.sources.lifos import FEED
-
-    rss_only_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser extra"
-    doc_shared_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    initial = [
-        *merge_review(
-            curate([
-                LifosHit(50159, "Rättsligt ställningstagande. Särskilda krav för att beviljas"
-                         " permanent uppehållstillstånd - RS/084/2021 (version 8.0)",
-                         "RS/084/2021", "8.0", date(2026, 7, 12), "Migrationsverket"),
-                LifosHit(40000, f"{rss_only_title} (version 1.0)", None, "1.0",
-                         date(2023, 5, 1), "Migrationsverket"),
-                LifosHit(40001, f"{doc_shared_title} - RS/010/2025 (version 1.0)",
-                         "RS/010/2025", "1.0", date(2025, 1, 10), "Migrationsverket"),
-            ]),
-            [],
-        ),
-    ]  # fmt: skip
-    for r in initial:
-        if r["key"] != "RS/084/2021":
-            r["decision"] = "exclude"
-
-    csv_path = tmp_path / "position_papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(initial)
-
-    news_ok = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026.html"
-    rss = (
-        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
-        f"<item><title>{rss_only_title} - RS/020/2026 (version 1.0)</title>"
-        f"<link>{news_ok}</link></item>"
-        "</channel></rss>"
-    ).encode()
-    http = FakeHttp({
-        FEED: rss,
-        news_ok: b'<a href="/dokument?documentSummaryId=50020">doc</a>',
-        DOC.format(50020): (
-            f"<b>{doc_shared_title} - RS/020/2026 (version 1.0)</b>"
-            "<div>Upphovsdat: </div><div>2026-12-18</div>"
-        ).encode(),
-        DOC.format(50159): b"documentAttachmentId=8000 Huvuddokument: documentAttachmentId=8000",
-        "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
-    })  # fmt: skip
-
-    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
-    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
-    printed: list[str] = []
-    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
-
-    # Before any manual import: `_fetch_lifos` checks the document page title, sees it differs
-    # from `rss_only_title` (and collides with RS/010/2025), and emits NEW POSITION PAPER.
-    assert _fetch_lifos(http) == []
-    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
-
-    # Feed import sees RS/020/2026's document title collides with RS/010/2025 -> leaves undecided.
-    assert cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http)) == 0
-    with csv_path.open(encoding="utf-8", newline="") as f:
-        by_key = {r["key"]: r for r in csv.DictReader(f)}
-    assert by_key["RS/020/2026"]["decision"] == ""
-
-    # Next refresh sees RS/020/2026 is an explicitly undecided row in CSV and still announces it.
-    printed.clear()
-    assert _fetch_lifos(http) == []
-    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
-
-
-def test_newer_version_of_existing_paper_participates_in_refresh_notice_ambiguity_check(
-    tmp_path, monkeypatch
-) -> None:
-    """RS/010/2025 v1 is already in CSV under `old_title`; the feed announces RS/010/2025 v2
-    (whose document page renamed to `shared_title`, matching a legacy title-only exclusion) AND
-    a brand-new RS/020/2026 v1 (also titled `shared_title`): `_fetch_lifos` must resolve
-    RS/010/2025 v2 as well, see the collision, and emit NEW POSITION PAPER for RS/020/2026."""
-    import argparse
-    import csv
-
-    from permitnav.cli import _fetch_lifos, cmd_import_lifos_feed
-    from permitnav.parsing.lifos import COLUMNS
-    from permitnav.sources import lifos as lifos_source
-    from permitnav.sources.lifos import FEED
-
-    old_title = "Rättsligt ställningstagande. Äldre rubrik om ärenden"
-    shared_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    initial = merge_review(
-        curate([
-            LifosHit(50159, "Rättsligt ställningstagande. Särskilda krav för att beviljas"
-                     " permanent uppehållstillstånd - RS/084/2021 (version 8.0)",
-                     "RS/084/2021", "8.0", date(2026, 7, 12), "Migrationsverket"),
-            LifosHit(40000, f"{shared_title} (version 1.0)", None, "1.0",
-                     date(2023, 5, 1), "Migrationsverket"),
-            LifosHit(40001, f"{old_title} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
-                     date(2025, 1, 10), "Migrationsverket"),
-        ]),
-        [],
-    )  # fmt: skip
-    for r in initial:
-        if r["key"] != "RS/084/2021":
-            r["decision"] = "exclude"
-
-    csv_path = tmp_path / "position_papers.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(initial)
-
-    news_010_v2 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-010-2025-v2.html"
-    news_020_v1 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026-v1.html"
-    rss = (
-        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
-        f"<item><title>{old_title} - RS/010/2025 (version 2.0)</title>"
-        f"<link>{news_010_v2}</link></item>"
-        f"<item><title>{shared_title} - RS/020/2026 (version 1.0)</title>"
-        f"<link>{news_020_v1}</link></item>"
-        "</channel></rss>"
-    ).encode()
-    http = FakeHttp({
-        FEED: rss,
-        news_010_v2: b'<a href="/dokument?documentSummaryId=50010">doc</a>',
-        DOC.format(50010): (
-            f"<b>{shared_title} - RS/010/2025 (version 2.0)</b>"
-            "<div>Upphovsdat: </div><div>2026-12-10</div>"
-        ).encode(),
-        news_020_v1: b'<a href="/dokument?documentSummaryId=50020">doc</a>',
-        DOC.format(50020): (
-            f"<b>{shared_title} - RS/020/2026 (version 1.0)</b>"
-            "<div>Upphovsdat: </div><div>2026-12-18</div>"
-        ).encode(),
-        DOC.format(50159): b"documentAttachmentId=8000 Huvuddokument: documentAttachmentId=8000",
-        "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
-    })  # fmt: skip
-
-    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
-    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
-    printed: list[str] = []
-    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
-    assert _fetch_lifos(http) == []
-    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
-
-    assert cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http)) == 0
-    with csv_path.open(encoding="utf-8", newline="") as f:
-        by_key = {r["key"]: r for r in csv.DictReader(f)}
-    assert by_key["RS/020/2026"]["decision"] == ""
-
-
-def test_reimporting_known_superseded_document_id_after_rename_does_not_create_duplicate_row() -> (
-    None
-):
-    """Unnumbered doc 40000 (v1, `old_title`) is upgraded to RS/010/2025 v2 (`old_title`) and
-    then renamed in v3 (`new_title`, keeping 40000 in `superseded`): re-importing saved results
-    with unnumbered doc 40000 must match RS/010/2025 by `document_id` rather than creating a
-    duplicate row."""
-    old_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
-    new_title = "Rättsligt ställningstagande. Kontroller och uppföljning i ärenden"
-
-    v1_unnum = LifosHit(40000, f"{old_title} (version 1.0)", None, "1.0",
-                        date(2023, 5, 1), "Migrationsverket")  # fmt: skip
-    v2_rs = LifosHit(40001, f"{old_title} - RS/010/2025 (version 2.0)", "RS/010/2025", "2.0",
-                     date(2024, 6, 1), "Migrationsverket")  # fmt: skip
-    v3_renamed = LifosHit(40002, f"{new_title} - RS/010/2025 (version 3.0)", "RS/010/2025", "3.0",
-                          date(2025, 9, 1), "Migrationsverket")  # fmt: skip
-
-    rows = merge_review(curate([v1_unnum]), [])
-    rows[0]["decision"] = "exclude"
-    rows = merge_review(curate([v2_rs]), rows)
-    rows = merge_review(curate([v3_renamed]), rows)
-    assert len(rows) == 1 and rows[0]["superseded"] == "40001;40000"
-
-    reimported = merge_review(curate([v1_unnum]), rows)
-    assert len(reimported) == 1
-    assert (reimported[0]["key"], reimported[0]["document_id"], reimported[0]["superseded"]) == (
-        "RS/010/2025",
-        "40002",
-        "40001;40000",
-    )
+    assert [(r["key"], r["document_id"], r["decision"], r["superseded"]) for r in merged] == [
+        (shared, "50003", "include", ""),
+        ("RS/020/2026", "50002", "include", ""),
+        ("RS/010/2025", "50001", "exclude", "40001"),
+    ]
 
 
 # --- the paper's PDF ----------------------------------------------------------------------
@@ -940,9 +337,7 @@ def test_first_version_titles_without_a_version_suffix_resolve_as_1_0_only() -> 
         document_id_of(http, news, "RS/008/2023", "2.0")
 
 
-def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows(
-    tmp_path, monkeypatch
-) -> None:
+def test_import_lifos_feed_adds_new_papers_for_a_person_to_decide(tmp_path, monkeypatch) -> None:
     import argparse
     import csv
 
@@ -992,8 +387,7 @@ def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows
         "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
     })  # fmt: skip
 
-    # Before importing: RS/003/2025 v4.0 matches the excluded v3.0 title row (not reported),
-    # while RS/015/2026 is reported as a new unreviewed paper.
+    # Both are announced: RS/003/2025 too, although a row without an RS number has its title.
     monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
     monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
     capsys_out: list[str] = []
@@ -1001,7 +395,7 @@ def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows
     assert _fetch_lifos(http) == []
     printed = "\n".join(capsys_out)
     assert "RS/015/2026" in printed
-    assert "RS/003/2025" not in printed
+    assert "RS/003/2025" in printed
 
     # Importing the feed resolves RS/015/2026 and RS/003/2025, and skips RS/084/2021 v8.0
     # (news_cur is not even in FakeHttp, proving it was skipped as already current).
@@ -1009,10 +403,12 @@ def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows
     assert rc == 0
     with csv_path.open(encoding="utf-8", newline="") as f:
         rows = {r["key"]: r for r in csv.DictReader(f)}
-    assert rows["RS/003/2025"]["decision"] == "exclude"
+    # undecided, although the title suggests `exclude`; the row without a number is untouched
+    assert (rows["RS/003/2025"]["suggestion"], rows["RS/003/2025"]["decision"]) == ("exclude", "")
     assert rows["RS/003/2025"]["date"] == "2026-12-14"
-    assert rows["RS/003/2025"]["superseded"] == "50346"
-    assert rows["RS/015/2026"]["decision"] == ""  # suggestion is review -> person decides
+    unnumbered = [r for r in rows.values() if not r["rs"]]
+    assert [(r["document_id"], r["decision"]) for r in unnumbered] == [("50346", "exclude")]
+    assert rows["RS/015/2026"]["decision"] == ""
     assert rows["RS/015/2026"]["date"] == "2026-12-18"
     assert "  " not in rows["RS/015/2026"]["title"] and not rows["RS/015/2026"]["title"].endswith(
         ","
@@ -1022,6 +418,11 @@ def test_import_lifos_feed_merges_allowed_feed_items_and_matches_missing_rs_rows
     capsys_out.clear()
     _fetch_lifos(http)
     assert "RS/015/2026" in "\n".join(capsys_out)
+
+    # Importing again changes nothing.
+    before = csv_path.read_bytes()
+    assert cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http)) == 0
+    assert csv_path.read_bytes() == before
 
 
 def test_feed_text_is_unescaped_and_a_page_without_its_pdf_is_an_error(tmp_path) -> None:

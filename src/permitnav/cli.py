@@ -779,12 +779,10 @@ def _fetch_lifos(http) -> list[str]:
     papers not in the review file, and fetch each in-scope paper's latest version once."""
     import csv
 
-    from permitnav.parsing.lifos import _newer, curate, title_aliases, title_key
     from permitnav.sources.lifos import (
         REVIEW_FILE,
         Known,
         document_id_of,
-        feed_hit,
         fetch_feed,
         fetch_paper,
         latest_known,
@@ -797,54 +795,18 @@ def _fetch_lifos(http) -> list[str]:
         print(f"lifos: no papers marked include in {REVIEW_FILE}")
         return failed
     with REVIEW_FILE.open(encoding="utf-8", newline="") as f:
-        all_rows = list(csv.DictReader(f))
-    all_rs = {row["rs"] for row in all_rows if row.get("rs")}
-    known_versions = {r["rs"]: r["version"] for r in all_rows if r.get("rs") and r.get("version")}
-    reviewed = [row for row in all_rows if row.get("decision")]
-    decided = {row["rs"] for row in reviewed if row["rs"]}
+        # an undecided row is still announced, until a person decides
+        decided = {row["rs"] for row in csv.DictReader(f) if row["rs"] and row["decision"]}
     try:
         items = fetch_feed(http)
     except (RuntimeError, OSError, ValueError) as error:
         failed.append("lifos feed")
         print(f"lifos feed: failed: {error}")
         items = []
-    unnumbered_exclusions = [
-        row for row in reviewed if not row.get("rs") and row["decision"] == "exclude"
-    ]
-    unreviewed = [item for item in items if item.rs not in all_rs]
-    aliased_exclusions: set[str] = set()
-    if unnumbered_exclusions and unreviewed:
-        excluded_titles = {
-            title_key(row.get("title") or row["key"]) for row in unnumbered_exclusions
-        }
-        # Only inspect document pages when an unreviewed RSS title matches a legacy title-only
-        # exclusion; resolve newer versions of existing rows too (matching `import-lifos-feed`)
-        # so a renamed update is seen, and fail open if any pending document page fails.
-        if any(title_key(item.title) in excluded_titles for item in unreviewed):
-            pending = [
-                item
-                for item in items
-                if item.rs not in known_versions or _newer(item.version, known_versions[item.rs])
-            ]
-            resolved_hits = []
-            lookup_failed = False
-            for item in pending:
-                try:
-                    resolved_hits.append(feed_hit(http, item))
-                except (RuntimeError, OSError, ValueError):
-                    lookup_failed = True
-                    break
-            if not lookup_failed:
-                aliases = title_aliases(
-                    curate(resolved_hits), all_rows, [(item.title, item.rs) for item in items]
-                )
-                aliased_exclusions = {
-                    aliases[row["key"]] for row in unnumbered_exclusions if row["key"] in aliases
-                }
     for item in items:  # one item failing does not stop the others
         current = known.get(item.rs)
         if current is None:
-            if item.rs not in decided and (item.rs in all_rs or item.rs not in aliased_exclusions):
+            if item.rs not in decided:
                 print(f"NEW POSITION PAPER (not in the review file): {item.title}")
             continue
         if tuple(map(int, item.version.split("."))) <= tuple(map(int, current.version.split("."))):
@@ -1058,7 +1020,13 @@ def cmd_import_lifos_feed(args: argparse.Namespace) -> int:
             failed += 1
             print(f"lifos feed {item.rs} version {item.version}: failed: {error}")
     papers = curate(hits)
-    rows = merge_review(papers, existing, seen_rs=[(item.title, item.rs) for item in items])
+    rows = merge_review(papers, existing)
+    # A person decides each paper the feed adds: it may be one already decided under a row
+    # without an RS number, which the title's suggestion knows nothing of.
+    before = {row["key"] for row in existing}
+    for row in rows:
+        if row["key"] not in before:
+            row["decision"] = ""
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)

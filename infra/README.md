@@ -96,7 +96,9 @@ C="docker compose -f docker-compose.yml -f deploy/compose.prod.yml"
   `sudo $C exec db psql -U permitnav -c "SELECT observed_at, kind, unit_id FROM change_log ORDER BY id DESC LIMIT 20"`.
   New Lifos position papers not yet in `curation/position_papers.csv` are logged as `INFO`
   (`refresh lifos: new position papers ...`); run `permitnav import-lifos-feed` locally, fill
-  in any undecided `review` rows, and open a pull request.
+  in `decision` on the new rows, and open a pull request. Papers are matched by RS number only.
+  If a new paper is a later version of a row without an RS number, write the number in that
+  row's `key` and `rs` first, then run the import: the row and its decision are kept.
   To run it now: `sudo systemctl start permitnav-refresh.service`.
 - **After a change to how web pages are read** (`parsing.webpage.READING` raised): the stored
   page sections must be read again before the next refresh, or its ingest refuses the pages

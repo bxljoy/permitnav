@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
@@ -114,14 +113,6 @@ class Paper:
     suggestion: str  # include | exclude | review
 
 
-def title_key(title: str) -> str:
-    """The paper's title without its RS number or '(version …)' suffix, so a later revision
-    that adds a previously omitted RS number still matches its existing row."""
-    without_version = re.sub(r"\s*\(\s*version[^)]*\)\s*", " ", title, flags=re.I)
-    without_rs = re.sub(r"\s*-?\s*RS/\d{3}/\d{4}\b", " ", without_version)
-    return re.sub(r"\s+", " ", without_rs).strip(" -")
-
-
 def paper_key(hit: LifosHit) -> str:
     if hit.rs:
         return hit.rs
@@ -165,300 +156,63 @@ def curate(hits: list[LifosHit]) -> list[Paper]:
 
 COLUMNS: tuple[str, ...] = (
     "decision", "suggestion", "key", "rs", "version", "date", "document_id", "topics", "title",
-    "url", "superseded", "former_titles",
+    "url", "superseded",
 )  # fmt: skip
 
 
-def _split_former_titles(value: str | None) -> list[str]:
-    return [t for t in (value or "").split("|") if t]
-
-
-def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> list[Paper]:
-    """Merge incoming title-only and RS-numbered Paper entries that map to the same canonical
-    RS key once `merge_review` has verified no competing RS number exists in `existing`."""
-    if not aliases:
-        return papers
-    grouped: dict[str, list[LifosHit]] = {}
-    passthrough: list[Paper] = []
-    for paper in papers:
-        target_key = aliases.get(paper.key, paper.key)
-        if target_key != paper.key or paper.key in aliases.values():
-            grouped.setdefault(target_key, []).extend([paper.latest, *paper.superseded])
-        else:
-            passthrough.append(paper)
-    combined = list(passthrough)
-    for key, versions in grouped.items():
-        ordered = sorted(
-            {h.document_id: h for h in versions}.values(),
-            key=lambda h: (version_order(h), bool(h.rs), h.date or date.min),
-            reverse=True,
-        )
-        topics, suggestion = classify(ordered[0].title)
-        combined.append(Paper(key, ordered[0], tuple(ordered[1:]), topics, suggestion))
-    return sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True)
-
-
-def _route_known_document_ids(
-    papers: list[Paper], existing: list[dict[str, str]]
-) -> tuple[list[Paper], dict[str, str]]:
-    """Match incoming hits whose `document_id` is already recorded on a unique existing row
-    (as `document_id` or `superseded`) directly to that row, independent of title changes."""
-    existing_by_key = {row["key"]: row for row in existing}
-    owners_by_doc: dict[str, set[str]] = {}
-    for row in existing:
-        for doc in [row.get("document_id", ""), *(row.get("superseded") or "").split(";")]:
-            if doc:
-                owners_by_doc.setdefault(doc, set()).add(row["key"])
-    unique_owner = {doc: next(iter(keys)) for doc, keys in owners_by_doc.items() if len(keys) == 1}
-    if not unique_owner:
-        return papers, {}
-
-    doc_aliases: dict[str, str] = {}
-    regrouped: dict[str, list[LifosHit]] = {}
-    kept_papers: list[Paper] = []
-    changed = False
-    for paper in papers:
-        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
-        all_hits = [paper.latest, *paper.superseded]
-        if p_rs:
-            regrouped.setdefault(paper.key, []).extend(all_hits)
-            for hit in all_hits:
-                owner = unique_owner.get(str(hit.document_id))
-                if owner and not existing_by_key[owner].get("rs") and p_rs not in existing_by_key:
-                    doc_aliases[owner] = p_rs
-            continue
-        remaining: list[LifosHit] = []
-        for hit in all_hits:
-            owner = unique_owner.get(str(hit.document_id))
-            if owner and owner != paper.key:
-                regrouped.setdefault(owner, []).append(hit)
-                changed = True
-            else:
-                remaining.append(hit)
-        if remaining:
-            ordered = sorted(
-                {h.document_id: h for h in remaining}.values(),
-                key=lambda h: (version_order(h), bool(h.rs), h.date or date.min),
-                reverse=True,
-            )
-            topics, suggestion = classify(ordered[0].title)
-            kept_papers.append(Paper(paper.key, ordered[0], tuple(ordered[1:]), topics, suggestion))
-    if not changed:
-        return papers, doc_aliases
-    combined = list(kept_papers)
-    for key, versions in regrouped.items():
-        ordered = sorted(
-            {h.document_id: h for h in versions}.values(),
-            key=lambda h: (version_order(h), bool(h.rs), h.date or date.min),
-            reverse=True,
-        )
-        topics, suggestion = classify(ordered[0].title)
-        combined.append(Paper(key, ordered[0], tuple(ordered[1:]), topics, suggestion))
-    return (
-        sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True),
-        doc_aliases,
-    )
-
-
-def title_aliases(
-    papers: list[Paper],
-    existing: list[dict[str, str]],
-    seen_rs: Iterable[tuple[str, str]] = (),
-) -> dict[str, str]:
-    """Unnumbered key -> canonical RS number, only when their connected component across all
-    observed titles (existing rows, persisted former titles, all paper versions, and RSS
-    announcements) holds exactly one RS number and one unnumbered key that also share a
-    current document title and do not already coexist in `existing`."""
-    existing_keys = {row["key"] for row in existing}
-    existing_versions: dict[tuple[str, str], str] = {}
-    for row in existing:
-        node = ("rs", row["rs"]) if row.get("rs") else ("unnum", row["key"])
-        existing_versions[node] = row.get("version") or "1.0"
-    incoming_versions: dict[tuple[str, str], str] = {}
-    for paper in papers:
-        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
-        node = ("rs", p_rs) if p_rs else ("unnum", paper.key)
-        ver = paper.latest.version or "1.0"
-        if node not in incoming_versions or _newer(ver, incoming_versions[node]):
-            incoming_versions[node] = ver
-
-    titles_of_id: dict[tuple[str, str], set[str]] = {}
-    current_of_id: dict[tuple[str, str], set[str]] = {}
-    ids_of_title: dict[str, set[tuple[str, str]]] = {}
-
-    def link(kind: str, ident: str, raw_title: str, *, current: bool) -> None:
-        norm = title_key(raw_title)
-        if not ident or not norm:
-            return
-        node = (kind, ident)
-        titles_of_id.setdefault(node, set()).add(norm)
-        ids_of_title.setdefault(norm, set()).add(node)
-        if current:
-            current_of_id.setdefault(node, set()).add(norm)
-
-    for row in existing:
-        kind, ident = ("rs", row["rs"]) if row.get("rs") else ("unnum", row["key"])
-        node = (kind, ident)
-        is_current = node not in incoming_versions or _newer(
-            row.get("version"), incoming_versions[node]
-        )
-        link(kind, ident, row.get("title") or row["key"], current=is_current)
-        if not row.get("rs"):
-            link(kind, ident, row["key"], current=is_current)
-        for prev in _split_former_titles(row.get("former_titles")):
-            link(kind, ident, prev, current=False)
-    for paper in papers:
-        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
-        kind, ident = ("rs", p_rs) if p_rs else ("unnum", paper.key)
-        node = (kind, ident)
-        old_ver = existing_versions.get(node)
-        is_current = old_ver is None or not _newer(old_ver, paper.latest.version or "1.0")
-        link(kind, ident, paper.latest.title, current=is_current)
-        for hit in paper.superseded:
-            link(kind, ident, hit.title, current=False)
-        if not p_rs:
-            link(kind, ident, paper.key, current=is_current)
-    for title, rs in seen_rs:
-        if rs:
-            link("rs", rs, title, current=False)
-
-    aliases: dict[str, str] = {}
-    visited: set[tuple[str, str]] = set()
-    for start in titles_of_id:
-        if start in visited:
-            continue
-        comp_rs: set[str] = set()
-        comp_unnum: set[str] = set()
-        stack = [start]
-        visited.add(start)
-        while stack:
-            node = stack.pop()
-            if node[0] == "rs":
-                comp_rs.add(node[1])
-            else:
-                comp_unnum.add(node[1])
-            for norm in titles_of_id.get(node, ()):
-                for neighbor in ids_of_title.get(norm, ()):
-                    if neighbor not in visited:
-                        visited.add(neighbor)
-                        stack.append(neighbor)
-        if len(comp_rs) == 1 and len(comp_unnum) == 1:
-            (the_rs,) = comp_rs
-            (the_unnum,) = comp_unnum
-            shares_current = bool(
-                current_of_id.get(("rs", the_rs), set())
-                & current_of_id.get(("unnum", the_unnum), set())
-            )
-            if shares_current and not (the_rs in existing_keys and the_unnum in existing_keys):
-                aliases[the_unnum] = the_rs
-    return aliases
-
-
-def merge_review(
-    papers: list[Paper],
-    existing: list[dict[str, str]],
-    seen_rs: Iterable[tuple[str, str]] = (),
-) -> list[dict[str, str]]:
+def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[dict[str, str]]:
     """The review file's rows: a person's decisions are kept; a newer version updates its row
     (the decision stays: it is the same paper); a new paper starts undecided unless the
-    suggestion is clear (include/exclude), which the person can still change."""
-    seen_list = list(seen_rs)
-    papers, doc_aliases = _route_known_document_ids(papers, existing)
-    aliases = {**title_aliases(papers, existing, seen_list), **doc_aliases}
-    papers = _combine_aliased_papers(papers, aliases)
-    kept = {aliases.get(row["key"], row["key"]): row for row in existing}
-    seen_by_rs: dict[str, list[str]] = {}
-    for title, rs in seen_list:
-        if rs:
-            seen_by_rs.setdefault(rs, []).append(title_key(title))
+    suggestion is clear (include/exclude), which the person can still change.
+
+    Papers are matched by key (the RS number), never by a similar title: titles are shared and
+    renamed, and a wrong match would move a decision to another paper. When a paper whose row
+    has no RS number gets one, a person writes it in the row's `key` and `rs`."""
+    kept = {row["key"]: row for row in existing}
+    numbered_documents = {
+        document
+        for row in existing
+        if row["rs"]
+        for document in (row["document_id"], *row["superseded"].split(";"))
+    }
     rows = []
     for paper in papers:
         hit = paper.latest
-        paper_rs = hit.rs or (paper.key if RS.fullmatch(paper.key) else "")
+        if not hit.rs and str(hit.document_id) in numbered_documents:
+            continue  # this very document is already recorded under its RS number
         old = kept.pop(paper.key, None)
-        old_superseded = old.get("superseded", "").split(";") if old else []
-        old_former = _split_former_titles(old.get("former_titles")) if old else []
-        canonical_rs = paper_rs or (old.get("rs", "") if old else "")
-        extra_seen = seen_by_rs.get(canonical_rs, []) if canonical_rs else []
-        if old and (
-            _newer(old.get("version"), hit.version or "1.0")
-            or (
-                bool(old.get("rs"))
-                and not hit.rs
-                and not _newer(hit.version, old.get("version", ""))
-            )
-        ):
-            # these results are older than (or lack the RS number of) what the file already names;
-            # backfill rs/key and retain any differing historical titles
-            older = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
-            merged_old = [s for s in [*old_superseded, *older] if s and s != old.get("document_id")]
-            kept_norm = title_key(old.get("title") or old["key"])
-            history = [
-                *old_former,
-                *(title_key(h.title) for h in (paper.latest, *paper.superseded)),
-                *extra_seen,
-            ]
-            former = "|".join(dict.fromkeys(t for t in history if t and t != kept_norm))
-            rows.append(
-                {
-                    **old,
-                    "key": canonical_rs or old["key"],
-                    "rs": canonical_rs,
-                    "superseded": ";".join(dict.fromkeys(merged_old)),
-                    "former_titles": former,
-                }
-            )
+        old_superseded = old["superseded"].split(";") if old else []
+        found = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
+        if old and _newer(old.get("version"), hit.version or "1.0"):
+            # these results are older than what the file already names: keep the newer row
+            rows.append({**old, "superseded": _ids([*old_superseded, *found], old["document_id"])})
             continue
-        decision = (
-            old["decision"] if old else ("" if paper.suggestion == "review" else paper.suggestion)
-        )
-        raw_superseded = [
-            *([old["document_id"]] if old else []),
-            *old_superseded,
-            *(str(h.document_id) for h in paper.superseded),
-        ]
-        current_id = str(hit.document_id)
-        superseded = [s for s in raw_superseded if s and s != current_id]
-        current_norm = title_key(hit.title)
-        history = [
-            *([title_key(old.get("title") or old["key"])] if old else []),
-            *old_former,
-            *(title_key(h.title) for h in paper.superseded),
-            *extra_seen,
-        ]
-        former = "|".join(dict.fromkeys(t for t in history if t and t != current_norm))
         rows.append(
             {
-                "decision": decision,
+                "decision": old["decision"]
+                if old
+                else ("" if paper.suggestion == "review" else paper.suggestion),
                 "suggestion": paper.suggestion,
-                "key": canonical_rs or paper.key,
-                "rs": canonical_rs,
+                "key": paper.key,
+                "rs": hit.rs or "",
                 "version": hit.version or "1.0",
                 "date": hit.date.isoformat() if hit.date else "",
-                "document_id": current_id,
+                "document_id": found[0],
                 "topics": ";".join(paper.topics),
                 "title": hit.title,
                 "url": hit.url,
-                "superseded": ";".join(dict.fromkeys(superseded)),
-                "former_titles": former,
-            }
-        )
-    for leftover in kept.values():  # papers not in these results stay as they are
-        leftover_rs = leftover.get("rs", "")
-        leftover_norm = title_key(leftover.get("title") or leftover["key"])
-        leftover_history = [
-            *_split_former_titles(leftover.get("former_titles")),
-            *(seen_by_rs.get(leftover_rs, []) if leftover_rs else []),
-        ]
-        rows.append(
-            {
-                **leftover,
-                "former_titles": "|".join(
-                    dict.fromkeys(t for t in leftover_history if t and t != leftover_norm)
+                "superseded": _ids(
+                    [*([old["document_id"]] if old else []), *old_superseded, *found[1:]], found[0]
                 ),
             }
         )
+    rows += kept.values()  # papers not in these results stay as they are
     return sorted(rows, key=lambda r: (r["date"], r["key"]), reverse=True)
+
+
+def _ids(documents: list[str], current: str) -> str:
+    """The superseded documents, each once, without the row's current one."""
+    return ";".join(dict.fromkeys(d for d in documents if d and d != current))
 
 
 def _newer(version: str | None, than: str) -> bool:
