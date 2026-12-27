@@ -122,7 +122,7 @@ def alone(wait: int):
                 pid = lock.read() or "just started"  # it has the lock, its id is not written yet
                 other = f"another `up` or `down` is at work for this checkout (process {pid})"
             if not left:
-                sys.exit(f"{other}; try again when it ends, or stop it if it is stuck")
+                sys.exit(f"{other}; try again when it ends, or `kill` it if it is stuck")
             if left == wait:
                 print(f"{other}; waiting up to {wait} s", file=sys.stderr, flush=True)
             time.sleep(1)
@@ -157,7 +157,15 @@ def server_pid() -> int | None:
     return pid if "driver.py _serve" in found else None
 
 
+def stopped(*_) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second one must not cut the clean-up short
+    sys.exit("stopped")
+
+
 def up(_: argparse.Namespace) -> None:
+    # A plain `kill` would end only this process: the docker command it waits for would go on, and
+    # start a database after the clean-up. As an exception it makes subprocess.run end that first.
+    signal.signal(signal.SIGTERM, stopped)
     with alone(wait=0):
         restart()
 
@@ -181,6 +189,8 @@ def restart() -> None:
     try:
         start(image[1], state)
     except BaseException:  # an interrupt too: nothing half started is left behind
+        stop()
+        time.sleep(1)  # Docker finishes a container it was asked for, also when nobody waits
         stop()
         raise
 
