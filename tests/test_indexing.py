@@ -175,6 +175,70 @@ def test_an_interrupted_embedding_run_keeps_the_batches_it_finished(
         assert count(check, f"SELECT count(*) FROM {TABLE}") == 5
 
 
+@pytest.fixture
+def index(fresh_database_url: str, monkeypatch: pytest.MonkeyPatch):
+    """`permitnav index` on a database of its own, with a model that notes each load."""
+    from permitnav import cli
+    from permitnav.embedding import bge_m3
+
+    loads: list[str] = []
+
+    class Loaded(FakeEmbedder):
+        model_id = bge_m3.BgeM3Embedder.model_id
+        device = "cpu"
+
+        def __init__(self) -> None:
+            super().__init__(dims=1024)
+            self.model_id = bge_m3.BgeM3Embedder.model_id
+            loads.append(self.model_id)
+
+    monkeypatch.setenv("DATABASE_URL", fresh_database_url)
+    monkeypatch.setattr(bge_m3, "BgeM3Embedder", Loaded)
+
+    def run(*args: str) -> int:
+        """How many times the model was loaded."""
+        loads.clear()
+        assert cli.main(["index", *args]) == 0
+        return len(loads)
+
+    return run
+
+
+def test_the_model_is_loaded_only_when_there_is_something_to_embed(
+    fresh_database_url: str, index, capsys
+) -> None:
+    assert index() == 0  # an empty database
+    with psycopg.connect(fresh_database_url) as conn:
+        ingest(conn, FIXTURE, 20)
+    assert index() == 1
+    capsys.readouterr()
+    assert index() == 0  # most nights: nothing new
+    assert "nothing to embed; BAAI/bge-m3 not loaded" in capsys.readouterr().out
+
+    with psycopg.connect(fresh_database_url) as conn:  # one vector gone, of any chunk
+        conn.execute(f"DELETE FROM {TABLE} WHERE chunk_id = (SELECT max(chunk_id) FROM {TABLE})")
+    assert index() == 1
+    assert index() == 0
+
+
+def test_a_changed_heading_alone_loads_the_model(fresh_database_url: str, index) -> None:
+    with psycopg.connect(fresh_database_url) as conn:
+        ingest(conn, FIXTURE, 20)
+    index()
+    with psycopg.connect(fresh_database_url) as conn:
+        conn.execute(
+            "UPDATE unit SET heading = heading || ' (ny)' WHERE id = 'sfs:2005:716/6kap/2§'"
+        )
+        without = f"SELECT count(*) FROM chunk WHERE id NOT IN (SELECT chunk_id FROM {TABLE})"
+        assert count(conn, without) == 0  # every chunk has its vector
+    index("--strategy", "fixed500")  # another strategy's chunks hold no headings to rebuild
+    assert index("--strategy", "fixed500") == 0
+    assert index() == 1
+    with psycopg.connect(fresh_database_url) as conn:
+        assert count(conn, "SELECT count(*) FROM chunk WHERE text LIKE '%% (ny)\n\n%%'") > 0
+    assert index() == 0
+
+
 def test_index_without_the_embed_extra_prints_the_install_hint(
     fresh_database_url: str, monkeypatch, capsys
 ) -> None:
@@ -184,5 +248,8 @@ def test_index_without_the_embed_extra_prints_the_install_hint(
 
     monkeypatch.setenv("DATABASE_URL", fresh_database_url)
     monkeypatch.setitem(sys.modules, "torch", None)  # import torch -> ImportError
+    assert cli.main(["index"]) == 0  # nothing to embed: PyTorch is not even asked for
+    with psycopg.connect(fresh_database_url) as conn:
+        ingest(conn, FIXTURE, 20)
     assert cli.main(["index"]) == 1
     assert "uv sync --extra embed" in capsys.readouterr().out
