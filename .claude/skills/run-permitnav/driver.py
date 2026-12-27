@@ -1,8 +1,9 @@
 """Runs the real PermitNav API, database and UI on a small corpus, without keys or models.
 
 Only the two models are stand-ins (permitnav.llm.fake, permitnav.embedding.fake). Everything
-is its own: a container, a port, a virtual environment and a UI build, so the developer's
-database, .env and .venv are never read or changed. Standard library only until `_serve`.
+is its own: a container, ports, a virtual environment and a UI build, so the developer's
+database, .env and .venv are never read or changed. Each checkout has its own, so two can run
+at once. Standard library only until `_serve`.
 
     python3 driver.py up | ask "question" [--as-of D] [--history Q ...] | mcp "query"
                       | py script.py | psql "SQL" | logs | down
@@ -11,34 +12,69 @@ database, .env and .venv are never read or changed. Standard library only until 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-RUN = Path(os.environ.get("PERMITNAV_RUN_DIR") or Path(tempfile.gettempdir()) / "permitnav-run")
-PORT = int(os.environ.get("PERMITNAV_RUN_PORT", "8010"))
-DB_PORT = int(os.environ.get("PERMITNAV_RUN_DB_PORT", "54329"))
-CONTAINER = "permitnav-run-db"
+
+
+def short(path: Path) -> str:
+    return hashlib.sha256(str(path).encode()).hexdigest()[:10]
+
+
+# In the home folder, not the shared temp folder: programs are run from it. ui.mjs works out
+# the same path. Absolute, because the commands below run in different folders.
+RUN = Path(
+    os.environ.get("PERMITNAV_RUN_DIR") or Path.home() / ".cache" / "permitnav-run" / short(ROOT)
+).resolve()
+CONTAINER = f"permitnav-run-{short(RUN)}"
 TOKEN = "local-run"  # opens nothing but this throwaway server
-URL = f"http://127.0.0.1:{PORT}"
-DB = f"postgresql://permitnav:permitnav@127.0.0.1:{DB_PORT}/permitnav"
 LOG, PID, WEB = RUN / "server.log", RUN / "server.pid", RUN / "web"
+PORTS, READY = RUN / "ports.json", RUN / "ready"
+
+
+def ports() -> dict[str, int]:
+    """The ports the last `up` took."""
+    return json.loads(PORTS.read_text()) if PORTS.exists() else {"api": 8010, "db": 54329}
+
+
+def url() -> str:
+    return f"http://127.0.0.1:{ports()['api']}"
+
+
+def database() -> str:
+    return f"postgresql://permitnav:permitnav@127.0.0.1:{ports()['db']}/permitnav"
+
+
+def free_port(setting: str, usual: int) -> int:
+    """The port asked for in `setting`, which must be free; else the usual one, or any."""
+    asked = os.environ.get(setting)
+    for port in [int(asked)] if asked else [usual, 0]:
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return probe.getsockname()[1]
+    sys.exit(f"port {asked} ({setting}) is in use")
 
 
 def env() -> dict[str, str]:
-    """Only what is needed: a sourced .env must not bring in real keys, accounts or tracing."""
+    """For the app: a sourced .env must not bring in real keys, accounts or tracing."""
     kept = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR", "LANG")}
     return kept | {
-        "DATABASE_URL": DB,
+        "DATABASE_URL": database(),
         "UV_PROJECT_ENVIRONMENT": str(RUN / "venv"),
         "PERMITNAV_RUN_DIR": str(RUN),
         "PYTHONPATH": str(ROOT),  # tests.*, whose fixtures are the corpus
@@ -46,18 +82,35 @@ def env() -> dict[str, str]:
 
 
 def run(*command: str, cwd: Path = ROOT) -> None:
-    subprocess.run(command, cwd=cwd, env=env(), check=True)
+    """A tool (docker, uv, npm), with the person's own settings: DOCKER_HOST, proxies."""
+    tools = os.environ | {"UV_PROJECT_ENVIRONMENT": str(RUN / "venv")}
+    subprocess.run(command, cwd=cwd, env=tools, check=True)
 
 
 def python(*args: str) -> list[str]:
     return [str(RUN / "venv" / "bin" / "python"), *args]
 
 
-def healthy() -> bool:
+def own_folder() -> None:
+    """RUN, made if needed. Programs are run from it, so nobody else may write in it."""
+    RUN.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if RUN.stat().st_uid != os.getuid():
+        sys.exit(f"{RUN} belongs to another user; set PERMITNAV_RUN_DIR")
+    RUN.chmod(0o700)
+
+
+def packages_stale() -> bool:
+    """Whether web/node_modules is not what package-lock.json asks for."""
+    web = ROOT / "web"
     try:
-        return urllib.request.urlopen(f"{URL}/health", timeout=2).status == 200
-    except OSError:
-        return False
+        has = json.loads((web / "node_modules" / ".package-lock.json").read_text())["packages"]
+    except FileNotFoundError:
+        return True
+    wants = json.loads((web / "package-lock.json").read_text())["packages"]
+    wants.pop("", None)  # the app itself
+    return any(p.get("version") != wants.get(n, {}).get("version") for n, p in has.items()) or any(
+        n not in has and not (p.get("optional") or p.get("devOptional")) for n, p in wants.items()
+    )
 
 
 def server_pid() -> int | None:
@@ -73,18 +126,24 @@ def server_pid() -> int | None:
 
 def up(_: argparse.Namespace) -> None:
     down(None)
-    RUN.mkdir(parents=True, exist_ok=True)
+    own_folder()
     run("uv", "sync", "--quiet", "--locked", "--extra", "api", "--extra", "mcp")  # no PyTorch
-    if not (ROOT / "web" / "node_modules").exists():
+    if packages_stale():
         run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "web")
     run("npx", "vite", "build", "--outDir", str(WEB), "--emptyOutDir", "--logLevel", "warn",
         cwd=ROOT / "web")  # fmt: skip
     image = re.search(r"image: (pgvector/\S+)", (ROOT / "docker-compose.yml").read_text())
     assert image, "no pgvector image in docker-compose.yml"
+    taken = {
+        "api": free_port("PERMITNAV_RUN_PORT", 8010),
+        "db": free_port("PERMITNAV_RUN_DB_PORT", 54329),
+    }
+    PORTS.write_text(json.dumps(taken))
     run("docker", "run", "--detach", "--rm", "--name", CONTAINER,
-        "--publish", f"127.0.0.1:{DB_PORT}:5432", "--tmpfs", "/var/lib/postgresql/data",
+        "--publish", f"127.0.0.1:{taken['db']}:5432", "--tmpfs", "/var/lib/postgresql/data",
         "--env", "POSTGRES_USER=permitnav", "--env", "POSTGRES_PASSWORD=permitnav",
         "--env", "POSTGRES_DB=permitnav", image[1])  # fmt: skip
+    READY.unlink(missing_ok=True)
     with LOG.open("w") as log:
         server = subprocess.Popen(
             python("-u", __file__, "_serve"), cwd=ROOT, env=env(), stdout=log, stderr=log,
@@ -94,8 +153,9 @@ def up(_: argparse.Namespace) -> None:
     for _ in range(120):
         if server.poll() is not None:
             sys.exit(f"the server stopped:\n{LOG.read_text()[-3000:]}")
-        if healthy():
-            print(f"up: {URL}  token: {TOKEN}  log: {LOG}")
+        # Written by this very server once it listens: another one on the port cannot pass for it.
+        if READY.exists() and READY.read_text() == str(server.pid):
+            print(f"up: {url()}  token: {TOKEN}  log: {LOG}")
             return
         time.sleep(0.5)
     sys.exit(f"not healthy after 60 s; see {LOG}")
@@ -103,19 +163,23 @@ def up(_: argparse.Namespace) -> None:
 
 def down(_: argparse.Namespace | None) -> None:
     pid = server_pid()
-    if pid:
-        os.kill(pid, signal.SIGTERM)
+    for how in (signal.SIGTERM, signal.SIGKILL):  # an open answer stream can hold up the first
+        if server_pid() is None:
+            break
+        os.kill(pid, how)
         for _ in range(50):
             if server_pid() is None:
                 break
             time.sleep(0.1)
+    if server_pid() is not None:
+        sys.exit(f"the server (process {pid}) did not stop")
     PID.unlink(missing_ok=True)
     subprocess.run(["docker", "rm", "--force", CONTAINER], capture_output=True)
 
 
 def post(path: str, body: dict, **headers: str) -> dict:
     request = urllib.request.Request(
-        URL + path,
+        url() + path,
         json.dumps(body).encode(),
         {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json", **headers},
     )
@@ -125,7 +189,7 @@ def post(path: str, body: dict, **headers: str) -> dict:
     except urllib.error.HTTPError as error:
         sys.exit(f"HTTP {error.code}: {error.read().decode()}")
     except urllib.error.URLError as error:
-        sys.exit(f"no server at {URL} ({error.reason}); run `up` first")
+        sys.exit(f"no server at {url()} ({error.reason}); run `up` first")
 
 
 def show(value: object) -> None:
@@ -202,10 +266,12 @@ def serve(_: argparse.Namespace) -> None:
     # the program [ValueError at ...]"). Here it is only in the way. Before any other import.
     textless.install = lambda: None
 
+    import traceback
+
     import psycopg
     import uvicorn
 
-    from permitnav import db, service
+    from permitnav import api, db, service
     from permitnav.api import create_app
     from permitnav.corpus.indexing import build_chunks, build_points, embed_chunks
     from permitnav.corpus.store import ingest_page
@@ -214,9 +280,11 @@ def serve(_: argparse.Namespace) -> None:
     from permitnav.parsing.webpage import parse_page
     from tests import test_ingest, test_webpage
 
+    api._crashed = traceback.print_exception  # it leaves the text out by itself as well
+
     for attempt in range(60):  # Postgres restarts once while a new container sets itself up
         try:
-            with psycopg.connect(DB, connect_timeout=2) as conn:
+            with psycopg.connect(database(), connect_timeout=2) as conn:
                 conn.execute("SELECT 1")
             break
         except psycopg.OperationalError:
@@ -225,7 +293,7 @@ def serve(_: argparse.Namespace) -> None:
             time.sleep(0.5)
     # Under the real model's name: a vector table belongs to one model, others are refused.
     embedder = FakeEmbedder(model_id="BAAI/bge-m3")
-    with psycopg.connect(DB) as conn:
+    with psycopg.connect(database()) as conn:
         db.migrate(conn)
         test_ingest.ingest(conn, test_ingest.FIXTURE, 20)
         page = test_webpage.FIXTURE
@@ -237,10 +305,18 @@ def serve(_: argparse.Namespace) -> None:
     service.BGE_M3_FLOOR = 0.0
     answers = service.AnswerService(
         model="scripted", embedder=embedder, llm=ScriptedLLM(reply),
-        config=service.default_retrieval_config(), translate_model="scripted", database_url=DB,
+        config=service.default_retrieval_config(), translate_model="scripted",
+        database_url=database(),
     )  # fmt: skip
     app = create_app(answers, token=TOKEN, web_dir=str(WEB), mcp=True)
-    uvicorn.run(app, host="127.0.0.1", port=PORT, lifespan="on")
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets)  # ends the program if the port is taken
+            if self.started:
+                READY.write_text(str(os.getpid()))
+
+    Server(uvicorn.Config(app, host="127.0.0.1", port=ports()["api"], lifespan="on")).run()
 
 
 def main() -> None:

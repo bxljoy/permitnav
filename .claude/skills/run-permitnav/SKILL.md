@@ -10,10 +10,11 @@ Retrieval, citations, SQL, streaming and the UI are the real code. Only the embe
 and the language model are stand-ins, so **this shows that a change works, not whether answers
 are good** (that is `docs/EVALS.md`).
 
-Paths are relative to the repository root. It has its own container, ports (8010, 54329),
-virtual environment and UI build, and passes no shell settings on: `.env`, `.venv`,
-`web/dist` and the development database are neither read nor changed (`web/node_modules` is
-installed if it is missing).
+Paths are relative to the repository root. Every checkout has its own container, ports,
+virtual environment and UI build (in `~/.cache/permitnav-run/`), so two can run at once. The
+app gets no shell settings, and `.env`, `.venv`, `web/dist` and the development database are
+neither read nor changed. `web/node_modules` is installed again when it is not what
+`package-lock.json` asks for.
 
 ## Prerequisites
 
@@ -27,7 +28,8 @@ python3 .claude/skills/run-permitnav/driver.py up
 ```
 
 About 5 s once packages are cached. Run it again after any change, in `src/` or `web/`: it
-restarts everything with a fresh database. Then:
+restarts everything with a fresh database. It prints the address: port 8010, or another when
+that is taken. Then:
 
 ```bash
 python3 .claude/skills/run-permitnav/driver.py ask "När får arbetstillstånd ges enligt lagen?"
@@ -130,7 +132,7 @@ cd web && npm run typecheck && npm test
   `embed_chunks` raises `ValueError` for any other name.
 - **The app hides the text of its own errors** (`textless.py`): `an uncaught error ended the
   program [ValueError at corpus/indexing.py:237]` is all a crash says. The driver switches that
-  off for its server; the `permitnav` CLI still does it.
+  off for its server, so `logs` has the traceback; the `permitnav` CLI still does it.
 - **A follow-on is searched with the earlier questions written into it**, so in one UI
   conversation the last `kind:` counts.
 - **`uv sync --extra api` in the normal `.venv` removes PyTorch** when it was installed with
@@ -142,7 +144,7 @@ cd web && npm run typecheck && npm test
 
 ## Troubleshooting
 
-- **`no server at http://127.0.0.1:8010`**: run `up`.
+- **`no server at http://127.0.0.1:...`**: run `up`.
 - **`the server stopped:`** followed by a traceback: the code under test failed at start.
 - **`bge-m3 needs the embed extra`** from `py -m permitnav.cli index`: the driver's environment
   has no PyTorch, on purpose. `up` has already indexed the corpus.

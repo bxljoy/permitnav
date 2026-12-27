@@ -1,12 +1,18 @@
 // Drives the UI in headless Chrome over its debugging protocol. Node 22+, no packages.
 // Reads one command per line from stdin (see SKILL.md) and stops at the first that fails.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const RUN = process.env.PERMITNAV_RUN_DIR || join(tmpdir(), "permitnav-run");
-const SITE = `http://127.0.0.1:${process.env.PERMITNAV_RUN_PORT || 8010}`;
+// The run folder as driver.py works it out, and the port its last `up` took.
+const ROOT = resolve(import.meta.dirname, "../../..");
+const checkout = createHash("sha256").update(ROOT).digest("hex").slice(0, 10);
+const RUN = resolve(process.env.PERMITNAV_RUN_DIR || join(homedir(), ".cache/permitnav-run", checkout));
+const PORTS = join(RUN, "ports.json");
+if (!existsSync(PORTS)) throw new Error(`nothing in ${RUN}; run driver.py up first`);
+const SITE = `http://127.0.0.1:${JSON.parse(readFileSync(PORTS, "utf8")).api}`;
 const SHOTS = join(RUN, "shots");
 const CHROME = [
   process.env.CHROME,
@@ -93,6 +99,8 @@ const commands = {
     const answers = `document.querySelectorAll(".answer-text").length`;
     const before = await evaluate(answers);
     await commands.click(`textarea[aria-label="Your question"]`);
+    // A question that failed is put back in the box: replaced, not added to.
+    await evaluate(`${find(`textarea[aria-label="Your question"]`)}.select()`);
     await commands.type(question);
     await commands.press("Enter");
     await until("an answer", async () => {
