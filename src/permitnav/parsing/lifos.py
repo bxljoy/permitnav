@@ -194,6 +194,70 @@ def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> lis
     return sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True)
 
 
+def _title_aliases(
+    papers: list[Paper],
+    existing: list[dict[str, str]],
+    seen_rs: Iterable[tuple[str, str]],
+) -> dict[str, str]:
+    """Unnumbered key -> canonical RS number, only when their connected component across all
+    observed titles (existing rows, all paper versions, and RSS announcements) holds exactly
+    one RS number and one unnumbered key that do not already coexist in `existing`."""
+    existing_keys = {row["key"] for row in existing}
+    titles_of_id: dict[tuple[str, str], set[str]] = {}
+    ids_of_title: dict[str, set[tuple[str, str]]] = {}
+
+    def link(kind: str, ident: str, raw_title: str) -> None:
+        norm = title_key(raw_title)
+        if not ident or not norm:
+            return
+        node = (kind, ident)
+        titles_of_id.setdefault(node, set()).add(norm)
+        ids_of_title.setdefault(norm, set()).add(node)
+
+    for row in existing:
+        kind, ident = ("rs", row["rs"]) if row.get("rs") else ("unnum", row["key"])
+        link(kind, ident, row.get("title") or row["key"])
+        if not row.get("rs"):
+            link(kind, ident, row["key"])
+    for paper in papers:
+        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
+        kind, ident = ("rs", p_rs) if p_rs else ("unnum", paper.key)
+        for hit in (paper.latest, *paper.superseded):
+            link(kind, ident, hit.title)
+        if not p_rs:
+            link(kind, ident, paper.key)
+    for title, rs in seen_rs:
+        if rs:
+            link("rs", rs, title)
+
+    aliases: dict[str, str] = {}
+    visited: set[tuple[str, str]] = set()
+    for start in titles_of_id:
+        if start in visited:
+            continue
+        comp_rs: set[str] = set()
+        comp_unnum: set[str] = set()
+        stack = [start]
+        visited.add(start)
+        while stack:
+            node = stack.pop()
+            if node[0] == "rs":
+                comp_rs.add(node[1])
+            else:
+                comp_unnum.add(node[1])
+            for norm in titles_of_id.get(node, ()):
+                for neighbor in ids_of_title.get(norm, ()):
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        stack.append(neighbor)
+        if len(comp_rs) == 1 and len(comp_unnum) == 1:
+            (the_rs,) = comp_rs
+            (the_unnum,) = comp_unnum
+            if not (the_rs in existing_keys and the_unnum in existing_keys):
+                aliases[the_unnum] = the_rs
+    return aliases
+
+
 def merge_review(
     papers: list[Paper],
     existing: list[dict[str, str]],
@@ -202,35 +266,7 @@ def merge_review(
     """The review file's rows: a person's decisions are kept; a newer version updates its row
     (the decision stays: it is the same paper); a new paper starts undecided unless the
     suggestion is clear (include/exclude), which the person can still change."""
-    existing_keys = {row["key"] for row in existing}
-    rs_by_title: dict[str, set[str]] = {}
-    unnumbered_by_title: dict[str, set[str]] = {}
-    for row in existing:
-        norm = title_key(row.get("title") or row["key"])
-        if row.get("rs"):
-            rs_by_title.setdefault(norm, set()).add(row["rs"])
-        else:
-            unnumbered_by_title.setdefault(norm, set()).add(row["key"])
-    for paper in papers:
-        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
-        norm = title_key(paper.latest.title)
-        if p_rs:
-            rs_by_title.setdefault(norm, set()).add(p_rs)
-        else:
-            unnumbered_by_title.setdefault(norm, set()).add(paper.key)
-    for title, rs in seen_rs:
-        if rs:
-            rs_by_title.setdefault(title_key(title), set()).add(rs)
-    # Pair a title-only key with an RS number only when they form an unambiguous 1-to-1 match
-    # across `existing ∪ papers` and do not already coexist as separate rows in `existing`.
-    aliases: dict[str, str] = {}
-    for norm, rs_set in rs_by_title.items():
-        unnum_set = unnumbered_by_title.get(norm, set())
-        if len(rs_set) == 1 and len(unnum_set) == 1:
-            (the_rs,) = rs_set
-            (the_unnum,) = unnum_set
-            if not (the_rs in existing_keys and the_unnum in existing_keys):
-                aliases[the_unnum] = the_rs
+    aliases = _title_aliases(papers, existing, seen_rs)
     papers = _combine_aliased_papers(papers, aliases)
     kept = {aliases.get(row["key"], row["key"]): row for row in existing}
     rows = []
