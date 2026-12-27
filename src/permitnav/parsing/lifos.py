@@ -198,6 +198,68 @@ def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> lis
     return sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True)
 
 
+def _route_known_document_ids(
+    papers: list[Paper], existing: list[dict[str, str]]
+) -> tuple[list[Paper], dict[str, str]]:
+    """Match incoming hits whose `document_id` is already recorded on a unique existing row
+    (as `document_id` or `superseded`) directly to that row, independent of title changes."""
+    existing_by_key = {row["key"]: row for row in existing}
+    owners_by_doc: dict[str, set[str]] = {}
+    for row in existing:
+        for doc in [row.get("document_id", ""), *(row.get("superseded") or "").split(";")]:
+            if doc:
+                owners_by_doc.setdefault(doc, set()).add(row["key"])
+    unique_owner = {doc: next(iter(keys)) for doc, keys in owners_by_doc.items() if len(keys) == 1}
+    if not unique_owner:
+        return papers, {}
+
+    doc_aliases: dict[str, str] = {}
+    regrouped: dict[str, list[LifosHit]] = {}
+    kept_papers: list[Paper] = []
+    changed = False
+    for paper in papers:
+        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
+        all_hits = [paper.latest, *paper.superseded]
+        if p_rs:
+            regrouped.setdefault(paper.key, []).extend(all_hits)
+            for hit in all_hits:
+                owner = unique_owner.get(str(hit.document_id))
+                if owner and not existing_by_key[owner].get("rs") and p_rs not in existing_by_key:
+                    doc_aliases[owner] = p_rs
+            continue
+        remaining: list[LifosHit] = []
+        for hit in all_hits:
+            owner = unique_owner.get(str(hit.document_id))
+            if owner and owner != paper.key:
+                regrouped.setdefault(owner, []).append(hit)
+                changed = True
+            else:
+                remaining.append(hit)
+        if remaining:
+            ordered = sorted(
+                {h.document_id: h for h in remaining}.values(),
+                key=lambda h: (version_order(h), bool(h.rs), h.date or date.min),
+                reverse=True,
+            )
+            topics, suggestion = classify(ordered[0].title)
+            kept_papers.append(Paper(paper.key, ordered[0], tuple(ordered[1:]), topics, suggestion))
+    if not changed:
+        return papers, doc_aliases
+    combined = list(kept_papers)
+    for key, versions in regrouped.items():
+        ordered = sorted(
+            {h.document_id: h for h in versions}.values(),
+            key=lambda h: (version_order(h), bool(h.rs), h.date or date.min),
+            reverse=True,
+        )
+        topics, suggestion = classify(ordered[0].title)
+        combined.append(Paper(key, ordered[0], tuple(ordered[1:]), topics, suggestion))
+    return (
+        sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True),
+        doc_aliases,
+    )
+
+
 def title_aliases(
     papers: list[Paper],
     existing: list[dict[str, str]],
@@ -301,7 +363,8 @@ def merge_review(
     (the decision stays: it is the same paper); a new paper starts undecided unless the
     suggestion is clear (include/exclude), which the person can still change."""
     seen_list = list(seen_rs)
-    aliases = title_aliases(papers, existing, seen_list)
+    papers, doc_aliases = _route_known_document_ids(papers, existing)
+    aliases = {**title_aliases(papers, existing, seen_list), **doc_aliases}
     papers = _combine_aliased_papers(papers, aliases)
     kept = {aliases.get(row["key"], row["key"]): row for row in existing}
     seen_by_rs: dict[str, list[str]] = {}

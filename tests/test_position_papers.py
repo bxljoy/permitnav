@@ -629,6 +629,116 @@ def test_explicitly_undecided_rs_row_keeps_emitting_new_paper_notice_even_if_rss
     assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
 
 
+def test_newer_version_of_existing_paper_participates_in_refresh_notice_ambiguity_check(
+    tmp_path, monkeypatch
+) -> None:
+    """RS/010/2025 v1 is already in CSV under `old_title`; the feed announces RS/010/2025 v2
+    (whose document page renamed to `shared_title`, matching a legacy title-only exclusion) AND
+    a brand-new RS/020/2026 v1 (also titled `shared_title`): `_fetch_lifos` must resolve
+    RS/010/2025 v2 as well, see the collision, and emit NEW POSITION PAPER for RS/020/2026."""
+    import argparse
+    import csv
+
+    from permitnav.cli import _fetch_lifos, cmd_import_lifos_feed
+    from permitnav.parsing.lifos import COLUMNS
+    from permitnav.sources import lifos as lifos_source
+    from permitnav.sources.lifos import FEED
+
+    old_title = "Rättsligt ställningstagande. Äldre rubrik om ärenden"
+    shared_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
+    initial = merge_review(
+        curate([
+            LifosHit(50159, "Rättsligt ställningstagande. Särskilda krav för att beviljas"
+                     " permanent uppehållstillstånd - RS/084/2021 (version 8.0)",
+                     "RS/084/2021", "8.0", date(2026, 7, 12), "Migrationsverket"),
+            LifosHit(40000, f"{shared_title} (version 1.0)", None, "1.0",
+                     date(2023, 5, 1), "Migrationsverket"),
+            LifosHit(40001, f"{old_title} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
+                     date(2025, 1, 10), "Migrationsverket"),
+        ]),
+        [],
+    )  # fmt: skip
+    for r in initial:
+        if r["key"] != "RS/084/2021":
+            r["decision"] = "exclude"
+
+    csv_path = tmp_path / "position_papers.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(initial)
+
+    news_010_v2 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-010-2025-v2.html"
+    news_020_v1 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026-v1.html"
+    rss = (
+        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
+        f"<item><title>{old_title} - RS/010/2025 (version 2.0)</title>"
+        f"<link>{news_010_v2}</link></item>"
+        f"<item><title>{shared_title} - RS/020/2026 (version 1.0)</title>"
+        f"<link>{news_020_v1}</link></item>"
+        "</channel></rss>"
+    ).encode()
+    http = FakeHttp({
+        FEED: rss,
+        news_010_v2: b'<a href="/dokument?documentSummaryId=50010">doc</a>',
+        DOC.format(50010): (
+            f"<b>{shared_title} - RS/010/2025 (version 2.0)</b>"
+            "<div>Upphovsdat: </div><div>2026-12-10</div>"
+        ).encode(),
+        news_020_v1: b'<a href="/dokument?documentSummaryId=50020">doc</a>',
+        DOC.format(50020): (
+            f"<b>{shared_title} - RS/020/2026 (version 1.0)</b>"
+            "<div>Upphovsdat: </div><div>2026-12-18</div>"
+        ).encode(),
+        DOC.format(50159): b"documentAttachmentId=8000 Huvuddokument: documentAttachmentId=8000",
+        "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
+    })  # fmt: skip
+
+    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
+    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
+    printed: list[str] = []
+    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
+    assert _fetch_lifos(http) == []
+    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
+
+    assert cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http)) == 0
+    with csv_path.open(encoding="utf-8", newline="") as f:
+        by_key = {r["key"]: r for r in csv.DictReader(f)}
+    assert by_key["RS/020/2026"]["decision"] == ""
+
+
+def test_reimporting_known_superseded_document_id_after_rename_does_not_create_duplicate_row() -> (
+    None
+):
+    """Unnumbered doc 40000 (v1, `old_title`) is upgraded to RS/010/2025 v2 (`old_title`) and
+    then renamed in v3 (`new_title`, keeping 40000 in `superseded`): re-importing saved results
+    with unnumbered doc 40000 must match RS/010/2025 by `document_id` rather than creating a
+    duplicate row."""
+    old_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
+    new_title = "Rättsligt ställningstagande. Kontroller och uppföljning i ärenden"
+
+    v1_unnum = LifosHit(40000, f"{old_title} (version 1.0)", None, "1.0",
+                        date(2023, 5, 1), "Migrationsverket")  # fmt: skip
+    v2_rs = LifosHit(40001, f"{old_title} - RS/010/2025 (version 2.0)", "RS/010/2025", "2.0",
+                     date(2024, 6, 1), "Migrationsverket")  # fmt: skip
+    v3_renamed = LifosHit(40002, f"{new_title} - RS/010/2025 (version 3.0)", "RS/010/2025", "3.0",
+                          date(2025, 9, 1), "Migrationsverket")  # fmt: skip
+
+    rows = merge_review(curate([v1_unnum]), [])
+    rows[0]["decision"] = "exclude"
+    rows = merge_review(curate([v2_rs]), rows)
+    rows = merge_review(curate([v3_renamed]), rows)
+    assert len(rows) == 1 and rows[0]["superseded"] == "40001;40000"
+
+    reimported = merge_review(curate([v1_unnum]), rows)
+    assert len(reimported) == 1
+    assert (reimported[0]["key"], reimported[0]["document_id"], reimported[0]["superseded"]) == (
+        "RS/010/2025",
+        "40002",
+        "40001;40000",
+    )
+
+
 # --- the paper's PDF ----------------------------------------------------------------------
 
 COVER = """ \nStyrD5 2020-06-02 \nFastställelsebeslut: RA/187/2021 Version 1.0

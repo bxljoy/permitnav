@@ -779,7 +779,7 @@ def _fetch_lifos(http) -> list[str]:
     papers not in the review file, and fetch each in-scope paper's latest version once."""
     import csv
 
-    from permitnav.parsing.lifos import curate, title_aliases, title_key
+    from permitnav.parsing.lifos import _newer, curate, title_aliases, title_key
     from permitnav.sources.lifos import (
         REVIEW_FILE,
         Known,
@@ -799,6 +799,7 @@ def _fetch_lifos(http) -> list[str]:
     with REVIEW_FILE.open(encoding="utf-8", newline="") as f:
         all_rows = list(csv.DictReader(f))
     all_rs = {row["rs"] for row in all_rows if row.get("rs")}
+    known_versions = {r["rs"]: r["version"] for r in all_rows if r.get("rs") and r.get("version")}
     reviewed = [row for row in all_rows if row.get("decision")]
     decided = {row["rs"] for row in reviewed if row["rs"]}
     try:
@@ -817,11 +818,17 @@ def _fetch_lifos(http) -> list[str]:
             title_key(row.get("title") or row["key"]) for row in unnumbered_exclusions
         }
         # Only inspect document pages when an unreviewed RSS title matches a legacy title-only
-        # exclusion; fail open (keep the notice) if any unreviewed document page cannot be read.
+        # exclusion; resolve newer versions of existing rows too (matching `import-lifos-feed`)
+        # so a renamed update is seen, and fail open if any pending document page fails.
         if any(title_key(item.title) in excluded_titles for item in unreviewed):
+            pending = [
+                item
+                for item in items
+                if item.rs not in known_versions or _newer(item.version, known_versions[item.rs])
+            ]
             resolved_hits = []
             lookup_failed = False
-            for item in unreviewed:
+            for item in pending:
                 try:
                     resolved_hits.append(feed_hit(http, item))
                 except (RuntimeError, OSError, ValueError):
