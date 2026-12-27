@@ -107,15 +107,28 @@ def own_folder() -> None:
 
 
 @contextlib.contextmanager
-def alone(wait: bool):
+def alone(wait: int):
     """One `up` or `down` at a time for a checkout: two would remove each other's database.
-    The system lets go of the lock when the process ends, however it ends."""
+    Waits up to `wait` seconds for the other. The system lets go of the lock when the process
+    ends, however it ends."""
     own_folder()
-    with (RUN / "lock").open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            sys.exit("another `up` or `down` is at work for this checkout; try again when it ends")
+    with (RUN / "lock").open("a+") as lock:  # not "w": it holds the other's process id
+        for left in range(wait, -1, -1):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                lock.seek(0)
+                pid = lock.read() or "just started"  # it has the lock, its id is not written yet
+                other = f"another `up` or `down` is at work for this checkout (process {pid})"
+            if not left:
+                sys.exit(f"{other}; try again when it ends, or stop it if it is stuck")
+            if left == wait:
+                print(f"{other}; waiting up to {wait} s", file=sys.stderr, flush=True)
+            time.sleep(1)
+        lock.truncate(0)
+        lock.write(str(os.getpid()))
+        lock.flush()
         yield
 
 
@@ -145,7 +158,7 @@ def server_pid() -> int | None:
 
 
 def up(_: argparse.Namespace) -> None:
-    with alone(wait=False):
+    with alone(wait=0):
         restart()
 
 
@@ -198,7 +211,7 @@ def start(image: str, state: dict) -> None:
 
 
 def down(_: argparse.Namespace) -> None:
-    with alone(wait=True):  # an `up` at work ends first, and is then stopped
+    with alone(wait=60):  # an `up` at work ends first, and is then stopped
         stop()
 
 

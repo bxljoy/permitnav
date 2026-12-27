@@ -146,7 +146,8 @@ cd web && npm run typecheck && npm test
 ## Troubleshooting
 
 - **`nothing is running for this checkout`** or **`no server at ...`**: run `up`.
-- **``another `up` or `down` is at work``**: one at a time for each checkout; wait for it.
+- **``another `up` or `down` is at work``**: one at a time for each checkout. `up` gives
+  up at once, `down` after a minute. If the process it names is stuck, stop that, then `down`.
 - **`the server stopped:`** followed by a traceback: the code under test failed at start.
   `up` has then stopped its database too; `server.log` stays.
 - **`bge-m3 needs the embed extra`** from `py -m permitnav.cli index`: the driver's environment
