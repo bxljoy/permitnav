@@ -16,6 +16,42 @@ from permitnav.embedding.port import Embedder
 EMBEDDING_TABLES = {"BAAI/bge-m3": "chunk_embedding_bge_m3"}
 TS_CONFIG = {"sv": "swedish", "en": "english"}
 
+# What there is to embed. Read by the functions that do the work and by `needs_embedding`,
+# which says whether there is any, so that the two cannot disagree.
+STALE_HEADINGS = sql.SQL(
+    """
+    SELECT v.id, u.heading, v.text, u.language, u.source_type
+    FROM unit_version v JOIN unit u ON u.id = v.unit_id
+    WHERE EXISTS (
+      SELECT 1 FROM chunk c WHERE c.version_id = v.id AND c.strategy = 'structure'
+        AND left(c.text, length(u.heading) + 2) <> u.heading || E'\\n\\n')
+    ORDER BY v.id
+    """
+)
+
+
+def _without_vector(table: str) -> sql.Composed:
+    return sql.SQL(
+        "SELECT c.id, c.text FROM chunk c WHERE NOT EXISTS"
+        " (SELECT 1 FROM {table} e WHERE e.chunk_id = c.id) ORDER BY c.id"
+    ).format(table=sql.Identifier(table))
+
+
+def needs_embedding(conn: psycopg.Connection, model_id: str, headings: bool) -> bool:
+    """Whether `embed_chunks`, or with `headings` also `rebuild_stale_headings`, has anything
+    to do: asked before the model is loaded, which most nights is for nothing (XIA-138)."""
+    table = EMBEDDING_TABLES.get(model_id)
+    if table is None:
+        raise ValueError(f"no embedding table for model {model_id!r}")
+    work: list[sql.Composable] = [_without_vector(table)]
+    if headings:
+        work.append(STALE_HEADINGS)
+    with conn.transaction():
+        return any(
+            conn.execute(sql.SQL("SELECT EXISTS ({})").format(query)).fetchone() == (True,)
+            for query in work
+        )
+
 
 def rebuild_stale_headings(
     conn: psycopg.Connection, embedder: Embedder, batch_size: int = 64, group: int = 50
@@ -35,16 +71,7 @@ def rebuild_stale_headings(
     if table is None:
         raise ValueError(f"no embedding table for model {embedder.model_id!r}")
     with conn.transaction():  # end the read before the embedding
-        stale = conn.execute(
-            """
-            SELECT v.id, u.heading, v.text, u.language, u.source_type
-            FROM unit_version v JOIN unit u ON u.id = v.unit_id
-            WHERE EXISTS (
-              SELECT 1 FROM chunk c WHERE c.version_id = v.id AND c.strategy = 'structure'
-                AND left(c.text, length(u.heading) + 2) <> u.heading || E'\\n\\n')
-            ORDER BY v.id
-            """
-        ).fetchall()
+        stale = conn.execute(STALE_HEADINGS).fetchall()
     for start in range(0, len(stale), group):
         _rebuild(conn, embedder, table, stale[start : start + group], batch_size)
     return len(stale)
@@ -210,12 +237,8 @@ def embed_chunks(
         raise ValueError(f"no embedding table for model {embedder.model_id!r}")
     if owner.get(table, embedder.model_id) != embedder.model_id and not allow_foreign_model:
         raise ValueError(f"{table} holds {owner[table]} vectors, not {embedder.model_id}")
-    missing = sql.SQL(
-        "SELECT c.id, c.text FROM chunk c WHERE NOT EXISTS"
-        " (SELECT 1 FROM {table} e WHERE e.chunk_id = c.id) ORDER BY c.id"
-    ).format(table=sql.Identifier(table))
     with conn.transaction():  # end the read, so each batch below is a real transaction
-        todo = conn.execute(missing).fetchall()
+        todo = conn.execute(_without_vector(table)).fetchall()
     insert = sql.SQL("INSERT INTO {table} (chunk_id, embedding) VALUES (%s, %s::vector)").format(
         table=sql.Identifier(table)
     )

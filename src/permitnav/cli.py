@@ -2045,6 +2045,7 @@ def cmd_index(args: argparse.Namespace) -> int:
         build_chunks,
         build_points,
         embed_chunks,
+        needs_embedding,
         rebuild_stale_headings,
     )
 
@@ -2057,6 +2058,10 @@ def cmd_index(args: argparse.Namespace) -> int:
             return 0
         from permitnav.embedding.bge_m3 import BgeM3Embedder
 
+        headings = POINT_STRATEGY in args.strategy
+        if not needs_embedding(conn, BgeM3Embedder.model_id, headings):
+            print(f"nothing to embed; {BgeM3Embedder.model_id} not loaded")
+            return 0
         started = time.perf_counter()
         try:
             embedder = BgeM3Embedder()  # imports torch and sentence-transformers here
@@ -2077,7 +2082,7 @@ def cmd_index(args: argparse.Namespace) -> int:
         peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / unit
         rate = f", {count / elapsed:.1f} chunks/s" if count and elapsed else ""
         print(f"\nembedded {count:,} chunks in {elapsed:.1f}s{rate}; peak memory {peak_mb:,.0f} MB")
-        if POINT_STRATEGY in args.strategy:
+        if headings:
             # After the routine embedding, so a failure here cannot hold new wordings back;
             # a failed group keeps its old chunks, findable, and is tried again next run.
             try:

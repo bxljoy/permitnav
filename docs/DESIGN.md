@@ -3581,3 +3581,18 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 **What is given up.** The exact bytes of a page on a night it said the same as before: its nonces, random ids, scripts and menus. The parser never read those.
 
 **Not done.** The nightly copies already saved stay (2.0 GB, no longer growing by themselves). The previous image is not kept for a rollback: it is pulled again by digest, as before.
+
+### A nightly refresh without the model (2026-12-27)
+
+**The problem** (XIA-138). `permitnav index` loaded bge-m3 before it looked for work. On 25, 26 and 27 December nothing had changed, and the refresh still spent 14 to 16 s and about 900 MB, beside a service that holds 2 GB of its own on a server without swap. Every load, the service's included, also asked Hugging Face about each of the model's files, though all of them were in `/models`.
+
+**What**
+
+- *`index` first asks the database* (`needs_embedding`): is there a chunk without a vector, or a wording whose heading changed? If neither, it ends there and PyTorch is not imported. The question and the work read the same queries.
+- *A model that is here is loaded offline* (`embedding/bge_m3.py`). Tried with every name lookup refused: 23 attempts to reach Hugging Face as it was, one with `local_files_only=True` (the library asks for a list of AI agents), none with the offline setting. The setting is switched on for this load only, not with `HF_HUB_OFFLINE`, which would hold for the whole process and stop the reranker from being downloaded.
+- *"Here" means the five files that decide the vectors, by name.* Each file was taken away in turn. Without `modules.json` the library does not fail: it builds a model that averages the words instead of reading the first token, and a question's vector has a cosine of 0.85 with the right one. Without the pooling settings, the tokenizer or the weights it stops. The repository's other files change nothing, and are not asked for: a version of the library that does not fetch one of them would otherwise never load offline.
+- *If one of the five is missing, or the offline load fails for want of a file, the model is loaded online,* as before, so a new server still downloads it.
+
+**What follows from it.** A new version of the model is no longer picked up by itself. That is wanted: the stored vectors come from the version that is here, and a change of model means embedding everything again.
+
+**What it does not do.** A night with changes still loads the model, and its peak (2.5 GB on 24 December, for 12 chunks) is as it was.
