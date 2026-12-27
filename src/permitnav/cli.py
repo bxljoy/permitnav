@@ -779,7 +779,7 @@ def _fetch_lifos(http) -> list[str]:
     papers not in the review file, and fetch each in-scope paper's latest version once."""
     import csv
 
-    from permitnav.parsing.lifos import title_key
+    from permitnav.parsing.lifos import title_aliases
     from permitnav.sources.lifos import (
         REVIEW_FILE,
         Known,
@@ -797,6 +797,7 @@ def _fetch_lifos(http) -> list[str]:
         return failed
     with REVIEW_FILE.open(encoding="utf-8", newline="") as f:
         all_rows = list(csv.DictReader(f))
+    all_rs = {row["rs"] for row in all_rows if row.get("rs")}
     reviewed = [row for row in all_rows if row.get("decision")]
     decided = {row["rs"] for row in reviewed if row["rs"]}
     try:
@@ -805,30 +806,16 @@ def _fetch_lifos(http) -> list[str]:
         failed.append("lifos feed")
         print(f"lifos feed: failed: {error}")
         items = []
-    row_rs_by_title: dict[str, set[str]] = {}
-    unnumbered_by_title: dict[str, set[str]] = {}
-    for row in all_rows:
-        norm = title_key(row.get("title") or row["key"])
-        if row.get("rs"):
-            row_rs_by_title.setdefault(norm, set()).add(row["rs"])
-        else:
-            unnumbered_by_title.setdefault(norm, set()).add(row["key"])
-    feed_rs_by_title: dict[str, set[str]] = {}
-    for item in items:
-        feed_rs_by_title.setdefault(title_key(item.title), set()).add(item.rs)
-    decided_titles = {
-        norm
+    aliases = title_aliases([], all_rows, [(item.title, item.rs) for item in items])
+    aliased_exclusions = {
+        aliases[row["key"]]
         for row in reviewed
-        if not row["rs"]
-        and row["decision"] == "exclude"
-        and not row_rs_by_title.get(norm := title_key(row.get("title") or row["key"]))
-        and len(unnumbered_by_title.get(norm, ())) == 1
-        and len(feed_rs_by_title.get(norm, ())) == 1
+        if not row.get("rs") and row["decision"] == "exclude" and row["key"] in aliases
     }
     for item in items:  # one item failing does not stop the others
         current = known.get(item.rs)
         if current is None:
-            if item.rs not in decided and title_key(item.title) not in decided_titles:
+            if item.rs not in decided and (item.rs in all_rs or item.rs not in aliased_exclusions):
                 print(f"NEW POSITION PAPER (not in the review file): {item.title}")
             continue
         if tuple(map(int, item.version.split("."))) <= tuple(map(int, current.version.split("."))):

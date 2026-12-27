@@ -165,8 +165,12 @@ def curate(hits: list[LifosHit]) -> list[Paper]:
 
 COLUMNS: tuple[str, ...] = (
     "decision", "suggestion", "key", "rs", "version", "date", "document_id", "topics", "title",
-    "url", "superseded",
+    "url", "superseded", "former_titles",
 )  # fmt: skip
+
+
+def _split_former_titles(value: str | None) -> list[str]:
+    return [t for t in (value or "").split("|") if t]
 
 
 def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> list[Paper]:
@@ -194,14 +198,15 @@ def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> lis
     return sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True)
 
 
-def _title_aliases(
+def title_aliases(
     papers: list[Paper],
     existing: list[dict[str, str]],
-    seen_rs: Iterable[tuple[str, str]],
+    seen_rs: Iterable[tuple[str, str]] = (),
 ) -> dict[str, str]:
     """Unnumbered key -> canonical RS number, only when their connected component across all
-    observed titles (existing rows, all paper versions, and RSS announcements) holds exactly
-    one RS number and one unnumbered key that do not already coexist in `existing`."""
+    observed titles (existing rows, persisted former titles, all paper versions, and RSS
+    announcements) holds exactly one RS number and one unnumbered key that do not already
+    coexist in `existing`."""
     existing_keys = {row["key"] for row in existing}
     titles_of_id: dict[tuple[str, str], set[str]] = {}
     ids_of_title: dict[str, set[tuple[str, str]]] = {}
@@ -219,6 +224,8 @@ def _title_aliases(
         link(kind, ident, row.get("title") or row["key"])
         if not row.get("rs"):
             link(kind, ident, row["key"])
+        for prev in _split_former_titles(row.get("former_titles")):
+            link(kind, ident, prev)
     for paper in papers:
         p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
         kind, ident = ("rs", p_rs) if p_rs else ("unnum", paper.key)
@@ -266,16 +273,23 @@ def merge_review(
     """The review file's rows: a person's decisions are kept; a newer version updates its row
     (the decision stays: it is the same paper); a new paper starts undecided unless the
     suggestion is clear (include/exclude), which the person can still change."""
-    aliases = _title_aliases(papers, existing, seen_rs)
+    seen_list = list(seen_rs)
+    aliases = title_aliases(papers, existing, seen_list)
     papers = _combine_aliased_papers(papers, aliases)
     kept = {aliases.get(row["key"], row["key"]): row for row in existing}
+    seen_by_rs: dict[str, list[str]] = {}
+    for title, rs in seen_list:
+        if rs:
+            seen_by_rs.setdefault(rs, []).append(title_key(title))
     rows = []
     for paper in papers:
         hit = paper.latest
         paper_rs = hit.rs or (paper.key if RS.fullmatch(paper.key) else "")
         old = kept.pop(paper.key, None)
         old_superseded = old.get("superseded", "").split(";") if old else []
+        old_former = _split_former_titles(old.get("former_titles")) if old else []
         canonical_rs = paper_rs or (old.get("rs", "") if old else "")
+        extra_seen = seen_by_rs.get(canonical_rs, []) if canonical_rs else []
         if old and (
             _newer(old.get("version"), hit.version or "1.0")
             or (
@@ -285,15 +299,23 @@ def merge_review(
             )
         ):
             # these results are older than (or lack the RS number of) what the file already names;
-            # backfill rs/key if an older revision revealed a previously missing RS number
+            # backfill rs/key and retain any differing historical titles
             older = [str(h.document_id) for h in (paper.latest, *paper.superseded)]
             merged_old = [s for s in [*old_superseded, *older] if s and s != old.get("document_id")]
+            kept_norm = title_key(old.get("title") or old["key"])
+            history = [
+                *old_former,
+                *(title_key(h.title) for h in (paper.latest, *paper.superseded)),
+                *extra_seen,
+            ]
+            former = "|".join(dict.fromkeys(t for t in history if t and t != kept_norm))
             rows.append(
                 {
                     **old,
                     "key": canonical_rs or old["key"],
                     "rs": canonical_rs,
                     "superseded": ";".join(dict.fromkeys(merged_old)),
+                    "former_titles": former,
                 }
             )
             continue
@@ -307,6 +329,14 @@ def merge_review(
         ]
         current_id = str(hit.document_id)
         superseded = [s for s in raw_superseded if s and s != current_id]
+        current_norm = title_key(hit.title)
+        history = [
+            *([title_key(old.get("title") or old["key"])] if old else []),
+            *old_former,
+            *(title_key(h.title) for h in paper.superseded),
+            *extra_seen,
+        ]
+        former = "|".join(dict.fromkeys(t for t in history if t and t != current_norm))
         rows.append(
             {
                 "decision": decision,
@@ -320,9 +350,24 @@ def merge_review(
                 "title": hit.title,
                 "url": hit.url,
                 "superseded": ";".join(dict.fromkeys(superseded)),
+                "former_titles": former,
             }
         )
-    rows += kept.values()  # papers not in these results stay as they are
+    for leftover in kept.values():  # papers not in these results stay as they are
+        leftover_rs = leftover.get("rs", "")
+        leftover_norm = title_key(leftover.get("title") or leftover["key"])
+        leftover_history = [
+            *_split_former_titles(leftover.get("former_titles")),
+            *(seen_by_rs.get(leftover_rs, []) if leftover_rs else []),
+        ]
+        rows.append(
+            {
+                **leftover,
+                "former_titles": "|".join(
+                    dict.fromkeys(t for t in leftover_history if t and t != leftover_norm)
+                ),
+            }
+        )
     return sorted(rows, key=lambda r: (r["date"], r["key"]), reverse=True)
 
 
