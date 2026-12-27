@@ -309,6 +309,97 @@ def test_ambiguous_title_only_exclusion_does_not_suppress_new_paper_notice(
     assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
 
 
+def test_failed_feed_item_still_counts_toward_title_ambiguity_during_feed_import(tmp_path) -> None:
+    """If two feed items share a title with a legacy title-only exclusion and one lookup fails
+    (e.g. HTTP 503), `import-lifos-feed` must not transfer the legacy exclusion onto the item
+    that succeeded."""
+    import argparse
+    import csv
+
+    from permitnav.cli import cmd_import_lifos_feed
+    from permitnav.parsing.lifos import COLUMNS
+    from permitnav.sources.lifos import FEED
+
+    shared = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
+    initial = merge_review(
+        curate([LifosHit(40001, f"{shared} (version 1.0)", None, "1.0",
+                         date(2024, 1, 10), "Migrationsverket")]),
+        [],
+    )  # fmt: skip
+    initial[0]["decision"] = "exclude"
+    csv_path = tmp_path / "position_papers.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(initial)
+
+    news_503 = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-010-2025.html"
+    news_ok = "https://lifos.migrationsverket.se/rattsavd-nyhetsarkiv/rs-020-2026.html"
+    rss = (
+        '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
+        f"<item><title>{shared} - RS/010/2025 (version 1.0)</title><link>{news_503}</link></item>"
+        f"<item><title>{shared} - RS/020/2026 (version 1.0)</title><link>{news_ok}</link></item>"
+        "</channel></rss>"
+    ).encode()
+    # news_503 is missing from FakeHttp -> returns 404/failure; news_ok resolves to 50020.
+    http = FakeHttp({
+        FEED: rss,
+        news_ok: b'<a href="/dokument?documentSummaryId=50020">doc</a>',
+        DOC.format(50020): (
+            f"<b>{shared} - RS/020/2026 (version 1.0)</b>"
+            "<div>Upphovsdat: </div><div>2026-12-18</div>"
+        ).encode(),
+    })  # fmt: skip
+    rc = cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http))
+    assert rc == 1
+    with csv_path.open(encoding="utf-8", newline="") as f:
+        by_key = {r["key"]: r for r in csv.DictReader(f)}
+    # Legacy exclusion stayed on its title-only row; RS/020/2026 stayed undecided for review.
+    assert by_key[shared]["decision"] == "exclude"
+    assert by_key["RS/020/2026"]["decision"] == ""
+
+
+def test_same_version_title_only_hit_never_replaces_a_numbered_document() -> None:
+    """A title-only v1.0 hit (50003) matching an existing numbered v1.0 row (40001) must keep
+    numbered document 40001 as current and record 50003 in `superseded`."""
+    shared = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
+    existing = merge_review(
+        curate([LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
+                         date(2025, 1, 10), "Migrationsverket")]),
+        [],
+    )  # fmt: skip
+    existing[0]["decision"] = "include"
+
+    title_only_same_ver = curate([
+        LifosHit(50003, f"{shared} (version 1.0)", None, "1.0",
+                 date(2026, 12, 15), "Migrationsverket"),
+    ])  # fmt: skip
+    merged = merge_review(title_only_same_ver, existing)
+    assert len(merged) == 1
+    assert (merged[0]["key"], merged[0]["document_id"], merged[0]["superseded"]) == (
+        "RS/010/2025",
+        "40001",
+        "50003",
+    )
+
+    # Same guarantee when both arrive together in one batch.
+    both = merge_review(
+        curate([
+            LifosHit(50003, f"{shared} (version 1.0)", None, "1.0",
+                     date(2026, 12, 15), "Migrationsverket"),
+            LifosHit(40001, f"{shared} - RS/010/2025 (version 1.0)", "RS/010/2025", "1.0",
+                     date(2025, 1, 10), "Migrationsverket"),
+        ]),
+        [],
+    )  # fmt: skip
+    assert len(both) == 1
+    assert (both[0]["key"], both[0]["document_id"], both[0]["superseded"]) == (
+        "RS/010/2025",
+        "40001",
+        "50003",
+    )
+
+
 # --- the paper's PDF ----------------------------------------------------------------------
 
 COVER = """ \nStyrD5 2020-06-02 \nFastställelsebeslut: RA/187/2021 Version 1.0

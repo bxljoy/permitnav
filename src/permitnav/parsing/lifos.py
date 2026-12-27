@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
@@ -185,7 +186,7 @@ def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> lis
     for key, versions in grouped.items():
         ordered = sorted(
             {h.document_id: h for h in versions}.values(),
-            key=lambda h: (version_order(h), h.date or date.min),
+            key=lambda h: (version_order(h), bool(h.rs), h.date or date.min),
             reverse=True,
         )
         topics, suggestion = classify(ordered[0].title)
@@ -193,7 +194,11 @@ def _combine_aliased_papers(papers: list[Paper], aliases: dict[str, str]) -> lis
     return sorted(combined, key=lambda p: (p.latest.date or date.min, p.key), reverse=True)
 
 
-def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[dict[str, str]]:
+def merge_review(
+    papers: list[Paper],
+    existing: list[dict[str, str]],
+    seen_rs: Iterable[tuple[str, str]] = (),
+) -> list[dict[str, str]]:
     """The review file's rows: a person's decisions are kept; a newer version updates its row
     (the decision stays: it is the same paper); a new paper starts undecided unless the
     suggestion is clear (include/exclude), which the person can still change."""
@@ -213,6 +218,9 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
             rs_by_title.setdefault(norm, set()).add(p_rs)
         else:
             unnumbered_by_title.setdefault(norm, set()).add(paper.key)
+    for title, rs in seen_rs:
+        if rs:
+            rs_by_title.setdefault(title_key(title), set()).add(rs)
     # Pair a title-only key with an RS number only when they form an unambiguous 1-to-1 match
     # across `existing ∪ papers` and do not already coexist as separate rows in `existing`.
     aliases: dict[str, str] = {}
@@ -236,7 +244,7 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
             _newer(old.get("version"), hit.version or "1.0")
             or (
                 bool(old.get("rs"))
-                and not paper_rs
+                and not hit.rs
                 and not _newer(hit.version, old.get("version", ""))
             )
         ):
@@ -256,17 +264,11 @@ def merge_review(papers: list[Paper], existing: list[dict[str, str]]) -> list[di
         decision = (
             old["decision"] if old else ("" if paper.suggestion == "review" else paper.suggestion)
         )
-        if old and _newer(hit.version, old.get("version", "")):
-            raw_superseded = [
-                old["document_id"],
-                *old_superseded,
-                *(str(h.document_id) for h in paper.superseded),
-            ]
-        else:
-            raw_superseded = [
-                *old_superseded,
-                *(str(h.document_id) for h in paper.superseded),
-            ]
+        raw_superseded = [
+            *([old["document_id"]] if old else []),
+            *old_superseded,
+            *(str(h.document_id) for h in paper.superseded),
+        ]
         current_id = str(hit.document_id)
         superseded = [s for s in raw_superseded if s and s != current_id]
         rows.append(

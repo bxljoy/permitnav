@@ -1042,7 +1042,7 @@ def cmd_import_lifos_feed(args: argparse.Namespace) -> int:
             failed += 1
             print(f"lifos feed {item.rs} version {item.version}: failed: {error}")
     papers = curate(hits)
-    rows = merge_review(papers, existing)
+    rows = merge_review(papers, existing, seen_rs=[(item.title, item.rs) for item in items])
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
