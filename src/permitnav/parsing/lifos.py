@@ -205,37 +205,60 @@ def title_aliases(
 ) -> dict[str, str]:
     """Unnumbered key -> canonical RS number, only when their connected component across all
     observed titles (existing rows, persisted former titles, all paper versions, and RSS
-    announcements) holds exactly one RS number and one unnumbered key that do not already
-    coexist in `existing`."""
+    announcements) holds exactly one RS number and one unnumbered key that also share a
+    current document title and do not already coexist in `existing`."""
     existing_keys = {row["key"] for row in existing}
+    existing_versions: dict[tuple[str, str], str] = {}
+    for row in existing:
+        node = ("rs", row["rs"]) if row.get("rs") else ("unnum", row["key"])
+        existing_versions[node] = row.get("version") or "1.0"
+    incoming_versions: dict[tuple[str, str], str] = {}
+    for paper in papers:
+        p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
+        node = ("rs", p_rs) if p_rs else ("unnum", paper.key)
+        ver = paper.latest.version or "1.0"
+        if node not in incoming_versions or _newer(ver, incoming_versions[node]):
+            incoming_versions[node] = ver
+
     titles_of_id: dict[tuple[str, str], set[str]] = {}
+    current_of_id: dict[tuple[str, str], set[str]] = {}
     ids_of_title: dict[str, set[tuple[str, str]]] = {}
 
-    def link(kind: str, ident: str, raw_title: str) -> None:
+    def link(kind: str, ident: str, raw_title: str, *, current: bool) -> None:
         norm = title_key(raw_title)
         if not ident or not norm:
             return
         node = (kind, ident)
         titles_of_id.setdefault(node, set()).add(norm)
         ids_of_title.setdefault(norm, set()).add(node)
+        if current:
+            current_of_id.setdefault(node, set()).add(norm)
 
     for row in existing:
         kind, ident = ("rs", row["rs"]) if row.get("rs") else ("unnum", row["key"])
-        link(kind, ident, row.get("title") or row["key"])
+        node = (kind, ident)
+        is_current = node not in incoming_versions or _newer(
+            row.get("version"), incoming_versions[node]
+        )
+        link(kind, ident, row.get("title") or row["key"], current=is_current)
         if not row.get("rs"):
-            link(kind, ident, row["key"])
+            link(kind, ident, row["key"], current=is_current)
         for prev in _split_former_titles(row.get("former_titles")):
-            link(kind, ident, prev)
+            link(kind, ident, prev, current=False)
     for paper in papers:
         p_rs = paper.latest.rs or (paper.key if RS.fullmatch(paper.key) else "")
         kind, ident = ("rs", p_rs) if p_rs else ("unnum", paper.key)
-        for hit in (paper.latest, *paper.superseded):
-            link(kind, ident, hit.title)
+        node = (kind, ident)
+        old_ver = existing_versions.get(node)
+        is_current = old_ver is None or not _newer(old_ver, paper.latest.version or "1.0")
+        link(kind, ident, paper.latest.title, current=is_current)
+        for hit in paper.superseded:
+            link(kind, ident, hit.title, current=False)
         if not p_rs:
-            link(kind, ident, paper.key)
+            link(kind, ident, paper.key, current=is_current)
     for title, rs in seen_rs:
         if rs:
-            link("rs", rs, title)
+            link("rs", rs, title, current=False)
 
     aliases: dict[str, str] = {}
     visited: set[tuple[str, str]] = set()
@@ -260,7 +283,11 @@ def title_aliases(
         if len(comp_rs) == 1 and len(comp_unnum) == 1:
             (the_rs,) = comp_rs
             (the_unnum,) = comp_unnum
-            if not (the_rs in existing_keys and the_unnum in existing_keys):
+            shares_current = bool(
+                current_of_id.get(("rs", the_rs), set())
+                & current_of_id.get(("unnum", the_unnum), set())
+            )
+            if shares_current and not (the_rs in existing_keys and the_unnum in existing_keys):
                 aliases[the_unnum] = the_rs
     return aliases
 

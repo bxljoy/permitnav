@@ -779,11 +779,12 @@ def _fetch_lifos(http) -> list[str]:
     papers not in the review file, and fetch each in-scope paper's latest version once."""
     import csv
 
-    from permitnav.parsing.lifos import title_aliases
+    from permitnav.parsing.lifos import curate, title_aliases, title_key
     from permitnav.sources.lifos import (
         REVIEW_FILE,
         Known,
         document_id_of,
+        feed_hit,
         fetch_feed,
         fetch_paper,
         latest_known,
@@ -806,12 +807,33 @@ def _fetch_lifos(http) -> list[str]:
         failed.append("lifos feed")
         print(f"lifos feed: failed: {error}")
         items = []
-    aliases = title_aliases([], all_rows, [(item.title, item.rs) for item in items])
-    aliased_exclusions = {
-        aliases[row["key"]]
-        for row in reviewed
-        if not row.get("rs") and row["decision"] == "exclude" and row["key"] in aliases
-    }
+    unnumbered_exclusions = [
+        row for row in reviewed if not row.get("rs") and row["decision"] == "exclude"
+    ]
+    unreviewed = [item for item in items if item.rs not in all_rs]
+    aliased_exclusions: set[str] = set()
+    if unnumbered_exclusions and unreviewed:
+        excluded_titles = {
+            title_key(row.get("title") or row["key"]) for row in unnumbered_exclusions
+        }
+        # Only inspect document pages when an unreviewed RSS title matches a legacy title-only
+        # exclusion; fail open (keep the notice) if any unreviewed document page cannot be read.
+        if any(title_key(item.title) in excluded_titles for item in unreviewed):
+            resolved_hits = []
+            lookup_failed = False
+            for item in unreviewed:
+                try:
+                    resolved_hits.append(feed_hit(http, item))
+                except (RuntimeError, OSError, ValueError):
+                    lookup_failed = True
+                    break
+            if not lookup_failed:
+                aliases = title_aliases(
+                    curate(resolved_hits), all_rows, [(item.title, item.rs) for item in items]
+                )
+                aliased_exclusions = {
+                    aliases[row["key"]] for row in unnumbered_exclusions if row["key"] in aliases
+                }
     for item in items:  # one item failing does not stop the others
         current = known.get(item.rs)
         if current is None:

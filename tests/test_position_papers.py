@@ -504,9 +504,10 @@ def test_historical_titles_persist_across_separate_imports_and_block_later_exclu
     None
 ):
     """Import 1 brings RS/010/2025 v1 under `legacy_title`; Import 2 renames RS/010/2025 to
-    `renamed_title` in v2; a curator then excludes an unnumbered row with `legacy_title`; Import 3
-    introduces RS/020/2026 with `legacy_title`: `former_titles` must retain `legacy_title` on
-    RS/010/2025 so RS/020/2026 does not inherit the exclusion."""
+    `renamed_title` in v2; Import 2.5 imports a distinct unnumbered paper titled `legacy_title`
+    (which must stay a separate row rather than merging into RS/010/2025 via its former title,
+    even at a higher version); after the curator excludes that unnumbered row, Import 3
+    introduces RS/020/2026 with `legacy_title`, which must not inherit the exclusion either."""
     legacy_title = "Rättsligt ställningstagande. Kontroller i ärendeprocesser"
     renamed_title = "Rättsligt ställningstagande. Kontroller och uppföljning i ärenden"
 
@@ -515,6 +516,7 @@ def test_historical_titles_persist_across_separate_imports_and_block_later_exclu
                          "1.0", date(2024, 1, 10), "Migrationsverket")]),
         [],
     )  # fmt: skip
+    step1[0]["decision"] = "include"
     step2 = merge_review(
         curate([LifosHit(40002, f"{renamed_title} - RS/010/2025 (version 2.0)", "RS/010/2025",
                          "2.0", date(2025, 6, 1), "Migrationsverket")]),
@@ -522,13 +524,18 @@ def test_historical_titles_persist_across_separate_imports_and_block_later_exclu
     )  # fmt: skip
     assert step2[0]["former_titles"] == legacy_title
 
-    unnumbered = merge_review(
-        curate([LifosHit(40000, f"{legacy_title} (version 1.0)", None, "1.0",
-                         date(2023, 5, 1), "Migrationsverket")]),
-        [],
-    )[0]  # fmt: skip
-    unnumbered["decision"] = "exclude"
-    with_unnumbered = [*step2, unnumbered]
+    # Importing a distinct unnumbered v3.0 paper with the old title creates its own row
+    # instead of merging into RS/010/2025 or replacing RS/010/2025's numbered document.
+    with_unnumbered = merge_review(
+        curate([LifosHit(40003, f"{legacy_title} (version 3.0)", None, "3.0",
+                         date(2026, 2, 1), "Migrationsverket")]),
+        step2,
+    )  # fmt: skip
+    assert len(with_unnumbered) == 2
+    by_key_mid = {r["key"]: r for r in with_unnumbered}
+    assert by_key_mid["RS/010/2025"]["document_id"] == "40002"
+    assert by_key_mid[legacy_title]["document_id"] == "40003"
+    by_key_mid[legacy_title]["decision"] = "exclude"
 
     step3 = merge_review(
         curate([LifosHit(50020, f"{legacy_title} - RS/020/2026 (version 1.0)", "RS/020/2026",
@@ -543,9 +550,11 @@ def test_historical_titles_persist_across_separate_imports_and_block_later_exclu
 def test_explicitly_undecided_rs_row_keeps_emitting_new_paper_notice_even_if_rss_title_matches(
     tmp_path, monkeypatch
 ) -> None:
-    """RS/020/2026 was imported as undecided (`decision=""`) because its document title collided
-    with RS/010/2025, while its RSS announcement title matches a legacy title-only exclusion:
-    `_fetch_lifos` must still emit NEW POSITION PAPER for RS/020/2026."""
+    """Before AND after import: a brand-new RS/020/2026 with RSS title matching a legacy
+    title-only exclusion `rss_only_title` and document title colliding with RS/010/2025
+    (`doc_shared_title`) must emit NEW POSITION PAPER before any manual import (prompting the
+    first import), leave RS/020/2026 undecided on import, and keep emitting NEW POSITION PAPER
+    afterward."""
     import argparse
     import csv
 
@@ -598,6 +607,16 @@ def test_explicitly_undecided_rs_row_keeps_emitting_new_paper_notice_even_if_rss
         "https://lifos.migrationsverket.se/dokument?documentAttachmentId=8000": b"%PDF-1.4",
     })  # fmt: skip
 
+    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
+    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
+    printed: list[str] = []
+    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
+
+    # Before any manual import: `_fetch_lifos` checks the document page title, sees it differs
+    # from `rss_only_title` (and collides with RS/010/2025), and emits NEW POSITION PAPER.
+    assert _fetch_lifos(http) == []
+    assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
+
     # Feed import sees RS/020/2026's document title collides with RS/010/2025 -> leaves undecided.
     assert cmd_import_lifos_feed(argparse.Namespace(out=str(csv_path), http=http)) == 0
     with csv_path.open(encoding="utf-8", newline="") as f:
@@ -605,10 +624,7 @@ def test_explicitly_undecided_rs_row_keeps_emitting_new_paper_notice_even_if_rss
     assert by_key["RS/020/2026"]["decision"] == ""
 
     # Next refresh sees RS/020/2026 is an explicitly undecided row in CSV and still announces it.
-    monkeypatch.setattr(lifos_source, "REVIEW_FILE", csv_path)
-    monkeypatch.setenv("RAW_DIR", str(tmp_path / "raw"))
-    printed: list[str] = []
-    monkeypatch.setattr("builtins.print", lambda *a, **_: printed.append(" ".join(map(str, a))))
+    printed.clear()
     assert _fetch_lifos(http) == []
     assert any("NEW POSITION PAPER" in line and "RS/020/2026" in line for line in printed)
 
