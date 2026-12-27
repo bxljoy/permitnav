@@ -12,6 +12,8 @@ at once. Standard library only until `_serve`.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -86,9 +88,9 @@ def env() -> dict[str, str]:
     }
 
 
-def run(*command: str, cwd: Path = ROOT) -> None:
+def run(*command: str, cwd: Path = ROOT, **extra: str) -> None:
     """A tool (docker, uv, npm), with the person's own settings: DOCKER_HOST, proxies."""
-    tools = os.environ | {"UV_PROJECT_ENVIRONMENT": str(RUN / "venv")}
+    tools = os.environ | {"UV_PROJECT_ENVIRONMENT": str(RUN / "venv")} | extra
     subprocess.run(command, cwd=cwd, env=tools, check=True)
 
 
@@ -102,6 +104,32 @@ def own_folder() -> None:
     if RUN.stat().st_uid != os.getuid():
         sys.exit(f"{RUN} belongs to another user; set PERMITNAV_RUN_DIR")
     RUN.chmod(0o700)
+
+
+@contextlib.contextmanager
+def alone(wait: int):
+    """One `up` or `down` at a time for a checkout: two would remove each other's database.
+    Waits up to `wait` seconds for the other. The system lets go of the lock when the process
+    ends, however it ends."""
+    own_folder()
+    with (RUN / "lock").open("a+") as lock:  # not "w": it holds the other's process id
+        for left in range(wait, -1, -1):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                lock.seek(0)
+                pid = lock.read() or "just started"  # it has the lock, its id is not written yet
+                other = f"another `up` or `down` is at work for this checkout (process {pid})"
+            if not left:
+                sys.exit(f"{other}; try again when it ends, or `kill` it if it is stuck")
+            if left == wait:
+                print(f"{other}; waiting up to {wait} s", file=sys.stderr, flush=True)
+            time.sleep(1)
+        lock.truncate(0)
+        lock.write(str(os.getpid()))
+        lock.flush()
+        yield
 
 
 def packages_stale() -> bool:
@@ -129,9 +157,21 @@ def server_pid() -> int | None:
     return pid if "driver.py _serve" in found else None
 
 
+def stopped(*_) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second one must not cut the clean-up short
+    sys.exit("stopped")
+
+
 def up(_: argparse.Namespace) -> None:
-    down(None)
-    own_folder()
+    # A plain `kill` would end only this process: the docker command it waits for would go on, and
+    # start a database after the clean-up. As an exception it makes subprocess.run end that first.
+    signal.signal(signal.SIGTERM, stopped)
+    with alone(wait=0):
+        restart()
+
+
+def restart() -> None:
+    stop()
     # --dev and --include=dev: UV_NO_DEV or NODE_ENV=production would leave out pytest, which the
     # fixtures import, and vite. No PyTorch.
     run("uv", "sync", "--quiet", "--locked", "--dev", "--extra", "api", "--extra", "mcp")
@@ -149,7 +189,9 @@ def up(_: argparse.Namespace) -> None:
     try:
         start(image[1], state)
     except BaseException:  # an interrupt too: nothing half started is left behind
-        down(None)
+        stop()
+        time.sleep(1)  # Docker finishes a container it was asked for, also when nobody waits
+        stop()
         raise
 
 
@@ -157,8 +199,9 @@ def start(image: str, state: dict) -> None:
     STATE.write_text(json.dumps(state))
     run("docker", "run", "--detach", "--rm", "--name", CONTAINER,
         "--publish", f"127.0.0.1:{state['db']}:5432", "--tmpfs", "/var/lib/postgresql/data",
-        "--env", "POSTGRES_USER=permitnav", "--env", f"POSTGRES_PASSWORD={state['secret']}",
-        "--env", "POSTGRES_DB=permitnav", image)  # fmt: skip
+        "--env", "POSTGRES_USER=permitnav", "--env", "POSTGRES_DB=permitnav",
+        "--env", "POSTGRES_PASSWORD", image,  # by name: a failure prints this command
+        POSTGRES_PASSWORD=state["secret"])  # fmt: skip
     READY.unlink(missing_ok=True)
     with LOG.open("w") as log:
         server = subprocess.Popen(
@@ -177,7 +220,12 @@ def start(image: str, state: dict) -> None:
     sys.exit(f"not ready after 60 s; see {LOG}")
 
 
-def down(_: argparse.Namespace | None) -> None:
+def down(_: argparse.Namespace) -> None:
+    with alone(wait=60):  # an `up` at work ends first, and is then stopped
+        stop()
+
+
+def stop() -> None:
     pid = server_pid()
     for how in (signal.SIGTERM, signal.SIGKILL):  # an open answer stream can hold up the first
         if server_pid() is None:
