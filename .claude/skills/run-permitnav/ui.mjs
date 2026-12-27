@@ -6,13 +6,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-// The run folder as driver.py works it out, and the port its last `up` took.
+// The run folder as driver.py works it out, and the port and access token of its last `up`.
 const ROOT = resolve(import.meta.dirname, "../../..");
 const checkout = createHash("sha256").update(ROOT).digest("hex").slice(0, 10);
 const RUN = resolve(process.env.PERMITNAV_RUN_DIR || join(homedir(), ".cache/permitnav-run", checkout));
-const PORTS = join(RUN, "ports.json");
-if (!existsSync(PORTS)) throw new Error(`nothing in ${RUN}; run driver.py up first`);
-const SITE = `http://127.0.0.1:${JSON.parse(readFileSync(PORTS, "utf8")).api}`;
+const STATE = join(RUN, "running.json");
+if (!existsSync(STATE)) throw new Error("nothing is running for this checkout; run driver.py up first");
+const { api, secret } = JSON.parse(readFileSync(STATE, "utf8"));
+const SITE = `http://127.0.0.1:${api}`;
 const SHOTS = join(RUN, "shots");
 const CHROME = [
   process.env.CHROME,
@@ -40,11 +41,23 @@ const gone = new Promise((done) => chrome.once("exit", done));
 
 let socket, last = 0;
 const waiting = new Map(), errors = [];
-function send(method, params = {}) {
+let closed = false;
+/** One call to the page. It ends: with a reply, after `ms`, or when the connection closes. */
+function send(method, params = {}, ms = 30000) {
   return new Promise((ok, fail) => {
-    waiting.set(++last, { ok, fail });
-    socket.send(JSON.stringify({ id: last, method, params }));
+    if (closed) throw new Error("the connection to Chrome is closed");
+    const id = ++last;
+    const late = setTimeout(() => settle(id, new Error(`no reply from the page in ${ms / 1000} s`)), ms);
+    waiting.set(id, { ok, fail, late });
+    socket.send(JSON.stringify({ id, method, params }));
   });
+}
+function settle(id, error, result) {
+  const call = waiting.get(id);
+  if (!call) return; // it had timed out
+  waiting.delete(id);
+  clearTimeout(call.late);
+  error ? call.fail(error) : call.ok(result);
 }
 async function evaluate(expression) {
   const { result, exceptionDetails } = await send("Runtime.evaluate", {
@@ -91,7 +104,7 @@ const commands = {
   login: async () => {
     await commands.goto("/");
     await commands.click("#token");
-    await commands.type("local-run");
+    await commands.type(secret);
     await commands.press("Enter");
     await wait(`textarea[aria-label="Your question"]`);
   },
@@ -118,7 +131,7 @@ const commands = {
   eval: async (code) => console.log(JSON.stringify(await evaluate(code))),
   shot: async (name) => {
     await sleep(300); // transitions
-    const { data } = await send("Page.captureScreenshot", { format: "png" });
+    const { data } = await send("Page.captureScreenshot", { format: "png" }, 10000);
     mkdirSync(SHOTS, { recursive: true });
     const file = resolve(SHOTS, `${name || "shot"}.png`);
     writeFileSync(file, Buffer.from(data, "base64"));
@@ -136,14 +149,16 @@ try {
   socket.onmessage = ({ data }) => {
     const { id, result, error, method, params } = JSON.parse(data);
     if (id) {
-      const { ok, fail } = waiting.get(id);
-      waiting.delete(id);
-      error ? fail(new Error(error.message)) : ok(result);
+      settle(id, error && new Error(error.message), result);
     } else if (method === "Runtime.exceptionThrown") {
       errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
     } else if (method === "Log.entryAdded" && params.entry.level === "error") {
       errors.push(`${params.entry.text} ${params.entry.url ?? ""}`);
     }
+  };
+  socket.onclose = () => {
+    closed = true;
+    for (const id of [...waiting.keys()]) settle(id, new Error("the connection to Chrome closed"));
   };
   for (const domain of ["Page", "Runtime", "Log"]) await send(`${domain}.enable`);
   for (const line of readFileSync(0, "utf8").split("\n").map((l) => l.trim())) {
@@ -153,7 +168,7 @@ try {
     try {
       await commands[name](rest);
     } catch (error) {
-      await commands.shot("failed");
+      await commands.shot("failed").catch(() => {}); // the page may be gone; the first error counts
       throw new Error(`${line}: ${error.message}`);
     }
   }
@@ -164,6 +179,8 @@ try {
   for (const error of errors) console.error(`browser error: ${error}`);
   socket?.close();
   chrome.kill();
+  const stuck = setTimeout(() => chrome.kill("SIGKILL"), 5000);
   await gone;
+  clearTimeout(stuck);
   rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

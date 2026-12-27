@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -38,22 +39,26 @@ RUN = Path(
     os.environ.get("PERMITNAV_RUN_DIR") or Path.home() / ".cache" / "permitnav-run" / short(ROOT)
 ).resolve()
 CONTAINER = f"permitnav-run-{short(RUN)}"
-TOKEN = "local-run"  # opens nothing but this throwaway server
 LOG, PID, WEB = RUN / "server.log", RUN / "server.pid", RUN / "web"
-PORTS, READY = RUN / "ports.json", RUN / "ready"
+STATE, READY = RUN / "running.json", RUN / "ready"
 
 
-def ports() -> dict[str, int]:
-    """The ports the last `up` took."""
-    return json.loads(PORTS.read_text()) if PORTS.exists() else {"api": 8010, "db": 54329}
+def running() -> dict:
+    """The ports and the secret of the last `up`, until `down`. The secret is the access token
+    and the database's password: when another checkout has taken the ports since, nothing sent
+    from here is let in there."""
+    if not STATE.exists():
+        sys.exit("nothing is running for this checkout; run `up` first")
+    return json.loads(STATE.read_text())
 
 
 def url() -> str:
-    return f"http://127.0.0.1:{ports()['api']}"
+    return f"http://127.0.0.1:{running()['api']}"
 
 
 def database() -> str:
-    return f"postgresql://permitnav:permitnav@127.0.0.1:{ports()['db']}/permitnav"
+    now = running()
+    return f"postgresql://permitnav:{now['secret']}@127.0.0.1:{now['db']}/permitnav"
 
 
 def free_port(setting: str, usual: int) -> int:
@@ -127,22 +132,33 @@ def server_pid() -> int | None:
 def up(_: argparse.Namespace) -> None:
     down(None)
     own_folder()
-    run("uv", "sync", "--quiet", "--locked", "--extra", "api", "--extra", "mcp")  # no PyTorch
+    # --dev and --include=dev: UV_NO_DEV or NODE_ENV=production would leave out pytest, which the
+    # fixtures import, and vite. No PyTorch.
+    run("uv", "sync", "--quiet", "--locked", "--dev", "--extra", "api", "--extra", "mcp")
     if packages_stale():
-        run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "web")
+        run("npm", "ci", "--include=dev", "--no-audit", "--no-fund", cwd=ROOT / "web")
     run("npx", "vite", "build", "--outDir", str(WEB), "--emptyOutDir", "--logLevel", "warn",
         cwd=ROOT / "web")  # fmt: skip
     image = re.search(r"image: (pgvector/\S+)", (ROOT / "docker-compose.yml").read_text())
     assert image, "no pgvector image in docker-compose.yml"
-    taken = {
+    state = {
         "api": free_port("PERMITNAV_RUN_PORT", 8010),
         "db": free_port("PERMITNAV_RUN_DB_PORT", 54329),
+        "secret": secrets.token_hex(16),
     }
-    PORTS.write_text(json.dumps(taken))
+    try:
+        start(image[1], state)
+    except BaseException:  # an interrupt too: nothing half started is left behind
+        down(None)
+        raise
+
+
+def start(image: str, state: dict) -> None:
+    STATE.write_text(json.dumps(state))
     run("docker", "run", "--detach", "--rm", "--name", CONTAINER,
-        "--publish", f"127.0.0.1:{taken['db']}:5432", "--tmpfs", "/var/lib/postgresql/data",
-        "--env", "POSTGRES_USER=permitnav", "--env", "POSTGRES_PASSWORD=permitnav",
-        "--env", "POSTGRES_DB=permitnav", image[1])  # fmt: skip
+        "--publish", f"127.0.0.1:{state['db']}:5432", "--tmpfs", "/var/lib/postgresql/data",
+        "--env", "POSTGRES_USER=permitnav", "--env", f"POSTGRES_PASSWORD={state['secret']}",
+        "--env", "POSTGRES_DB=permitnav", image)  # fmt: skip
     READY.unlink(missing_ok=True)
     with LOG.open("w") as log:
         server = subprocess.Popen(
@@ -155,10 +171,10 @@ def up(_: argparse.Namespace) -> None:
             sys.exit(f"the server stopped:\n{LOG.read_text()[-3000:]}")
         # Written by this very server once it listens: another one on the port cannot pass for it.
         if READY.exists() and READY.read_text() == str(server.pid):
-            print(f"up: {url()}  token: {TOKEN}  log: {LOG}")
+            print(f"up: {url()}  token: {state['secret']}  log: {LOG}")
             return
         time.sleep(0.5)
-    sys.exit(f"not healthy after 60 s; see {LOG}")
+    sys.exit(f"not ready after 60 s; see {LOG}")
 
 
 def down(_: argparse.Namespace | None) -> None:
@@ -174,6 +190,7 @@ def down(_: argparse.Namespace | None) -> None:
     if server_pid() is not None:
         sys.exit(f"the server (process {pid}) did not stop")
     PID.unlink(missing_ok=True)
+    STATE.unlink(missing_ok=True)
     subprocess.run(["docker", "rm", "--force", CONTAINER], capture_output=True)
 
 
@@ -181,7 +198,11 @@ def post(path: str, body: dict, **headers: str) -> dict:
     request = urllib.request.Request(
         url() + path,
         json.dumps(body).encode(),
-        {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json", **headers},
+        {
+            "Authorization": f"Bearer {running()['secret']}",
+            "Content-Type": "application/json",
+            **headers,
+        },
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as reply:
@@ -308,7 +329,7 @@ def serve(_: argparse.Namespace) -> None:
         config=service.default_retrieval_config(), translate_model="scripted",
         database_url=database(),
     )  # fmt: skip
-    app = create_app(answers, token=TOKEN, web_dir=str(WEB), mcp=True)
+    app = create_app(answers, token=running()["secret"], web_dir=str(WEB), mcp=True)
 
     class Server(uvicorn.Server):
         async def startup(self, sockets=None) -> None:
@@ -316,7 +337,7 @@ def serve(_: argparse.Namespace) -> None:
             if self.started:
                 READY.write_text(str(os.getpid()))
 
-    Server(uvicorn.Config(app, host="127.0.0.1", port=ports()["api"], lifespan="on")).run()
+    Server(uvicorn.Config(app, host="127.0.0.1", port=running()["api"], lifespan="on")).run()
 
 
 def main() -> None:

@@ -28,8 +28,8 @@ python3 .claude/skills/run-permitnav/driver.py up
 ```
 
 About 5 s once packages are cached. Run it again after any change, in `src/` or `web/`: it
-restarts everything with a fresh database. It prints the address: port 8010, or another when
-that is taken. Then:
+restarts everything with a fresh database. It prints the address (port
+8010, or another when that is taken) and the access token, new each time. Then:
 
 ```bash
 python3 .claude/skills/run-permitnav/driver.py ask "När får arbetstillstånd ges enligt lagen?"
@@ -57,7 +57,7 @@ EOF
 ```
 
 It prints each screenshot's path; look at the picture. On a failure it exits 1 and leaves
-`failed.png`. Errors in the browser are printed at the end.
+`failed.png`, when the page can still be drawn. Errors in the browser are printed at the end.
 
 | command | what it does |
 |---|---|
@@ -144,7 +144,8 @@ cd web && npm run typecheck && npm test
 
 ## Troubleshooting
 
-- **`no server at http://127.0.0.1:...`**: run `up`.
+- **`nothing is running for this checkout`** or **`no server at ...`**: run `up`.
 - **`the server stopped:`** followed by a traceback: the code under test failed at start.
+  `up` has then stopped its database too; `server.log` stays.
 - **`bge-m3 needs the embed extra`** from `py -m permitnav.cli index`: the driver's environment
   has no PyTorch, on purpose. `up` has already indexed the corpus.
