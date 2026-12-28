@@ -531,6 +531,33 @@ def test_questions_nothing_relevant_matches_never_reach_the_model(
     assert "Migrationsverket" in answer.text and answer.citations == []
 
 
+@pytest.mark.parametrize(
+    ("score", "translated", "relevant"),
+    [
+        (0.60, None, True),  # a Swedish question: its own score alone
+        (0.50, None, False),
+        (0.50, 0.60, True),  # found, and close, only through the translation (XIA-139)
+        (0.60, 0.50, True),  # a translation never costs a question its answer
+        (0.50, 0.54, False),
+    ],
+)
+def test_the_floor_takes_the_higher_of_a_questions_two_scores(
+    score: float, translated: float | None, relevant: bool
+) -> None:
+    from datetime import UTC, datetime
+
+    from permitnav.answering.answerer import BGE_M3_FLOOR, _relevant
+    from permitnav.retrieval.retriever import Hit
+
+    seen = datetime(2026, 12, 1, tzinfo=UTC)
+    hit = Hit(
+        "u", 1, 1, "t", score, "law", "h", "https://x", None, None, seen, "hash",
+        translated_score=translated,
+    )  # fmt: skip
+    assert _relevant("blue card", [hit], BGE_M3_FLOOR) is relevant
+    assert _relevant("blue card", [], BGE_M3_FLOOR) is False
+
+
 @pytest.mark.db
 def test_a_section_the_question_names_is_answered_whatever_its_score(
     conn: psycopg.Connection, stored: Retriever

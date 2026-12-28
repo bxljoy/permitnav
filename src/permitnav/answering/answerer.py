@@ -169,7 +169,9 @@ BARE_MARKER = re.compile(r"s\d+")  # a source marker written without its bracket
 # The relevance floor for bge-m3 cosine scores, calibrated on the dev set (phase 2, slice 2):
 # in-scope questions' best source scored 0.589–0.809, unrelated ones 0.491–0.641. The ranges
 # overlap, so the floor sits below every in-scope question with a margin and only catches
-# clearly unrelated ones; the prompt's out-of-scope rule handles the rest.
+# clearly unrelated ones; the prompt's out-of-scope rule handles the rest. A translated
+# question is held against it with the higher of its two scores (XIA-139): short English
+# questions scored under it in their own words and well over it in Swedish.
 BGE_M3_FLOOR = 0.55
 NOTHING_RELEVANT = (
     "PermitNav found nothing about this in its sources. It covers Swedish work permits and "
@@ -548,10 +550,11 @@ def _reask_for(problem: str) -> str:
 
 def _relevant(question: str, hits: list[Hit], min_score: float) -> bool:
     """False only when a floor is set, the question names no section (whether or not the
-    retrieval mode looked it up), and no source reaches the floor."""
+    retrieval mode looked it up), and no source reaches the floor, neither against the
+    question nor against its Swedish translation, by which it may have been found."""
     if min_score <= 0 or named_units(question):
         return True
-    return any(h.score >= min_score for h in hits)
+    return any(max(h.score, h.translated_score or 0.0) >= min_score for h in hits)
 
 
 # Words that are English evidence for the detector and ordinary Swedish too ("lämna in",

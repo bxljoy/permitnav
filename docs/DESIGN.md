@@ -3603,3 +3603,32 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 **What follows from it.** A new version of the model is no longer picked up by itself. That is wanted: the stored vectors come from the version that is here, and a change of model means embedding everything again.
 
 **What it does not do.** A night with changes still loads the model, and its peak (2.5 GB on 24 December, for 12 chunks) is as it was.
+
+### The floor and a translated question (2026-12-28)
+
+**The problem** (XIA-139). A question that is not in Swedish finds the law through its Swedish translation, but the relevance floor (`BGE_M3_FLOOR`, 0.55) looked only at its score in its own words. It could find the right sources and be declined for them.
+
+**What production shows.** All 36 questions still in Langfuse (7 to 26 December; scores and labels, no text): 29 answered (best source 0.612 to 0.815, median 0.712), 4 not settled (0.587 to 0.640), 1 follow-up (0.638) and 2 out of scope (0.510 and 0.507). Both of the last were declined by the floor, without a call to the answer model. The second found the same two first sources as the question that followed it 26 seconds later, which scored 0.594 and was answered. Both were in English, 53 and 72 characters long. Nobody can say what their translations would have scored: that was not recorded.
+
+**What was measured** (bge-m3, `eval-corpus-2026-12-13`, no answer model). The recorded sets, and 36 new questions no set covered: a few words, mixed Swedish and English, and six other languages (`evals/floor.draft.jsonl`, written for this and not yet reviewed; translations by hand; `scripts/measure_floor.py`).
+
+| Declined at 0.55 | in scope (22) | unrelated (14) |
+|---|---|---|
+| by the question's own score | 5 | 10 |
+| by the translation's score alone | 2 | 10 |
+| by the higher of the two | 2 | 9 |
+
+- *The five are short or mixed English* ("blue card": 0.533 in its own words, 0.714 in Swedish). None of the ten in-scope questions in French, German, Spanish, Chinese, Arabic or Russian was under the floor.
+- *On the recorded sets* no in-scope question is declined by any of the three. The lowest dev question now scores 0.554 (`put-conduct-006-en`), not 0.589 as when the floor was set: 0.004 above it. Its translation scores 0.600.
+
+**What**
+
+- *The floor takes the higher of the two scores* (`answerer._relevant`). Whatever passed before still passes. The translation's score alone kept one more unrelated question out, but could decline a question that is answered today.
+- *A hit carries both* (`Hit.score`, `Hit.translated_score`). `score` means what it did, and ranking, interleaving and the lead rule read only that.
+- *MCP's `search` follows the same rule*, so it still has a floor, and declines what an answer would decline without a model call.
+- *Both best scores are on the trace* (`permitnav.top_score`, `permitnav.top_score_translated`), so the next decline can be explained.
+- *The cost* is one more query over the eight sources found. The translation and its vector were already made for the search.
+
+**What it does not do.** "lost my job" (0.546) and "promotion new title" (0.439) are still declined. A question in Swedish has one score, as before.
+
+**Still to do before it is relied on:** the judged comparison (`eval-answers`, two runs per arm on the dev and citizenship sets and the new questions once reviewed). An unrelated question that now passes the floor is left to prompt rule 7, and that has not been measured here. Not tried: no floor at all for translated questions, which needs the same runs.

@@ -158,6 +158,40 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
 
 
 @pytest.mark.db
+def test_a_search_is_held_to_the_same_floor_as_an_answer(
+    fresh_database_url, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MCP's `search` declines what an answer would decline without a model call: neither
+    the query nor its Swedish translation comes near a source."""
+    import psycopg
+
+    from permitnav.corpus.indexing import build_chunks, embed_chunks
+    from permitnav.llm.fake import ScriptedLLM
+    from tests.test_ingest import FIXTURE, ingest
+    from tests.test_retriever import FAKE
+
+    with psycopg.connect(fresh_database_url) as conn:
+        ingest(conn, FIXTURE, 20)
+        build_chunks(conn, "structure")
+        embed_chunks(conn, FAKE)
+        conn.commit()
+
+    def search(translation: str) -> list[dict]:
+        config = RetrievalConfig(
+            mode="hybrid", translate=True, keyword_weight=0.5, translated_page_weight=1.0
+        )
+        return AnswerService(
+            model="m", embedder=FAKE, llm=ScriptedLLM(translation), config=config,
+            translate_model="m", database_url=fresh_database_url,
+        ).search("wage?", date(2026, 11, 20))  # fmt: skip
+
+    # The fake embedder's scores are of another size than bge-m3's.
+    monkeypatch.setattr("permitnav.service.BGE_M3_FLOOR", 0.1)
+    assert search("lönen medianlönen procent lönekravet")  # found through its translation
+    assert search("xyzzy") == []
+
+
+@pytest.mark.db
 def test_a_search_gives_the_sources_an_answer_would_be_written_from(fresh_database_url) -> None:
     """MCP's `search`: the answer's retrieval and context, without the answer model."""
     import psycopg
