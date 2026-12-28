@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import threading
+import time
 import traceback
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import httpx
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 from permitnav.answering.answerer import Answer, Citation
@@ -44,7 +50,8 @@ class FakeService:
     def healthy(self) -> bool:
         return self._healthy
 
-    def record(self, answer, question, history, trace_id) -> str | None:
+    def record(self, answer, question, history, trace_id, undelivered=False) -> str | None:
+        self.undelivered = [*getattr(self, "undelivered", []), undelivered]
         self.recorded = [*getattr(self, "recorded", []), (answer.kind, question, trace_id)]
         return self.judge
 
@@ -435,39 +442,62 @@ class SlowService(FakeService):
         return super().answer(question, as_of, history)
 
 
-def test_a_client_that_goes_away_stops_the_answer_at_the_next_stage() -> None:
-    """Deleting a conversation aborts the request; the server must not keep paying for
-    model calls nobody will read. A real server (uvicorn) and a real connection: the test
-    client never reports a disconnect."""
-    import socket
-    import threading
-    import time
-
-    import httpx
-    import uvicorn
-
-    service = SlowService()
+@contextmanager
+def served(app) -> Iterator[str]:
+    """The app on a real server (uvicorn), reached over a real connection: the test client
+    never reports a disconnect."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    server = uvicorn.Server(
-        uvicorn.Config(create_app(service, token=TOKEN), port=port, log_level="warning")
-    )
+    server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:
+        deadline = time.time() + 10
         while not server.started:
+            assert thread.is_alive() and time.time() < deadline, "the server did not start"
             time.sleep(0.05)
-        url = f"http://127.0.0.1:{port}/ask/stream"
-        with httpx.stream("POST", url, json={"question": "q?"}, headers=AUTH, timeout=5) as r:
-            assert next(r.iter_lines()) == "event: stage"
-        deadline = time.time() + 3
-        while not service.stopped and time.time() < deadline:
-            time.sleep(0.05)
-        assert service.stopped and service.reached == ["searching"]  # never started writing
+        yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def leave_at(stage: str, url: str, body: dict, headers: dict[str, str]) -> None:
+    """Ask over a stream and hang up as soon as `stage` is announced."""
+    with httpx.stream("POST", f"{url}/ask/stream", json=body, headers=headers, timeout=5) as r:
+        assert r.status_code == 200
+        assert any(line == f'data: {{"stage": "{stage}"}}' for line in r.iter_lines())
+
+
+def wait_for(done: Callable[[], object], timeout_s: float = 5.0) -> None:
+    deadline = time.time() + timeout_s
+    while not done():
+        assert time.time() < deadline, "it did not happen in time"
+        time.sleep(0.05)
+
+
+def test_a_client_that_goes_away_stops_the_answer_at_the_next_stage() -> None:
+    """Deleting a conversation aborts the request; the server must not keep paying for
+    model calls nobody will read."""
+    service = SlowService()
+    with served(create_app(service, token=TOKEN)) as url:
+        leave_at("searching", url, {"question": "q?"}, AUTH)
+        wait_for(lambda: service.stopped)
+        assert service.reached == ["searching"]  # never started writing
+
+
+def test_an_answer_finished_after_the_client_left_is_recorded_as_undelivered() -> None:
+    service = SlowService()
+    with served(create_app(service, token=TOKEN)) as url:
+        leave_at("writing", url, {"question": "q?"}, AUTH)
+        wait_for(lambda: hasattr(service, "recorded"))
+        assert not service.stopped and [k for k, _, _ in service.recorded] == ["answered"]
+        assert service.undelivered == [True]
+        # Somebody who stays gets the answer, and it is recorded as any other.
+        r = httpx.post(f"{url}/ask/stream", json={"question": "q?"}, headers=AUTH, timeout=10)
+        assert events(r.text)[-1][0] == "answer"
+        assert service.undelivered == [True, False]
 
 
 # --- phase 6 slice 3: feedback with consent -----------------------------------------------
@@ -676,7 +706,7 @@ def test_a_failed_answer_is_recorded_too(spans) -> None:
 
 def test_recording_can_never_cost_the_answer(caplog) -> None:
     class Broken(FakeService):
-        def record(self, answer, question, history, trace_id) -> None:
+        def record(self, answer, question, history, trace_id, undelivered=False) -> None:
             raise RuntimeError(f"cannot record {question}")
 
     with client(Broken()) as c:

@@ -257,14 +257,20 @@ class Online:
     _judging: bool = False  # a judge call is under way
 
     def answered(
-        self, answer: Answer, question: str, history: list[str], trace_id: str | None
+        self,
+        answer: Answer,
+        question: str,
+        history: list[str],
+        trace_id: str | None,
+        undelivered: bool = False,
     ) -> str:
         """Count a finished question, score its trace, and perhaps hand it to the judge.
         Called inside the question's trace, so the judge's call becomes part of it.
         Returns what became of the judge for this answer so far: "queued", or why it was
-        not asked ("off", "ineligible", "not_sampled", "queue_full")."""
+        not asked ("off", "ineligible", "undelivered", "not_sampled", "queue_full").
+        `undelivered`: the person left before it was ready and it is not stored."""
         counted = facts(answer, question, history)
-        status = self._judge_status(answer)
+        status = self._judge_status(answer, undelivered)
         handed_over = False
         try:
             self._record(answer, counted, status, trace_id)
@@ -356,13 +362,15 @@ class Online:
         if self.scores is not None:
             self.scores.flush(wait_s)
 
-    def _judge_status(self, answer: Answer) -> str:
+    def _judge_status(self, answer: Answer, undelivered: bool = False) -> str:
         """Whether this answer goes to the judge ("queued": it is then counted as waiting),
         or why not."""
         if self.judge is None:
             return "off"
         if answer.kind not in JUDGED_KINDS or not answer.sources:
             return "ineligible"
+        if undelivered:  # nobody will read it: not worth a model call
+            return "undelivered"
         if self.pick() >= self.judge_share:
             return "not_sampled"
         with self._lock:

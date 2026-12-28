@@ -193,7 +193,12 @@ class Service(Protocol):
     def source(self, version_id: int) -> dict[str, str] | None: ...
     def search(self, query: str, as_of: date) -> list[dict[str, Any]]: ...
     def record(
-        self, answer: Answer, question: str, history: list[str], trace_id: str | None
+        self,
+        answer: Answer,
+        question: str,
+        history: list[str],
+        trace_id: str | None,
+        undelivered: bool = False,
     ) -> str | None: ...
     def record_failure(self, trace_id: str | None) -> None: ...
     def rate(self, trace_id: str | None, helpful: bool, count: bool = True) -> bool: ...
@@ -1310,7 +1315,9 @@ def create_app(
 
         The answer runs in anyio's worker threads (bounded, as /ask's are) and sends its
         stages through a memory stream; if the client goes away, it stops at the next stage
-        instead of paying for model calls nobody will read."""
+        instead of paying for model calls nobody will read. No stage follows "writing": an
+        answer finished after the client left is counted, but judged only if it was stored
+        (_ask)."""
         context = otel_context.get_current()  # the request's trace, carried into the worker
         top = _request_span(http)
         user = _user(http)
@@ -1328,7 +1335,9 @@ def create_app(
             def work() -> tuple[str, dict[str, Any]] | None:
                 token = otel_context.attach(context)
                 try:
-                    response = _traced_ask(request, maintainer, progress, top, user, guest)
+                    response = _traced_ask(
+                        request, maintainer, progress, top, user, guest, client_gone=gone.is_set
+                    )
                     return ("answer", response.model_dump(mode="json"))
                 except HTTPException as error:
                     return ("error", {"status": error.status_code, "message": error.detail})
@@ -1351,9 +1360,13 @@ def create_app(
                 # `receive` and makes the worker's next stage fail. Depending on the ASGI
                 # version, Starlette may notice only when a write fails, after the next stage
                 # has started: so also ask the connection a few times a second.
-                while not await http.is_disconnected():
-                    await anyio.sleep(0.2)
-                gone.set()
+                try:
+                    while not await http.is_disconnected():
+                        await anyio.sleep(0.2)
+                finally:
+                    # Also when the server's cancel gets here first. The `finally` below is
+                    # too late for an answer being written: it waits for the worker.
+                    gone.set()
                 tasks.cancel_scope.cancel()
 
             try:
@@ -1379,6 +1392,7 @@ def create_app(
         user: User | None = None,
         guest: str | None = None,
         via: str = "http",
+        client_gone: Callable[[], bool] | None = None,
     ) -> AskResponse:
         """`via`: http (the site) or mcp (an assistant, whose questions are not kept as
         conversations). `top`: the HTTP request's own span, the first row of the trace. It gets the
@@ -1386,7 +1400,8 @@ def create_app(
         only, the question and the answer, so a list of traces shows them. `user`: the
         signed-in person asking, if any: with a store, their conversation is kept. `guest`:
         the address a question without an account came from: counted by it, and it goes
-        no further than that count (not to a trace, a log or the answer)."""
+        no further than that count (not to a trace, a log or the answer). `client_gone`:
+        whether the person has left meanwhile, where that can be told (a stream)."""
         as_of = request.as_of or today()
         asked_at = datetime.now(UTC)
         # Where the question is kept. A refusal (not the person's conversation, a full one,
@@ -1497,6 +1512,7 @@ def create_app(
                         describe,
                         thread,
                         asked_at,
+                        client_gone,
                     )
                 except (ClientGone, anyio.BrokenResourceError, anyio.ClosedResourceError):
                     raise  # the person left while it was being written: it was theirs to use
@@ -1546,6 +1562,7 @@ def create_app(
         describe: Callable[..., None],
         thread: Thread | None = None,
         asked_at: datetime | None = None,
+        client_gone: Callable[[], bool] | None = None,
     ) -> AskResponse:
         from permitnav.llm.port import LLMError
         from permitnav.spend import SpendCapReached
@@ -1597,9 +1614,14 @@ def create_app(
                 )
             except Exception as error:  # the answer is still shown; the page says it is not kept
                 log.error("answer not stored: %s at %s", type(error).__name__, _place(error))
+        # The person left while it was being written and it is stored nowhere: nobody will
+        # ever read it. It is counted all the same, and only the judge is spared.
+        undelivered = kept is None and client_gone is not None and client_gone()
         judge = None
         try:  # counts, scores, perhaps the live judge: never worth losing the answer over
-            judge = state["service"].record(answer, request.question, history, trace_id)
+            judge = state["service"].record(
+                answer, request.question, history, trace_id, undelivered=undelivered
+            )
         except Exception as error:
             log.error("answer not recorded for online evals: %s", type(error).__name__)
         describe(answer.kind, judge if isinstance(judge, str) else None, answer_topic(answer))
