@@ -3615,7 +3615,7 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 - *Five of the 22 are declined by their own score*, all short or mixed English ("blue card": 0.533 in its own words, 0.714 in Swedish). None of the ten in-scope questions in French, German, Spanish, Chinese, Arabic or Russian is.
 - *On the recorded sets* no in-scope question is declined. The lowest dev question now scores 0.554 (`put-conduct-006-en`), not 0.589 as when the floor was set: 0.004 above it.
 
-**What the answers show.** 170 questions (dev, citizenship, kinds, versions, interpretation and the 36 new, drafts included), two runs, with production's models (Haiku 5.5 to answer and translate, Gemini 3.8 Flash at low effort to judge) and ruling notes on; $2.04. Each question was answered once per run without a floor and both its scores kept, so the three rules are compared on the same answers.
+**What the answers show.** 170 questions (dev, citizenship, kinds, versions, interpretation and the 36 new, drafts included), two runs, with production's models (Haiku 5.5 to answer and translate, Gemini 3.8 Flash at low effort to judge) and ruling notes on; $2.04. Each question was answered once per run without a floor and both its scores kept, so the three rules are compared on the same answers. (The translation's score was then taken from whole sections and the page shown only; since the code review it includes points and variants, so it can only be higher. The first and last columns do not depend on it.)
 
 | Run 1 / run 2 | the question's own score | the higher of the two scores | no floor |
 |---|---|---|---|
@@ -3632,7 +3632,7 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 - *A translated question is not declined by the floor* (`answerer._declined`); prompt rule 7 decides. A question searched as asked, a Swedish one or one the translator gave back unchanged, is held to it as before.
 - *MCP's `search` keeps the floor*, with the higher of the two scores (`_relevant`), because no model there can decline. So it can come back empty for a question the site answers.
 - *A search with words taken out by intake* is still tried again with the full question when it finds nothing relevant, by the higher score.
-- *A hit carries both scores* (`Hit.score`, `Hit.translated_score`). `score` means what it did, and ranking, interleaving and the lead rule read only that. The second costs one more query over the eight sources found, about 3 ms.
+- *A hit carries both scores* (`Hit.score`, `Hit.translated_score`). `score` means what it did, and ranking, interleaving and the lead rule read only that. The second is measured as the first is: by a wording's best chunk, points included, and by a variant group's best page, not the one shown.
 - *Both best scores are on the trace* (`permitnav.top_score`, `permitnav.top_score_translated`), so an answer to a question that scored low can be looked at.
 
 **What is given up.** An unrelated question in English now costs a model call; the daily spend cap covers it. Thirty out-of-scope questions are few: none answered wrongly does not mean none ever will be.

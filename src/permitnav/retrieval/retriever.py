@@ -252,9 +252,7 @@ class Retriever:
             self._lead_kept = False
             self._swedish_vector = None
             # Terms the question implies (retrieval/terms.py); not for a tool's own search.
-            hits = self._with_translated_scores(
-                self._search_all(with_terms(query), as_of, k), as_of
-            )
+            hits = self._with_translated_scores(self._search_all(with_terms(query), as_of, k))
             translated = [h.translated_score for h in hits if h.translated_score is not None]
             tracing.set_attributes(
                 current,
@@ -379,6 +377,7 @@ class Retriever:
                 cut = self.config.rerank_depth
                 hits = self._rerank(query, hits[:cut]) + hits[cut:]
             if self.config.collapse_variants:
+                hits = self._with_translated_scores(hits)  # a group shows one page, has the best
                 use_named = not rules_out(query)
                 missing = preferred_siblings(hits, query, use_named=use_named)
                 if missing:  # the general (or named) page's section, when it exists on the date
@@ -446,17 +445,35 @@ class Retriever:
                 return ordered[:k]
         return _unique(first + rest)[:k]
 
-    def _with_translated_scores(self, hits: list[Hit], as_of: date) -> list[Hit]:
+    def _with_translated_scores(self, hits: list[Hit]) -> list[Hit]:
         """The hits, in their order, each with its score against the question's translation,
-        when this search embedded one. One more query over the hits' units; no model call."""
-        if self._swedish_vector is None or not hits:
+        when this search embedded one: its wording's best chunk, points included, as in a
+        ranking. Those that have one keep it (a variant group's best). No model call."""
+        missing = [h.version_id for h in hits if h.translated_score is None]
+        if self._swedish_vector is None or not missing:
             return hits
-        units = [h.unit_id for h in hits]
-        found = self._search(
-            self._swedish_vector, as_of, len(units), None, units=units, copies=True
-        )
-        scores = {h.unit_id: h.score for h in found}
-        return [dataclasses.replace(h, translated_score=scores.get(h.unit_id)) for h in hits]
+        rows = self._conn.execute(
+            sql.SQL(
+                "SELECT c.version_id, max(1 - (e.embedding <=> %(q)s::vector))"
+                " FROM chunk c JOIN {table} e ON e.chunk_id = c.id"
+                " WHERE c.version_id = ANY(%(versions)s) AND c.strategy = %(strategy)s"
+                " AND (c.kind = 'text' OR (%(points)s AND c.kind = 'point'))"
+                " GROUP BY c.version_id"
+            ).format(table=sql.Identifier(self._table)),
+            {
+                "q": self._swedish_vector,
+                "versions": missing,
+                "strategy": self.config.strategy,
+                "points": self.config.points,
+            },
+        ).fetchall()
+        scores = dict(rows)
+        return [
+            dataclasses.replace(h, translated_score=scores.get(h.version_id))
+            if h.translated_score is None
+            else h
+            for h in hits
+        ]
 
     def _rerank(self, question: str, hits: list[Hit]) -> list[Hit]:
         assert self._reranker is not None

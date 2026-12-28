@@ -125,7 +125,7 @@ def test_hits_carry_their_score_against_the_translation_and_keep_their_order(
     assert traced.attributes["permitnav.top_score"] < best
 
     # The same hits, order and scores as without it.
-    monkeypatch.setattr(Retriever, "_with_translated_scores", lambda self, hits, as_of: hits)
+    monkeypatch.setattr(Retriever, "_with_translated_scores", lambda self, hits: hits)
     before = Retriever(conn, FAKE, config, Dictionary({english: swedish})).search(english, day)
     assert [(h.unit_id, h.score) for h in hits] == [(h.unit_id, h.score) for h in before]
 
