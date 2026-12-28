@@ -1053,8 +1053,10 @@ class JudgedSlowly(SlowService):
         self.online = Online(database_url=url, judge=Judge(self.llm, "j"), judge_share=1.0)
 
     def record(self, answer, question, history, trace_id, undelivered=False) -> str | None:
+        status = self.online.answered(answer, question, history, trace_id, undelivered)
+        # Noted last: the test waits for this, and then for the judge to be done.
         super().record(answer, question, history, trace_id, undelivered)
-        return self.online.answered(answer, question, history, trace_id, undelivered)
+        return status
 
 
 def test_an_answer_nobody_received_is_judged_only_if_it_was_stored(corpus: str) -> None:
