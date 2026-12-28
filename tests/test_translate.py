@@ -130,6 +130,18 @@ def test_hits_carry_their_score_against_the_translation_and_keep_their_order(
     assert [(h.unit_id, h.score) for h in hits] == [(h.unit_id, h.score) for h in before]
 
 
+@pytest.mark.parametrize("mode", ["keyword", "hybrid"])
+def test_a_translation_used_for_keywords_only_is_scored_too(
+    conn: psycopg.Connection, corpus: None, mode: str
+) -> None:
+    """The relevance floor asks whether a question was translated, not which rankings used
+    the translation's vector (XIA-139)."""
+    config = RetrievalConfig(mode=mode, translate=True, keyword_weight=0.5)
+    searcher = Retriever(conn, FAKE, config, Dictionary({"wage?": "lönen medianlönen procent"}))
+    hits = searcher.search("wage?", date(2026, 11, 20))
+    assert hits and all(h.translated_score is not None for h in hits)
+
+
 def test_a_swedish_question_has_no_translated_score(conn: psycopg.Connection, corpus: None) -> None:
     config = RetrievalConfig(mode="hybrid", translate=True, translated_page_weight=1.0)
     searcher = Retriever(conn, FAKE, config, Dictionary({"wage?": "lönen medianlönen"}))

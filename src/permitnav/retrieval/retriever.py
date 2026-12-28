@@ -343,7 +343,7 @@ class Retriever:
         keyword = (swedish, query)  # (text for Swedish chunks, text for English chunks)
         law_order = None  # the vector the law is ordered by, when not the question's own
         swedish_vector = None
-        if swedish != query and (self.config.translated_vector or self._page_translation()):
+        if swedish != query:  # for the hits' translated_score, whichever rankings use it
             swedish_vector = self._swedish_vector = self._embed(swedish)
         if self.config.translated_vector:
             law_order = swedish_vector
