@@ -3610,25 +3610,31 @@ Answers that speak of the wording in force at the time of the ruling: 4 of 12 on
 
 **What production shows.** All 36 questions still in Langfuse (7 to 26 December; scores and labels, no text): 29 answered (best source 0.612 to 0.815, median 0.712), 4 not settled (0.587 to 0.640), 1 follow-up (0.638) and 2 out of scope (0.510 and 0.507). Both of the last were declined by the floor, without a call to the answer model. The second found the same two first sources as the question that followed it 26 seconds later, which scored 0.594 and was answered. Both were in English, 53 and 72 characters long. Nobody can say what their translations would have scored: that was not recorded.
 
-**What was measured** (bge-m3, `eval-corpus-2026-12-13`, no answer model). The recorded sets, and 36 new questions no set covered: a few words, mixed Swedish and English, and six other languages (`evals/floor.draft.jsonl`, written for this and not yet reviewed; translations by hand; `scripts/measure_floor.py`).
+**Which questions fall under the floor** (bge-m3, `eval-corpus-2026-12-13`). The recorded sets, and 36 new questions no set covered, 22 in scope and 14 unrelated: a few words, mixed Swedish and English, and six other languages (`evals/floor.draft.jsonl`, written for this and not yet reviewed; `scripts/measure_floor.py`).
 
-| Declined at 0.55 | in scope (22) | unrelated (14) |
-|---|---|---|
-| by the question's own score | 5 | 10 |
-| by the translation's score alone | 2 | 10 |
-| by the higher of the two | 2 | 9 |
+- *Five of the 22 are declined by their own score*, all short or mixed English ("blue card": 0.533 in its own words, 0.714 in Swedish). None of the ten in-scope questions in French, German, Spanish, Chinese, Arabic or Russian is.
+- *On the recorded sets* no in-scope question is declined. The lowest dev question now scores 0.554 (`put-conduct-006-en`), not 0.589 as when the floor was set: 0.004 above it.
 
-- *The five are short or mixed English* ("blue card": 0.533 in its own words, 0.714 in Swedish). None of the ten in-scope questions in French, German, Spanish, Chinese, Arabic or Russian was under the floor.
-- *On the recorded sets* no in-scope question is declined by any of the three. The lowest dev question now scores 0.554 (`put-conduct-006-en`), not 0.589 as when the floor was set: 0.004 above it. Its translation scores 0.600.
+**What the answers show.** 170 questions (dev, citizenship, kinds, versions, interpretation and the 36 new, drafts included), two runs, with production's models (Haiku 5.5 to answer and translate, Gemini 3.8 Flash at low effort to judge) and ruling notes on; $2.04. Each question was answered once per run without a floor and both its scores kept, so the three rules are compared on the same answers.
+
+| Run 1 / run 2 | the question's own score | the higher of the two scores | no floor |
+|---|---|---|---|
+| Right kind (170) | 148 / 146 | 150 / 149 | 152 / 151 |
+| In scope, declined (140) | 4 / 5 | 2 / 2 | 0 / 0 |
+| Unrelated or otherwise out of scope, declined (30) | 30 / 30 | 30 / 30 | 30 / 30 |
+
+- *The model declined every out-of-scope question itself*, in both runs. The floor saved a call, about $0.001 to $0.002, and no wrong answer.
+- *The recorded sets are the same under all three:* the whole difference is in the new questions. Judged correct 93 and 96 of 118, unfaithful 5 and 5, whichever the rule.
+- *What the floor had stopped is worth having:* "lost my job" gets the three months to find a new one and is asked which permit it is about. "promotion new title" is weaker: helpful in one run, "the sources do not say" in the other. These have no reference answer and were read, not judged.
 
 **What**
 
-- *The floor takes the higher of the two scores* (`answerer._relevant`). Whatever passed before still passes. The translation's score alone kept one more unrelated question out, but could decline a question that is answered today.
-- *A hit carries both* (`Hit.score`, `Hit.translated_score`). `score` means what it did, and ranking, interleaving and the lead rule read only that.
-- *MCP's `search` follows the same rule*, so it still has a floor, and declines what an answer would decline without a model call.
-- *Both best scores are on the trace* (`permitnav.top_score`, `permitnav.top_score_translated`), so the next decline can be explained.
-- *The cost* is one more query over the eight sources found. The translation and its vector were already made for the search.
+- *A translated question is not declined by the floor* (`answerer._declined`); prompt rule 7 decides. A question searched as asked, a Swedish one or one the translator gave back unchanged, is held to it as before.
+- *MCP's `search` keeps the floor*, with the higher of the two scores (`_relevant`), because no model there can decline. So it can come back empty for a question the site answers.
+- *A search with words taken out by intake* is still tried again with the full question when it finds nothing relevant, by the higher score.
+- *A hit carries both scores* (`Hit.score`, `Hit.translated_score`). `score` means what it did, and ranking, interleaving and the lead rule read only that. The second costs one more query over the eight sources found, about 3 ms.
+- *Both best scores are on the trace* (`permitnav.top_score`, `permitnav.top_score_translated`), so an answer to a question that scored low can be looked at.
 
-**What it does not do.** "lost my job" (0.546) and "promotion new title" (0.439) are still declined. A question in Swedish has one score, as before.
+**What is given up.** An unrelated question in English now costs a model call; the daily spend cap covers it. Thirty out-of-scope questions are few: none answered wrongly does not mean none ever will be.
 
-**Still to do before it is relied on:** the judged comparison (`eval-answers`, two runs per arm on the dev and citizenship sets and the new questions once reviewed). An unrelated question that now passes the floor is left to prompt rule 7, and that has not been measured here. Not tried: no floor at all for translated questions, which needs the same runs.
+**Not done.** The floor's value is unchanged. The 36 questions are to be reviewed, and those kept given expected sources.

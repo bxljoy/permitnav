@@ -3401,7 +3401,11 @@ def main(argv: list[str] | None = None) -> int:
         "--kind", nargs="+", choices=["answered", "follow_up", "not_settled", "out_of_scope"]
     )
     ea.add_argument("--limit", type=int, help="only the first N items")
-    ea.add_argument("--floor", type=float, help="relevance floor (default: calibrated for bge-m3)")
+    ea.add_argument(
+        "--floor",
+        type=float,
+        help="relevance floor, for questions not translated (default: calibrated for bge-m3)",
+    )
     ea.add_argument(
         "--judge", action="store_true", help="also judge correctness and faithfulness (JUDGE_MODEL)"
     )

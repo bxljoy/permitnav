@@ -559,6 +559,30 @@ def test_the_floor_takes_the_higher_of_a_questions_two_scores(
 
 
 @pytest.mark.db
+def test_a_translated_question_is_left_to_the_model_whatever_its_score(
+    conn: psycopg.Connection, stored: Retriever
+) -> None:
+    """The floor declines only what was searched as asked (XIA-139)."""
+    from permitnav.retrieval.retriever import RetrievalConfig
+    from tests.test_retriever import FAKE
+    from tests.test_translate import Dictionary
+
+    config = RetrievalConfig(
+        mode="hybrid", translate=True, keyword_weight=0.5, translated_page_weight=1.0
+    )
+    searcher = Retriever(conn, FAKE, config, Dictionary({"lost my job": "förlorat arbetet"}))
+    llm = ScriptedLLM(json.dumps({"kind": "follow_up", "answer": "Which permit do you hold?"}))
+    answerer = Answerer(conn, searcher, llm, AnswerConfig(model="m", min_score=0.99))
+    assert answerer.answer("lost my job", as_of=date(2026, 11, 20)).kind == "follow_up"
+    assert len(llm.requests) == 1
+
+    # Swedish, and a question the translator gave back as it was: searched as asked.
+    for question in ("Hur byter jag mitt körkort?", "weather tomorrow"):
+        assert answerer.answer(question, as_of=date(2026, 11, 20)).kind == "out_of_scope"
+    assert len(llm.requests) == 1
+
+
+@pytest.mark.db
 def test_a_section_the_question_names_is_answered_whatever_its_score(
     conn: psycopg.Connection, stored: Retriever
 ) -> None:

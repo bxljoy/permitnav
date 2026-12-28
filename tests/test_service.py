@@ -158,11 +158,11 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
 
 
 @pytest.mark.db
-def test_a_search_is_held_to_the_same_floor_as_an_answer(
+def test_a_search_keeps_a_floor_for_translated_queries(
     fresh_database_url, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """MCP's `search` declines what an answer would decline without a model call: neither
-    the query nor its Swedish translation comes near a source."""
+    """An answer leaves a translated question to its model (XIA-139). MCP's `search` has no
+    model to decline it: nothing when neither the query nor its translation is near a source."""
     import psycopg
 
     from permitnav.corpus.indexing import build_chunks, embed_chunks

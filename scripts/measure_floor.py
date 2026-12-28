@@ -4,8 +4,8 @@
 Usage: uv run --extra embed python scripts/measure_floor.py [file.jsonl]
 
 Needs DATABASE_URL on an eval corpus and bge-m3, and no API key: the Swedish translations are
-the file's own, written by hand, where the service asks a model. It says which questions would
-be declined before the answer model is asked, not what that model would do with the others.
+the file's own, written by hand, where the service asks a model. "The higher" is the rule of
+MCP's `search`. An answer declines a question by the floor only when it is not translated.
 """
 
 from __future__ import annotations

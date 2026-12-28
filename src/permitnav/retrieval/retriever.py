@@ -269,7 +269,7 @@ class Retriever:
                     # The best score, not the first hit's: named sections come first.
                     "permitnav.top_score": round(max(h.score for h in hits), 4) if hits else None,
                     # The same against the question's translation; none without one. The
-                    # relevance floor takes the higher of the two (answerer._relevant).
+                    # relevance floor reads both (answerer._relevant, _declined).
                     "permitnav.top_score_translated": (
                         round(max(translated), 4) if translated else None
                     ),
