@@ -104,6 +104,52 @@ def test_the_translated_vector_is_used_for_the_law_only(
 
 
 @pytest.mark.db
+def test_hits_carry_their_score_against_the_translation_and_keep_their_order(
+    conn: psycopg.Connection, corpus: None, spans, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For the relevance floor (XIA-139); nothing is ranked by it."""
+    english, swedish = "wage?", "lönen medianlönen procent lönekravet"
+    config = RetrievalConfig(
+        mode="hybrid", translate=True, keyword_weight=0.5, translated_page_weight=1.0
+    )
+    day = date(2026, 11, 20)
+    hits = Retriever(conn, FAKE, config, Dictionary({english: swedish})).search(english, day)
+    own = {
+        h.unit_id: h.score
+        for h in Retriever(conn, FAKE, RetrievalConfig(mode="vector")).search(swedish, day, k=99)
+    }
+    assert hits and all(h.translated_score == pytest.approx(own[h.unit_id]) for h in hits)
+    (traced, _) = [s for s in spans.get_finished_spans() if s.name == "retrieve"]
+    best = max(h.translated_score or 0.0 for h in hits)
+    assert traced.attributes["permitnav.top_score_translated"] == pytest.approx(best, abs=1e-4)
+    assert traced.attributes["permitnav.top_score"] < best
+
+    # The same hits, order and scores as without it.
+    monkeypatch.setattr(Retriever, "_with_translated_scores", lambda self, hits: hits)
+    before = Retriever(conn, FAKE, config, Dictionary({english: swedish})).search(english, day)
+    assert [(h.unit_id, h.score) for h in hits] == [(h.unit_id, h.score) for h in before]
+
+
+@pytest.mark.parametrize("mode", ["keyword", "hybrid"])
+def test_a_translation_used_for_keywords_only_is_scored_too(
+    conn: psycopg.Connection, corpus: None, mode: str
+) -> None:
+    """The relevance floor asks whether a question was translated, not which rankings used
+    the translation's vector (XIA-139)."""
+    config = RetrievalConfig(mode=mode, translate=True, keyword_weight=0.5)
+    searcher = Retriever(conn, FAKE, config, Dictionary({"wage?": "lönen medianlönen procent"}))
+    hits = searcher.search("wage?", date(2026, 11, 20))
+    assert hits and all(h.translated_score is not None for h in hits)
+
+
+def test_a_swedish_question_has_no_translated_score(conn: psycopg.Connection, corpus: None) -> None:
+    config = RetrievalConfig(mode="hybrid", translate=True, translated_page_weight=1.0)
+    searcher = Retriever(conn, FAKE, config, Dictionary({"wage?": "lönen medianlönen"}))
+    searcher.search("wage?", date(2026, 11, 20))  # leaves nothing behind for the next
+    hits = searcher.search("Hur hög lön måste jag ha?", date(2026, 11, 20))
+    assert hits and all(h.translated_score is None for h in hits)
+
+
 def test_translation_needs_a_translator(conn: psycopg.Connection) -> None:
     with pytest.raises(ValueError, match="translator"):
         Retriever(conn, FAKE, RetrievalConfig(translate=True))

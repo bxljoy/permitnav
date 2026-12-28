@@ -10,6 +10,7 @@ declining out-of-scope questions, so phase 5's agent is compared against a fair 
 
 With a floor set (`AnswerConfig.min_score` > 0), a question whose sources all score below it,
 and that names no section, is declined without a model call: nothing in the corpus is about it.
+A question searched through its Swedish translation is not: the model decides (XIA-139).
 
 Citations are checked against the sources the model was given: a marker that points nowhere
 is removed and counted. Checking that each claim is supported by its source is phase 5's
@@ -169,7 +170,10 @@ BARE_MARKER = re.compile(r"s\d+")  # a source marker written without its bracket
 # The relevance floor for bge-m3 cosine scores, calibrated on the dev set (phase 2, slice 2):
 # in-scope questions' best source scored 0.589–0.809, unrelated ones 0.491–0.641. The ranges
 # overlap, so the floor sits below every in-scope question with a margin and only catches
-# clearly unrelated ones; the prompt's out-of-scope rule handles the rest.
+# clearly unrelated ones; the prompt's out-of-scope rule handles the rest. Only a question
+# searched as asked, as a Swedish one is, is declined by it: a translated one goes to the
+# model whatever it scores (XIA-139, `_declined`). MCP's `search`, where no model declines,
+# holds a translated query against it with the higher of its two scores (`_relevant`).
 BGE_M3_FLOOR = 0.55
 NOTHING_RELEVANT = (
     "PermitNav found nothing about this in its sources. It covers Swedish work permits and "
@@ -423,7 +427,7 @@ class Answerer:
             # searchable. Never decline on it; search as before.
             search_with = question
             hits = self._retriever.search(question, as_of=as_of, k=self.config.k)
-        if not _relevant(search_with, hits, self.config.min_score):
+        if _declined(search_with, hits, self.config.min_score):
             return Answer(kind="out_of_scope", text=NOTHING_RELEVANT)
         search = None
         if self._second_search is not None:
@@ -548,10 +552,21 @@ def _reask_for(problem: str) -> str:
 
 def _relevant(question: str, hits: list[Hit], min_score: float) -> bool:
     """False only when a floor is set, the question names no section (whether or not the
-    retrieval mode looked it up), and no source reaches the floor."""
+    retrieval mode looked it up), and no source reaches the floor, neither against the
+    question nor against its Swedish translation, by which it may have been found."""
     if min_score <= 0 or named_units(question):
         return True
-    return any(h.score >= min_score for h in hits)
+    return any(max(h.score, h.translated_score or 0.0) >= min_score for h in hits)
+
+
+def _declined(question: str, hits: list[Hit], min_score: float) -> bool:
+    """Whether a question is out of scope without asking the model: nothing relevant was
+    found, and the question was not searched through a translation. Short English questions
+    in scope score under the floor in their own words, some in Swedish too, and the model
+    declined every unrelated question it was given (measured 2026-12-28, DESIGN.md)."""
+    if _relevant(question, hits, min_score):
+        return False
+    return all(h.translated_score is None for h in hits)
 
 
 # Words that are English evidence for the detector and ordinary Swedish too ("lämna in",

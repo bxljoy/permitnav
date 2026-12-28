@@ -1,0 +1,36 @@
+{"question": "change employer?", "form": "terse", "in_scope": true, "swedish": "byta arbetsgivare?", "review": "draft"}
+{"question": "new job same permit", "form": "terse", "in_scope": true, "swedish": "nytt jobb samma tillstånd", "review": "draft"}
+{"question": "salary requirement 2026", "form": "terse", "in_scope": true, "swedish": "lönekrav 2026", "review": "draft"}
+{"question": "lost my job", "form": "terse", "in_scope": true, "swedish": "jag har förlorat jobbet", "review": "draft"}
+{"question": "PR after 4 years", "form": "terse", "in_scope": true, "swedish": "permanent uppehållstillstånd efter 4 år", "review": "draft"}
+{"question": "wife join me work?", "form": "terse", "in_scope": true, "swedish": "kan min fru komma hit och arbeta?", "review": "draft"}
+{"question": "blue card", "form": "terse", "in_scope": true, "swedish": "EU-blåkort", "review": "draft"}
+{"question": "promotion new title", "form": "terse", "in_scope": true, "swedish": "befordran ny titel", "review": "draft"}
+{"question": "can I byta arbetsgivare with my current permit", "form": "mixed", "in_scope": true, "swedish": "kan jag byta arbetsgivare med mitt nuvarande tillstånd", "review": "draft"}
+{"question": "försörjningskrav for my sambo?", "form": "mixed", "in_scope": true, "swedish": "försörjningskrav för min sambo?", "review": "draft"}
+{"question": "arbetstillstånd extension how early", "form": "mixed", "in_scope": true, "swedish": "hur tidigt kan jag förlänga arbetstillståndet", "review": "draft"}
+{"question": "uppsagd, how many months to find new job", "form": "mixed", "in_scope": true, "swedish": "uppsagd, hur många månader har jag på mig att hitta nytt jobb", "review": "draft"}
+{"question": "Puis-je changer d'employeur avec mon permis de travail suédois ?", "form": "fr", "in_scope": true, "swedish": "Kan jag byta arbetsgivare med mitt svenska arbetstillstånd?", "review": "draft"}
+{"question": "Quel salaire faut-il pour un permis de travail en Suède ?", "form": "fr", "in_scope": true, "swedish": "Vilken lön krävs för arbetstillstånd i Sverige?", "review": "draft"}
+{"question": "Kann meine Frau mit mir nach Schweden ziehen und arbeiten?", "form": "de", "in_scope": true, "swedish": "Kan min fru flytta med mig till Sverige och arbeta?", "review": "draft"}
+{"question": "Wie lange muss ich in Schweden wohnen, um Staatsbürger zu werden?", "form": "de", "in_scope": true, "swedish": "Hur länge måste jag bo i Sverige för att bli medborgare?", "review": "draft"}
+{"question": "Perdí mi trabajo, ¿cuánto tiempo puedo quedarme en Suecia?", "form": "es", "in_scope": true, "swedish": "Jag har förlorat mitt jobb, hur länge får jag stanna i Sverige?", "review": "draft"}
+{"question": "我可以换雇主吗？", "form": "zh", "in_scope": true, "swedish": "Kan jag byta arbetsgivare?", "review": "draft"}
+{"question": "瑞典工作签证需要多少工资？", "form": "zh", "in_scope": true, "swedish": "Vilken lön krävs för svenskt arbetstillstånd?", "review": "draft"}
+{"question": "工作四年后可以申请永久居留吗？", "form": "zh", "in_scope": true, "swedish": "Kan jag ansöka om permanent uppehållstillstånd efter fyra års arbete?", "review": "draft"}
+{"question": "هل يمكنني تغيير صاحب العمل بتصريح العمل الحالي؟", "form": "ar", "in_scope": true, "swedish": "Kan jag byta arbetsgivare med mitt nuvarande arbetstillstånd?", "review": "draft"}
+{"question": "Могу ли я сменить работодателя с текущим разрешением на работу?", "form": "ru", "in_scope": true, "swedish": "Kan jag byta arbetsgivare med mitt nuvarande arbetstillstånd?", "review": "draft"}
+{"question": "driving licence exchange", "form": "terse", "in_scope": false, "swedish": "byta körkort", "review": "draft"}
+{"question": "tax return deadline", "form": "terse", "in_scope": false, "swedish": "sista dag för deklaration", "review": "draft"}
+{"question": "apartment queue stockholm", "form": "terse", "in_scope": false, "swedish": "bostadskö stockholm", "review": "draft"}
+{"question": "weather tomorrow", "form": "terse", "in_scope": false, "swedish": "vädret i morgon", "review": "draft"}
+{"question": "how do I get BankID", "form": "mixed", "in_scope": false, "swedish": "hur skaffar jag BankID", "review": "draft"}
+{"question": "parking böter how to appeal", "form": "mixed", "in_scope": false, "swedish": "parkeringsböter hur överklagar jag", "review": "draft"}
+{"question": "Comment ouvrir un compte bancaire en Suède ?", "form": "fr", "in_scope": false, "swedish": "Hur öppnar jag ett bankkonto i Sverige?", "review": "draft"}
+{"question": "Quelle est la meilleure recette de crêpes ?", "form": "fr", "in_scope": false, "swedish": "Vilket är det bästa receptet på pannkakor?", "review": "draft"}
+{"question": "Wie melde ich mein Auto in Schweden an?", "form": "de", "in_scope": false, "swedish": "Hur registrerar jag min bil i Sverige?", "review": "draft"}
+{"question": "¿Cómo encuentro un dentista en Estocolmo?", "form": "es", "in_scope": false, "swedish": "Hur hittar jag en tandläkare i Stockholm?", "review": "draft"}
+{"question": "瑞典的所得税怎么申报？", "form": "zh", "in_scope": false, "swedish": "Hur deklarerar jag inkomstskatt i Sverige?", "review": "draft"}
+{"question": "今天天气怎么样？", "form": "zh", "in_scope": false, "swedish": "Hur är vädret i dag?", "review": "draft"}
+{"question": "كيف أستبدل رخصة القيادة؟", "form": "ar", "in_scope": false, "swedish": "Hur byter jag ut mitt körkort?", "review": "draft"}
+{"question": "Как снять квартиру в Стокгольме?", "form": "ru", "in_scope": false, "swedish": "Hur hyr jag en lägenhet i Stockholm?", "review": "draft"}

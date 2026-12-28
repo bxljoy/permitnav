@@ -650,6 +650,30 @@ def test_a_section_is_found_through_its_point_and_given_as_the_section(
         assert all(found[unit].score >= hit.score - 1e-9 for unit, hit in without.items())
 
 
+def test_a_translation_is_scored_against_a_sections_points_too(
+    conn: psycopg.Connection, retriever: Retriever
+) -> None:
+    """As the question's own score is, or the relevance floor compares unlike things
+    (XIA-139)."""
+    from tests.test_translate import Dictionary
+
+    point = _a_point(conn)
+
+    def scored(points: bool) -> Hit:
+        config = RetrievalConfig(
+            mode="hybrid", points=points, translate=True, keyword_weight=0.5,
+            translated_page_weight=1.0,
+        )  # fmt: skip
+        searcher = Retriever(conn, FAKE, config, Dictionary({"wage?": point}))
+        return {h.unit_id: h for h in searcher.search("wage?", as_of=DAY, k=50)}[SALARY]
+
+    config = RetrievalConfig(mode="vector", points=True)
+    own = Retriever(conn, FAKE, config).search(point, as_of=DAY, k=50)
+    expected = next(h.score for h in own if h.unit_id == SALARY)
+    assert scored(True).translated_score == pytest.approx(expected)
+    assert (scored(False).translated_score or 0.0) < expected
+
+
 def test_points_are_ignored_unless_asked_for_and_by_a_lookup_of_named_sections(
     conn: psycopg.Connection, retriever: Retriever
 ) -> None:

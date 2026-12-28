@@ -47,6 +47,19 @@ def test_a_group_takes_one_slot_and_the_general_page_wins() -> None:
     assert out == [EXT + "employees" + PREP, "sfs:2005:716/6kap/2§", EXT + "employees#other"]
 
 
+def test_the_page_shown_carries_the_groups_best_score_against_the_translation() -> None:
+    """As `score` does: the relevance floor sees what the search found (XIA-139)."""
+    import dataclasses
+
+    found = dataclasses.replace(hit(EXT + "seasonal-workers" + PREP), translated_score=0.57)
+    shown = dataclasses.replace(hit(EXT + "employees" + PREP), translated_score=0.53)
+    looked_up = hit(EXT + "ict-permits" + PREP)  # a sibling, not scored
+    (out,) = collapse_variants([found, shown, looked_up], "What must be prepared?")
+    assert (out.unit_id, out.translated_score) == (EXT + "employees" + PREP, 0.57)
+    (none,) = collapse_variants([looked_up], "What must be prepared?")
+    assert none.translated_score is None
+
+
 def test_the_variant_a_question_names_wins() -> None:
     hits = [hit(EXT + "employees" + PREP), hit(EXT + "seasonal-workers" + PREP)]
     out = collapse_variants(hits, "I'm a seasonal worker picking berries. What must be prepared?")

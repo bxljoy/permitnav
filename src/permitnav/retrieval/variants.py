@@ -314,10 +314,12 @@ def collapse_variants(hits: list[Hit], question: str, use_named: bool = True) ->
             # which variant is displayed. (After reranking, the first member need not have the
             # best cosine score.)
             members = groups[key]
+            translated = [m.translated_score for m in members if m.translated_score is not None]
             out.append(
                 dataclasses.replace(
                     chosen(members),
                     score=max(m.score for m in members),
+                    translated_score=max(translated, default=None),
                     rerank_score=hit.rerank_score,
                 )
             )

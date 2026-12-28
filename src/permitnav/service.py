@@ -122,8 +122,9 @@ class AnswerService:
         """The sources an answer to `query` would be written from, without the answer
         (MCP's `search`): the same retrieval and the same context (wordings that apply on
         `as_of`, their transitional provisions, the sections they name), in the order the
-        answer model sees them. Empty when nothing reaches the relevance floor, where an
-        answer would say it is out of scope. No model call but the query's translation
+        answer model sees them. Empty when nothing reaches the relevance floor, by the query's
+        own score or its translation's: an answer leaves a translated question to its model
+        instead, and here there is none to decline it. No model call but the query's translation
         (English to Swedish, for keyword search), which the spend cap covers."""
         from permitnav.answering.answerer import _relevant
         from permitnav.answering.context import build_context

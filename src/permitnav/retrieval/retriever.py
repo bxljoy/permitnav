@@ -72,6 +72,10 @@ class Hit:
     via_description: bool = False
     # Found through one of the section's numbered points; `text` is the section's own text.
     via_point: bool = False
+    # Cosine similarity to the question's Swedish translation, where the search made one (None
+    # otherwise). Only the relevance floor reads it: no ranking does, and `score` stays what
+    # it was.
+    translated_score: float | None = None
 
 
 # Which wordings apply on a date (D8, D5). Web pages are dated by when the crawler saw them,
@@ -195,6 +199,7 @@ class Retriever:
         self._citations: dict[int, set[str]] = {}
         self._vectors: dict[str, str] = {}  # query text -> vector, see _embed
         self._lead_kept = False  # the lead rule moved a section in the search under way
+        self._swedish_vector: str | None = None  # the translation's, in the search under way
         self.config = config or RetrievalConfig()
         if self.config.rerank and reranker is None:
             raise ValueError("rerank=True needs a reranker")
@@ -245,8 +250,10 @@ class Retriever:
         ) as current:
             tracing.text(current, input=query)
             self._lead_kept = False
+            self._swedish_vector = None
             # Terms the question implies (retrieval/terms.py); not for a tool's own search.
-            hits = self._search_all(with_terms(query), as_of, k)
+            hits = self._with_translated_scores(self._search_all(with_terms(query), as_of, k))
+            translated = [h.translated_score for h in hits if h.translated_score is not None]
             tracing.set_attributes(
                 current,
                 **{
@@ -259,6 +266,11 @@ class Retriever:
                     "permitnav.hits": len(hits),
                     # The best score, not the first hit's: named sections come first.
                     "permitnav.top_score": round(max(h.score for h in hits), 4) if hits else None,
+                    # The same against the question's translation; none without one. The
+                    # relevance floor reads both (answerer._relevant, _declined).
+                    "permitnav.top_score_translated": (
+                        round(max(translated), 4) if translated else None
+                    ),
                     "permitnav.units": [h.unit_id for h in hits],  # ids, never text
                 },
             )
@@ -331,8 +343,8 @@ class Retriever:
         keyword = (swedish, query)  # (text for Swedish chunks, text for English chunks)
         law_order = None  # the vector the law is ordered by, when not the question's own
         swedish_vector = None
-        if swedish != query and (self.config.translated_vector or self._page_translation()):
-            swedish_vector = self._embed(swedish)
+        if swedish != query:  # for the hits' translated_score, whichever rankings use it
+            swedish_vector = self._swedish_vector = self._embed(swedish)
         if self.config.translated_vector:
             law_order = swedish_vector
         page_order = swedish_vector if self._page_translation() else None
@@ -365,6 +377,7 @@ class Retriever:
                 cut = self.config.rerank_depth
                 hits = self._rerank(query, hits[:cut]) + hits[cut:]
             if self.config.collapse_variants:
+                hits = self._with_translated_scores(hits)  # a group shows one page, has the best
                 use_named = not rules_out(query)
                 missing = preferred_siblings(hits, query, use_named=use_named)
                 if missing:  # the general (or named) page's section, when it exists on the date
@@ -431,6 +444,36 @@ class Retriever:
                     ordered = _unique(ordered[:at] + other + ordered[at:])
                 return ordered[:k]
         return _unique(first + rest)[:k]
+
+    def _with_translated_scores(self, hits: list[Hit]) -> list[Hit]:
+        """The hits, in their order, each with its score against the question's translation,
+        when this search embedded one: its wording's best chunk, points included, as in a
+        ranking. Those that have one keep it (a variant group's best). No model call."""
+        missing = [h.version_id for h in hits if h.translated_score is None]
+        if self._swedish_vector is None or not missing:
+            return hits
+        rows = self._conn.execute(
+            sql.SQL(
+                "SELECT c.version_id, max(1 - (e.embedding <=> %(q)s::vector))"
+                " FROM chunk c JOIN {table} e ON e.chunk_id = c.id"
+                " WHERE c.version_id = ANY(%(versions)s) AND c.strategy = %(strategy)s"
+                " AND (c.kind = 'text' OR (%(points)s AND c.kind = 'point'))"
+                " GROUP BY c.version_id"
+            ).format(table=sql.Identifier(self._table)),
+            {
+                "q": self._swedish_vector,
+                "versions": missing,
+                "strategy": self.config.strategy,
+                "points": self.config.points,
+            },
+        ).fetchall()
+        scores = dict(rows)
+        return [
+            dataclasses.replace(h, translated_score=scores.get(h.version_id))
+            if h.translated_score is None
+            else h
+            for h in hits
+        ]
 
     def _rerank(self, question: str, hits: list[Hit]) -> list[Hit]:
         assert self._reranker is not None
