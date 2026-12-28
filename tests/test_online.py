@@ -327,6 +327,9 @@ def test_every_way_an_answer_can_go_unjudged_is_told_apart(fresh_database_url: s
         pick=lambda: next(picks),
     )
     assert live.answered(answer("follow_up"), QUESTION, [], TRACE) == "ineligible"
+    # Said of the answer before any share is drawn, but not of one with nothing to judge.
+    assert live.answered(answer(), QUESTION, [], TRACE, undelivered=True) == "undelivered"
+    assert live.answered(answer("follow_up"), QUESTION, [], TRACE, True) == "ineligible"
     assert live.answered(answer(), QUESTION, [], TRACE) == "not_sampled"
     with psycopg.connect(fresh_database_url) as conn:
         spend.record(conn, 5.0)  # the day's cap is reached before the judge gets to it
@@ -342,7 +345,8 @@ def test_every_way_an_answer_can_go_unjudged_is_told_apart(fresh_database_url: s
     finish(off)
     counted = totals(fresh_database_url)
     assert counted["judge"] == {
-        "ineligible": 1,
+        "ineligible": 2,
+        "undelivered": 1,
         "not_sampled": 1,
         "capped": 1,
         "queue_full": 1,

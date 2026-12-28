@@ -1262,7 +1262,7 @@ The edges that looked cut off in the first screenshots were the screenshot's cro
 
 **Production details:**
 - The answer runs in anyio's bounded worker threads (as `/ask`'s do) and sends its stages through a memory stream; the request's OpenTelemetry context is attached in the worker, so the streamed question is one trace (`POST` root → `ask` → `answer` …), and the sampler keeps `/ask/stream` as it keeps `/ask`.
-- **A client that leaves stops the answer:** the stream is cancelled, which closes the memory stream, so the worker's next stage report fails and it stops before the next model call (a watcher also asks the connection a few times a second, for servers that notice a disconnect only when a write fails). Tested against a real uvicorn server: the test client never reports disconnects.
+- **A client that leaves stops the answer:** the stream is cancelled, which closes the memory stream, so the worker's next stage report fails and it stops before the next model call (a watcher also asks the connection a few times a second, for servers that notice a disconnect only when a write fails). Tested against a real uvicorn server: the test client never reports disconnects. No stage follows "writing", so an answer already being written is finished: see "An answer nobody received" (2026-12-28) for what is then done with it.
 - The stream is sent with `Cache-Control: no-cache, no-transform` (and `X-Accel-Buffering: no`): proxies must pass events on as they come rather than compress or buffer them; checked on production with a timed request.
 - The browser reads the stream with `fetch` and parses the events itself: `EventSource` can neither POST nor send the access token.
 
@@ -1820,7 +1820,7 @@ Every variant that gains anything loses both languages of item 104 (5 kap. 18 §
 | `helpful` | score (boolean) | on a click |
 | answer kind | tag `kind:<kind>` on the trace's first row and the `ask` span | every question (also `kind:error`, `kind:declined`) |
 | its subject, one word of a fixed list | tag `topic:<topic>`, set in the same call as the kind (see "One word for the subject", 2026-12-25) | every question (`unknown` when no source says) |
-| why the judge was not asked (`off`, `ineligible`, `not_sampled`) | attribute `permitnav.judge` on `ask`, and the daily count | every question |
+| why the judge was not asked (`off`, `ineligible`, `undelivered`, `not_sampled`) | attribute `permitnav.judge` on `ask`, and the daily count | every question |
 | counts: invalid markers in the generated reply, quotes left out, the language verdict | attributes on the `answer` span | every question |
 | release (commit), answer configuration | `langfuse.release`, `langfuse.version` on every span | every question |
 | judge version | attribute on `live_judge`, metadata on `faithful` and `judge_status` | when judged |
@@ -1831,7 +1831,14 @@ About six scores for a judged answer (three before), some sixteen units a questi
 
 **Language.** `language_match` is yes, no or unknown, from the same two checks that decide whether an answer is asked for again (`wrong_language`, `clear_language`). Unknown (the question is not in one language, the answer is too short or mixed) is not a match and gets no score; `other_language` in the daily counts is no longer written.
 
-**The judge's fate.** Every answer gets exactly one `judge` count: `completed`, `failed`, `capped` (the day's spend cap), `queue_full`, `not_sampled`, `ineligible` (a kind that states nothing to check) or `off`. `faithful` is counted and scored only for `completed`: a missing evaluation is never counted as faithful or unfaithful, and the faithful rate's denominator is the completed judgements. Answers still waiting for the judge when the service stops are dropped and counted nowhere: the one gap.
+**The judge's fate.** Every answer gets exactly one `judge` count: `completed`, `failed`, `capped` (the day's spend cap), `queue_full`, `not_sampled`, `ineligible` (a kind that states nothing to check), `undelivered` (below) or `off`. `faithful` is counted and scored only for `completed`: a missing evaluation is never counted as faithful or unfaithful, and the faithful rate's denominator is the completed judgements. Answers still waiting for the judge when the service stops are dropped and counted nowhere: the one gap.
+
+**An answer nobody received (2026-12-28, XIA-141).** A person who leaves a streamed question before "writing" stops it before the answer model is called. One who leaves during "writing" cannot stop a model call already under way, so the answer is finished, and what follows depends on whether anyone can still read it:
+
+- *Not stored* (a guest, an access token, or a store that failed): the live judge is not asked, and neither is the shadow judge, which only follows it. The question stays in the daily counts and keeps its scores and tags, with `judge: undelivered`. It is not a verdict and gets no `judge_status` score.
+- *Stored* (a signed-in person's conversation): saved and judged as any other answer, since they can come back to it.
+
+The question still counts towards the person's day, and the answer's cost towards the day's spend. Someone who leaves in the last moment, before the disconnect is noticed (up to 0.2 s), is judged as before. Only a stream can tell: `/ask` and MCP never report an answer as undelivered.
 
 **Versions.** `release` is the commit the image was built from (`PERMITNAV_VERSION`, a build argument set by CI); the answer configuration is a hash of the answer model, its settings and the answer, intake and translate prompts; the judge version is a hash of the judge model, its reasoning effort and the faithfulness prompt (`versions.py`). The daily counts get `release` and `judge_version` as measures whose value must be a short hex name, so the vocabulary still admits no text.
 

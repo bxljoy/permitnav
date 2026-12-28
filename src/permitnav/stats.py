@@ -52,9 +52,19 @@ MEASURES: dict[str, tuple[str, ...]] = {
     # the answer is in the question's language; "unknown": cannot be told, not a match
     "language_match": ("yes", "no", "unknown"),
     # what became of the live judge for this answer. Not asked: "off" (no judge
-    # configured), "ineligible" (a kind that states nothing to check), "not_sampled".
+    # configured), "ineligible" (a kind that states nothing to check), "not_sampled",
+    # "undelivered" (the person left before it was ready, and it is not stored).
     # Asked without a verdict: "queue_full", "capped" (the day's spend cap), "failed".
-    "judge": ("completed", "failed", "capped", "queue_full", "not_sampled", "ineligible", "off"),
+    "judge": (
+        "completed",
+        "failed",
+        "capped",
+        "queue_full",
+        "not_sampled",
+        "ineligible",
+        "undelivered",
+        "off",
+    ),
     # the judge's verdicts: every claim supported by the sources shown. "unread" until
     # 2026-11-28 (a judge that failed; now `judge: failed`).
     "faithful": ("yes", "no", "unread"),

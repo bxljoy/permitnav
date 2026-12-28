@@ -124,8 +124,8 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
         def __init__(self) -> None:
             self.calls: list[tuple] = []
 
-        def answered(self, answer, question, history, trace_id) -> None:
-            self.calls.append(("answered", answer.kind, question, history, trace_id))
+        def answered(self, answer, question, history, trace_id, undelivered) -> None:
+            self.calls.append(("answered", answer.kind, question, history, trace_id, undelivered))
 
         def rated(self, trace_id, helpful, count=True) -> bool:
             self.calls.append(("rated", trace_id, helpful) if count else ("changed", trace_id))
@@ -144,11 +144,13 @@ def test_online_evals_are_optional_and_reached_through_the_service() -> None:
         model="m", embedder=SlowEmbedder(), llm=None, config=RetrievalConfig(), online=online
     )
     service.record(answer, "q", ["earlier"], "t")
+    service.record(answer, "q", [], "t", undelivered=True)
     assert service.rate(None, False) is True
     assert service.rate("t", True, count=False) is True  # a changed click: said as one
     service.close()
     assert online.calls == [
-        ("answered", "answered", "q", ["earlier"], "t"),
+        ("answered", "answered", "q", ["earlier"], "t", False),
+        ("answered", "answered", "q", [], "t", True),
         ("rated", None, False),
         ("changed", "t"),
         ("close",),

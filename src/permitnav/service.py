@@ -214,14 +214,19 @@ class AnswerService:
             return done
 
     def record(
-        self, answer: Answer, question: str, history: list[str], trace_id: str | None
+        self,
+        answer: Answer,
+        question: str,
+        history: list[str],
+        trace_id: str | None,
+        undelivered: bool = False,
     ) -> str | None:
-        """A question was answered: count it, score its trace, perhaps judge it. Returns
-        what became of the live judge for it so far (permitnav.online), None without
-        online evals."""
+        """A question was answered: count it, score its trace, perhaps judge it (not when
+        it is `undelivered`: nobody got it and it is not stored). Returns what became of the
+        live judge for it so far (permitnav.online), None without online evals."""
         if self.online is None:
             return None
-        return self.online.answered(answer, question, history, trace_id)
+        return self.online.answered(answer, question, history, trace_id, undelivered)
 
     def record_failure(self, trace_id: str | None) -> None:
         """A question got no answer because the model call failed."""

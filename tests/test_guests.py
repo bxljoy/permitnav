@@ -21,10 +21,14 @@ from permitnav.api import (
     create_app,
 )
 from permitnav.auth.routes import Limiter
+from permitnav.evals.judge import Judge
+from permitnav.llm.fake import ScriptedLLM
+from permitnav.online import Online
 from permitnav.quota import GUESTS, Guests, guest_key, network
-from tests.test_api import AUTH, TOKEN
+from tests.test_api import AUTH, TOKEN, SlowService, leave_at, served, wait_for
 from tests.test_auth import ANNA, SECRET
-from tests.test_conversations import QUESTION, SITE, Site, count, events, rows
+from tests.test_conversations import QUESTION, SITE, Site, answered, count, events, rows
+from tests.test_online import FAITHFUL, totals
 from tests.test_quota import ROOMY, quota
 
 pytestmark = pytest.mark.db
@@ -1037,3 +1041,51 @@ def test_guest_feedback_staggered_timestamps_are_pruned_individually(
         clock[0] = 47 * 3600.0 + 1.0
         site.app.state.housekeeping()
         assert not any(one._events for one in held)
+
+
+class JudgedSlowly(SlowService):
+    """Slow enough to be left while writing, with the real counts and live judge."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__()
+        self._answer = answered(url)
+        self.llm = ScriptedLLM(FAITHFUL)
+        self.online = Online(database_url=url, judge=Judge(self.llm, "j"), judge_share=1.0)
+
+    def record(self, answer, question, history, trace_id, undelivered=False) -> str | None:
+        super().record(answer, question, history, trace_id, undelivered)
+        return self.online.answered(answer, question, history, trace_id, undelivered)
+
+
+def test_an_answer_nobody_received_is_judged_only_if_it_was_stored(corpus: str) -> None:
+    """Both leave while the answer is being written. A guest's is gone: counted, and not
+    judged. A signed-in person's is in their conversation, to come back to: judged."""
+    site = opened(corpus)
+    service = JudgedSlowly(corpus)
+    site.app = create_app(
+        service,
+        token=TOKEN,
+        auth=site.auth,
+        store=site.store,
+        guests=site.guests,  # type: ignore[attr-defined]
+    )
+    signed_in = site.browser(ANNA)
+    # Said by hand: the cookies are for https only, and this server is on plain http.
+    cookies = "; ".join(f"{c.name}={c.value}" for c in signed_in.cookies.jar)
+    body = {"question": QUESTION}
+    with served(site.app) as url:
+        leave_at("writing", url, body, {"Origin": SITE, **of(HOME)})
+        wait_for(lambda: hasattr(service, "recorded"))
+        assert service.undelivered == [True] and count(corpus, "message") == 0
+        assert site.guests.asked() == 1  # type: ignore[attr-defined]  # still theirs
+
+        leave_at("writing", url, body, {"Origin": SITE, "Cookie": cookies})
+        wait_for(lambda: len(service.recorded) == 2)
+        assert service.undelivered == [True, False]
+        assert count(corpus, "message") == 2  # the question and its answer
+        assert service.online.settle(5)
+    service.online.close()
+    assert len(service.llm.requests) == 1  # the stored one only
+    counted = totals(corpus)
+    assert counted["judge"] == {"undelivered": 1, "completed": 1}
+    assert counted["kind"] == {"answered": 2} and counted["faithful"] == {"yes": 1}
