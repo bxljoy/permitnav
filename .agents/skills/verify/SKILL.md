@@ -8,7 +8,8 @@ Read `.agents/skills/run-permitnav/SKILL.md` and use its drivers; it is the only
 1. From the diff, name the behaviour that changed and where it shows: API, UI, MCP, database or
    a direct call.
 2. Run `up`, then exercise that behaviour, and one failure or edge case near it.
-3. Run `down`, also when a step failed.
+3. Run `down`, also when a step failed. Not when `up` said another `up` or `down` is at work:
+   `down` would stop that run, which is not yours. Try `up` again when it ends.
 4. Report each command, what you observed (for the UI, look at the screenshot) and what was not
    verified.
 
