@@ -24,7 +24,7 @@ macOS only.
 ## Run (agent path)
 
 ```bash
-python3 .claude/skills/run-permitnav/driver.py up
+python3 .agents/skills/run-permitnav/driver.py up
 ```
 
 About 5 s once packages are cached. Run it again after any change, in `src/` or `web/`: it
@@ -33,11 +33,11 @@ restarts everything with a fresh database. It prints the address (port
 the drivers read it themselves. Then:
 
 ```bash
-python3 .claude/skills/run-permitnav/driver.py ask "När får arbetstillstånd ges enligt lagen?"
-python3 .claude/skills/run-permitnav/driver.py ask "Gäller det min fru?" --history "Jag har arbetstillstånd." --as-of 2028-02-01
-python3 .claude/skills/run-permitnav/driver.py mcp "arbetstillstånd två år"
-python3 .claude/skills/run-permitnav/driver.py psql "SELECT authority, count(*) FROM unit GROUP BY 1"
-python3 .claude/skills/run-permitnav/driver.py logs
+python3 .agents/skills/run-permitnav/driver.py ask "När får arbetstillstånd ges enligt lagen?"
+python3 .agents/skills/run-permitnav/driver.py ask "Gäller det min fru?" --history "Jag har arbetstillstånd." --as-of 2028-02-01
+python3 .agents/skills/run-permitnav/driver.py mcp "arbetstillstånd två år"
+python3 .agents/skills/run-permitnav/driver.py psql "SELECT authority, count(*) FROM unit GROUP BY 1"
+python3 .agents/skills/run-permitnav/driver.py logs
 ```
 
 Put `kind:follow_up`, `kind:not_settled` or `kind:out_of_scope` in a question to get that kind
@@ -47,7 +47,7 @@ of answer, and `kind:broken` for an unreadable model reply (a 502). The scripted
 The UI, one command per line:
 
 ```bash
-node .claude/skills/run-permitnav/ui.mjs <<'EOF'
+node .agents/skills/run-permitnav/ui.mjs <<'EOF'
 login
 ask När får arbetstillstånd ges enligt lagen?
 click .source
@@ -73,7 +73,7 @@ It prints each screenshot's path; look at the picture. On a failure it exits 1 a
 To see an error state, avoid `ask`, which stops there:
 
 ```bash
-node .claude/skills/run-permitnav/ui.mjs <<'EOF'
+node .agents/skills/run-permitnav/ui.mjs <<'EOF'
 size 390x844
 dark
 login
@@ -88,7 +88,7 @@ EOF
 Stop everything:
 
 ```bash
-python3 .claude/skills/run-permitnav/driver.py down
+python3 .agents/skills/run-permitnav/driver.py down
 ```
 
 ## Direct invocation
@@ -97,7 +97,7 @@ Most changes are inside the pipeline. `py` runs Python in the server's environme
 `DATABASE_URL` set to the running corpus:
 
 ```bash
-python3 .claude/skills/run-permitnav/driver.py py - <<'EOF'
+python3 .agents/skills/run-permitnav/driver.py py - <<'EOF'
 import os, psycopg
 from permitnav.embedding.fake import FakeEmbedder
 from permitnav.retrieval.retriever import Retriever
@@ -114,7 +114,7 @@ EOF
 With the driver up (the tests make databases of their own in its container; about 2 minutes):
 
 ```bash
-python3 .claude/skills/run-permitnav/driver.py py -m pytest -q
+python3 .agents/skills/run-permitnav/driver.py py -m pytest -q
 ```
 
 One test is skipped here. The UI's checks:
