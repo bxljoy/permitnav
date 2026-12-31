@@ -259,6 +259,46 @@ def test_web_checks_without_packages_are_said_and_the_others_still_count(claude:
     assert ran(claude.calls()) == {"core", "ruff"}
 
 
+def test_skipped_checks_are_said_beside_a_failure_too(claude: Session) -> None:
+    (claude.repo / "web/node_modules").rmdir()
+    write(claude.repo, "web/src/App.tsx", "changed")
+    write(claude.repo, "src/permitnav/a.py", "BROKEN")
+    assert "Web checks skipped" in claude.stop().stderr
+    claude.stop(active=True)
+    last = message(claude.stop(active=True))
+    assert "still RED" in last and "Web checks skipped" in last
+
+
+def test_checks_that_main_adds_by_moving_are_run(claude: Session) -> None:
+    """The branch puts back what main has since fixed: only seen against the new main."""
+    write(claude.repo, "web/src/main.tsx", "changed")
+    git(claude.repo, "add", "-A")
+    git(claude.repo, "commit", "-qm", "web")
+    git(claude.repo, "switch", "-q", "main")
+    git(claude.repo, "switch", "-qc", "history")
+    git(claude.repo, "merge", "-q", "work")
+    write(claude.repo, "src/permitnav/a.py", "a = 2\n")
+    git(claude.repo, "commit", "-qam", "fix")
+    fixed = git(claude.repo, "rev-parse", "HEAD")
+    git(claude.repo, "revert", "--no-edit", "HEAD")
+    claude.stop()
+    assert ran(claude.calls()) == {"web"}
+    git(claude.repo, "branch", "-f", "main", fixed)
+    claude.stop()
+    assert ran(claude.calls()) == {"core", "ruff"}
+
+
+def test_a_result_is_not_kept_for_files_that_changed_meanwhile(claude: Session) -> None:
+    write(claude.repo, "src/permitnav/a.py", "BROKEN")
+    tool = claude.repo / ".venv/bin/pytest"
+    tool.write_text("#!/bin/bash\necho 'a = 2' > src/permitnav/a.py\n")  # an editor, meanwhile
+    (claude.repo / ".venv/bin/ruff").write_text("#!/bin/bash\n")
+    assert claude.stop().returncode == 0
+    write(claude.repo, "src/permitnav/a.py", "BROKEN")
+    install(claude.repo)
+    assert claude.stop().returncode == 2
+
+
 def test_leaving_the_repository_does_not_avoid_the_gate(claude: Session) -> None:
     write(claude.repo, "src/permitnav/a.py", "BROKEN")
     assert claude.stop(cwd=claude.root).returncode == 2
@@ -274,7 +314,9 @@ def test_every_web_file_the_python_tests_read_runs_them() -> None:
     read = set()
     for path in (ROOT / "tests").glob("test_*.py"):
         if path != Path(__file__):
-            found = re.findall(r'"web"((?: / "[^"]+")+)\)\.read_text', path.read_text("utf-8"))
+            found = re.findall(
+                r'"web"((?: / "[^"]+")+)\)\.read_(?:text|bytes)', path.read_text("utf-8")
+            )
             read |= {"web/" + "/".join(re.findall(r'"([^"]+)"', parts)) for parts in found}
     [route] = re.findall(r"^ *(web/\S.*)\) web=1 core=1", GATE.read_text("utf-8"), re.M)
     assert read == set(route.split(" | "))

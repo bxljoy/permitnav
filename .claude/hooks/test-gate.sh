@@ -62,7 +62,8 @@ while IFS= read -r -d '' path; do
     .claude/*.md | .claude/*.json | .claude/*.txt | .agents/*.md | .agents/*.json | .agents/*.txt) ;;
     .claude/* | .agents/*) [ -L "$path" ] || gate=1 ruff=1 ;; # a link to a shared skill
     *.md | *.txt | docs/*) ;;
-    web/src/api.ts | web/src/App.tsx | web/index.html) web=1 core=1 ruff=1 ;; # Python tests read them
+    # Python tests read these.
+    web/src/api.ts | web/src/App.tsx | web/index.html | web/public/og.png) web=1 core=1 ruff=1 ;;
     web/*) web=1 ;;
     deploy/* | scripts/ci/* | .github/* | Dockerfile | .dockerignore | docker-compose*.yml)
       core=1 infra=1 ruff=1 ;;
@@ -80,10 +81,11 @@ has_python='' has_web=''
 [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && has_python=1
 [ -d web/node_modules ] && command -v npm > /dev/null && has_web=1
 
-# The tools count as part of the state: once they are installed, the same files are tested.
-fingerprint=$(
+# The tools count as part of the state: once they are installed, the same files are tested. So
+# do the checks chosen, which can grow when main moves.
+fingerprint() {
   {
-    echo "$has_python/$has_web"
+    echo "$has_python/$has_web $core/$infra/$web/$ruff/$gate"
     git rev-parse HEAD
     git diff --cached --binary --no-ext-diff --no-textconv
     echo ---
@@ -93,13 +95,14 @@ fingerprint=$(
       if [ -L "$path" ]; then readlink "$path"; elif [ -f "$path" ]; then git hash-object -- "$path"; fi
     done
   } | git hash-object --stdin
-)
+}
+now=$(fingerprint)
 
-refuse() { # with the stored output of the failed checks
+refuse() { # with the stored output: a line on skipped checks, or an empty one, then the failures
   if [ "$refusals" -ge "$MAX_REFUSALS" ]; then
     result=handed-back
     save
-    say "tests are still RED after $MAX_REFUSALS attempts, and the turn has ended. Output: $state.log"
+    say "tests are still RED after $MAX_REFUSALS attempts, and the turn has ended. $(head -n 1 "$state.log")Output: $state.log"
     exit 0
   fi
   refusals=$((refusals + 1))
@@ -112,7 +115,7 @@ refuse() { # with the stored output of the failed checks
   exit 2
 }
 
-if [ "$fingerprint" = "$tested" ]; then
+if [ "$now" = "$tested" ]; then
   [ "$result" = red ] && refuse
   exit 0 # passed, or red and already handed back
 fi
@@ -163,16 +166,21 @@ failed=()
 for i in ${pids[@]+"${!pids[@]}"}; do
   wait "${pids[$i]}" || failed+=("${names[$i]}")
 done
-tested=$fingerprint
+# Files that changed meanwhile: what was tested is neither state, so nothing is remembered.
+tested=$now
+[ "$(fingerprint)" = "$now" ] || tested=changed-meanwhile
 if [ ${#failed[@]} -eq 0 ]; then
   result=passed
   save
   [ -z "$skipped" ] || say "$skipped"
   exit 0
 fi
-for name in "${failed[@]}"; do
-  echo "--- $name"
-  tail -n $((TAIL_LINES / ${#failed[@]})) "$out/$name" | LC_ALL=C cut -c1-400
-done > "$state.log"
+{
+  echo "$skipped"
+  for name in "${failed[@]}"; do
+    echo "--- $name"
+    tail -n $((TAIL_LINES / ${#failed[@]})) "$out/$name" | LC_ALL=C cut -c1-400
+  done
+} > "$state.log"
 result=red
 refuse
