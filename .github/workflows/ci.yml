@@ -199,7 +199,10 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=AGPL-3.0-only
           cache-from: type=gha
-          cache-to: type=gha,mode=min
+          # Only main writes it: a pull request's cache is for that pull request alone, and its
+          # 740 MB of dependencies took over a minute to store and pushed out main's.
+          # The price: a later push to a pull request with new dependencies installs them again.
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min' || '' }}
 
   image-scan:
     # Known vulnerabilities in the image just pushed: Debian's packages and the installed
