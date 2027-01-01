@@ -50,6 +50,7 @@ jobs:
   test:
     name: Lint, types and tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # also enough for the tests one at a time
     services:
       db:
         image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd # as docker-compose.yml
@@ -73,7 +74,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pyright
-      - run: uv run pytest -q
+      # One worker for each of the runner's four cores; each makes databases of its own.
+      - run: uv run pytest -q -n 4
       # The chat UI (phase 6), with the Node the runner image ships: types and unit tests.
       # Its build runs in the Dockerfile, so "Build image" fails on a broken UI build.
       - name: Web app types and tests
