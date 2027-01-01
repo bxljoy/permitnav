@@ -58,8 +58,6 @@ jobs:
           POSTGRES_USER: permitnav
           POSTGRES_PASSWORD: permitnav
           POSTGRES_DB: permitnav
-          # Thrown away with the job, so nothing has to survive a crash: no waiting for the disk
-          POSTGRES_INITDB_ARGS: -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         ports:
           - 5432:5432
         options: >-
