@@ -446,11 +446,13 @@ class SlowService(FakeService):
 def served(app) -> Iterator[str]:
     """The app on a real server (uvicorn), reached over a real connection: the test client
     never reports a disconnect."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
+    # The server takes the socket itself: a port that was only looked up could be somebody
+    # else's by the time it is used, with other tests running beside this one.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
     thread.start()
     try:
         deadline = time.time() + 10
@@ -461,6 +463,7 @@ def served(app) -> Iterator[str]:
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+        listener.close()
 
 
 def leave_at(stage: str, url: str, body: dict, headers: dict[str, str]) -> None:
